@@ -11,8 +11,12 @@ import (
 )
 
 // ApplyDocumentBatch commits the successful prefix in one transaction. A
-// savepoint prevents a failed item from leaving partial canonical history.
-// The scoped store is valid only during apply and must not be retained.
+// failed item rolls back the whole transaction, and the prefix before it is
+// applied again in a fresh one, so no partial item is ever committed. This
+// replaces a savepoint per item, which made FTS5 flush its pending index and
+// SQLite write a statement journal for every document. apply must therefore
+// be repeatable for a given index. The scoped store is valid only during
+// apply and must not be retained.
 func (store *Store) ApplyDocumentBatch(ctx context.Context, count int, apply func(scoped *Store, index int) error) (int, error) {
 	if count == 0 {
 		return 0, nil
@@ -20,33 +24,43 @@ func (store *Store) ApplyDocumentBatch(ctx context.Context, count int, apply fun
 	if store.writeConn != nil {
 		return 0, wrap(CodeConflict, "sync batch", errors.New("nested document batch"))
 	}
-	var completed int
+	completed, itemErr, err := store.applyDocumentPrefix(ctx, count, apply)
+	if err != nil || itemErr == nil || completed == 0 {
+		return completed, errors.Join(err, itemErr)
+	}
+	again, againItemErr, err := store.applyDocumentPrefix(ctx, completed, apply)
+	if err != nil || againItemErr != nil {
+		return 0, errors.Join(err, againItemErr)
+	}
+	return again, itemErr
+}
+
+var errSyncItemFailed = errors.New("sync item failed")
+
+// applyDocumentPrefix applies items in order and commits only if all of them
+// succeed. On the first item error it rolls back and reports that index.
+func (store *Store) applyDocumentPrefix(ctx context.Context, count int, apply func(scoped *Store, index int) error) (int, error, error) {
+	completed := 0
 	var itemErr error
 	err := store.writeImmediateAttempts(ctx, "sync batch", syncWriteAttempts, func(conn *sql.Conn) error {
 		scoped := *store
 		scoped.writeConn = conn
 		for i := range count {
-			if _, err := conn.ExecContext(ctx, `SAVEPOINT sync_item`); err != nil {
-				return classify("start sync item", err)
+			if itemErr = apply(&scoped, i); itemErr != nil {
+				completed = i
+				return errSyncItemFailed
 			}
-			itemErr = apply(&scoped, i)
-			if itemErr != nil {
-				if _, err := conn.ExecContext(ctx, `ROLLBACK TO sync_item; RELEASE sync_item`); err != nil {
-					return errors.Join(itemErr, classify("roll back sync item", err))
-				}
-				break
-			}
-			if _, err := conn.ExecContext(ctx, `RELEASE sync_item`); err != nil {
-				return classify("finish sync item", err)
-			}
-			completed++
 		}
+		completed = count
 		return nil
 	})
-	if err != nil {
-		return 0, err
+	if errors.Is(err, errSyncItemFailed) {
+		return completed, itemErr, nil
 	}
-	return completed, itemErr
+	if err != nil {
+		return 0, nil, err
+	}
+	return completed, nil, nil
 }
 
 // LocalItem records current activation separately from immutable revision history.

@@ -404,14 +404,31 @@ const (
 
 func applyItemBatch(ctx context.Context, store *sqlite.Store, source mousa.Source, items []itemInput, sequence *uint64, policy string, result *syncResult) (int, error) {
 	actions := make([]string, len(items))
-	completed, err := store.ApplyDocumentBatch(ctx, len(items), func(scoped *sqlite.Store, i int) error {
-		if sequence != nil && !items[i].Deleted {
-			(*sequence)++
+	// Each item's sequence is fixed up front, so a replayed prefix gets the
+	// same numbers.
+	var sequences []uint64
+	if sequence != nil {
+		sequences = make([]uint64, len(items))
+		next := *sequence
+		for i, item := range items {
+			if !item.Deleted {
+				next++
+			}
+			sequences[i] = next
 		}
-		action, err := applyItem(ctx, scoped, source, items[i], sequence, policy)
+	}
+	completed, err := store.ApplyDocumentBatch(ctx, len(items), func(scoped *sqlite.Store, i int) error {
+		var itemSequence *uint64
+		if sequence != nil {
+			itemSequence = &sequences[i]
+		}
+		action, err := applyItem(ctx, scoped, source, items[i], itemSequence, policy)
 		actions[i] = action
 		return err
 	})
+	if sequence != nil && completed > 0 {
+		*sequence = sequences[completed-1]
+	}
 	for i := range completed {
 		result.record(actions[i], items[i].ID)
 	}
