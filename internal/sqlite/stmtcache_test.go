@@ -74,3 +74,37 @@ func TestStatementCacheNestedSameQuery(t *testing.T) {
 		t.Fatalf("w = (%d, %v)", w, err)
 	}
 }
+
+// The same cached SQL, warmed on a pooled reader and on the writer, must
+// recompile after another connection changes the schema.
+func TestStatementCacheReusedAcrossSchemaChange(t *testing.T) {
+	ctx := t.Context()
+	s := openLexicalStore(t)
+	defer s.Close()
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE review_schema(v INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	const insert = `INSERT INTO review_schema(v) VALUES(?)`
+	const selectAll = `SELECT * FROM review_schema ORDER BY v`
+	if _, err := s.db.ExecContext(ctx, insert, 1); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := s.reader().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var v, w int
+	if err := reader.QueryRowContext(ctx, selectAll).Scan(&v); err != nil || v != 1 {
+		t.Fatalf("warm read: %d, %v", v, err)
+	}
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE review_schema ADD COLUMN w INTEGER NOT NULL DEFAULT 7`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, insert, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.QueryRowContext(ctx, selectAll).Scan(&v, &w); err != nil || v != 1 || w != 7 {
+		t.Fatalf("same cached read after external DDL: %d, %d, %v", v, w, err)
+	}
+}
