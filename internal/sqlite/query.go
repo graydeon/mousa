@@ -164,40 +164,17 @@ func finishTrailOutcome(ctx context.Context, conn *sql.Conn, admission *mousa.Re
 	return finishRequest(ctx, conn, *admission, state, code, mousa.RequestEvidence{TrailID: &trail.ID})
 }
 
-// preparedQuery uses store-owned statements inside a read snapshot.
-type preparedQuery struct {
-	*sql.Tx
-	statements map[string]*sql.Stmt
-}
-
-func (q preparedQuery) QueryRowContext(ctx context.Context, statement string, args ...any) *sql.Row {
-	if stmt := q.statements[statement]; stmt != nil {
-		return stmt.QueryRowContext(ctx, args...)
-	}
-	return q.Tx.QueryRowContext(ctx, statement, args...)
-}
-
-func (q preparedQuery) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
-	if stmt := q.statements[statement]; stmt != nil {
-		return stmt.QueryContext(ctx, args...)
-	}
-	return q.Tx.QueryContext(ctx, statement, args...)
-}
-
 func (store *Store) readQuerySnapshot(ctx context.Context, req mousa.TrailRequest, grants, noteGrants map[mousa.SourceID]bool) (mousa.QueryResult, error) {
 	finishQueue := store.StartStage(mousa.StageQueue)
-	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	// Snapshots read on the query-only pool, so concurrent queries do not
+	// wait for the single write connection or for each other.
+	tx, err := store.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	finishQueue(err)
 	if err != nil {
 		return mousa.QueryResult{}, classify("begin query snapshot", err)
 	}
 	defer tx.Rollback()
-	// The transaction owns these bindings; the store owns the parent statements.
-	q := preparedQuery{Tx: tx, statements: make(map[string]*sql.Stmt, len(store.queryStmts))}
-	for statement, stmt := range store.queryStmts {
-		q.statements[statement] = tx.StmtContext(ctx, stmt)
-	}
-	result, err := store.querySnapshot(ctx, q, req, grants, noteGrants)
+	result, err := store.querySnapshot(ctx, tx, req, grants, noteGrants)
 	if err != nil {
 		return mousa.QueryResult{}, err
 	}

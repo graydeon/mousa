@@ -7,7 +7,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
@@ -235,7 +237,7 @@ func TestQueryRetriesWhenAllowIsRevokedBeforeTrailWrite(t *testing.T) {
 	}
 }
 
-func TestQueryPreparedStatementsCloseAndReopen(t *testing.T) {
+func TestQueryResultSurvivesReopen(t *testing.T) {
 	ctx := t.Context()
 	s := openLexicalStore(t)
 	a, segment := seedAuditItem(t, s, "allowed", "harbor prepared evidence")
@@ -256,24 +258,14 @@ func TestQueryPreparedStatementsCloseAndReopen(t *testing.T) {
 	if !reflect.DeepEqual(first.Passages, second.Passages) || first.Trail.ResultSHA256 != second.Trail.ResultSHA256 {
 		t.Fatalf("repeated query changed the result: %+v vs %+v", first, second)
 	}
-	stmt := s.queryStmts[getSegmentSQL]
-	if stmt == nil {
-		t.Fatal("getSegmentSQL was not prepared at open")
-	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
-	}
-	if err := stmt.QueryRowContext(ctx, segment.ID[:]).Err(); err == nil {
-		t.Fatal("closed prepared statement still queries")
 	}
 	reopened, err := Open(ctx, s.path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	if reopened.queryStmts[getSegmentSQL] == nil || reopened.queryStmts[getSegmentSQL] == stmt {
-		t.Fatal("reopen did not prepare a fresh handle")
-	}
 	again, err := reopened.Observed(nil).Query(ctx, auditRequest(a))
 	if err != nil {
 		t.Fatal(err)
@@ -681,4 +673,36 @@ func TestVerifyMetaPathEvidence(t *testing.T) {
 		trail := collectionTrail(t, s, source)
 		assertUnverifiable(t, s, trail, 1)
 	})
+}
+
+// A query's read snapshot runs on the query-only pool, so it finishes while
+// another request holds the single write connection.
+func TestQuerySnapshotDoesNotWaitForWriter(t *testing.T) {
+	ctx := t.Context()
+	s := openLexicalStore(t)
+	a, _ := seedAuditItem(t, s, "allowed", "harbor parallel evidence")
+	if _, _, err := s.SetSourceAccess(ctx, a, mousa.SourceAccessAllow, "test"); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := s.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packed, released atomic.Int64
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		released.Store(time.Now().UnixNano())
+		writer.Close()
+	}()
+	observed := s.Observed(func(o mousa.StageObservation) {
+		if o.Stage == mousa.StagePack && o.Phase == mousa.StagePhaseFinish {
+			packed.Store(time.Now().UnixNano())
+		}
+	})
+	if _, err := observed.Query(ctx, auditRequest(a)); err != nil {
+		t.Fatal(err)
+	}
+	if packed.Load() == 0 || packed.Load() >= released.Load() {
+		t.Fatalf("snapshot finished %v after the writer was released", time.Duration(packed.Load()-released.Load()))
+	}
 }

@@ -7,15 +7,19 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	modernsqlite "modernc.org/sqlite"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
 
-// Store owns one physical SQLite connection.
+// Store owns one physical SQLite write connection and, for a writable
+// store, a pool of query-only connections that read query snapshots in
+// parallel under WAL.
 type Store struct {
 	db       *sql.DB
+	reads    *sql.DB
 	readOnly bool
 	path     string
 	propose  proposer
@@ -25,8 +29,6 @@ type Store struct {
 	// observe reports stage observations for one served request; nil for
 	// direct store use.
 	observe func(mousa.StageObservation)
-	// Read-only after Open, so Observed clones can share it.
-	queryStmts map[string]*sql.Stmt
 }
 
 // Open opens or creates a writable canonical record store.
@@ -68,23 +70,35 @@ func open(ctx context.Context, path string, readOnly bool) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	store := &Store{db: db, path: absolute, queryStmts: make(map[string]*sql.Stmt)}
-	// A statement that fails to prepare here stays uncached: its callers
-	// still prepare it inline at the point of use, where the failure lands
-	// on the existing classified error path instead of a new open-time one.
-	for _, statement := range []string{
-		getSegmentSQL, getRepresentationSQL, representationInputsSQL,
-		getArtifactSQL, getObservationSQL, getSourceSQL,
-		indexedSegmentTextSQL, noteSupersessionEffectSQL,
-	} {
-		if stmt, err := db.PrepareContext(ctx, statement); err == nil {
-			store.queryStmts[statement] = stmt
-		}
+	// One query-only connection per CPU; each reads its own WAL snapshot.
+	reads, err := openPool(ctx, absolute, url.Values{"_query_only": {"1"}}, runtime.GOMAXPROCS(0))
+	if err != nil {
+		_ = db.Close()
+		return nil, err
 	}
-	return store, nil
+	return &Store{db: db, reads: reads, path: absolute}, nil
+}
+
+// reader is the pool that serves read-only query snapshots.
+func (store *Store) reader() *sql.DB {
+	if store.reads != nil {
+		return store.reads
+	}
+	return store.db
 }
 
 func connect(ctx context.Context, absolute string, readOnly bool) (*sql.DB, error) {
+	extra := url.Values{}
+	if readOnly {
+		extra.Set("mode", "ro")
+		extra.Set("_query_only", "1")
+	}
+	return openPool(ctx, absolute, extra, 1)
+}
+
+// openPool opens a pool of at most conns connections. Writable DSNs keep the
+// store's WAL and durability settings; extra overrides or adds parameters.
+func openPool(ctx context.Context, absolute string, extra url.Values, conns int) (*sql.DB, error) {
 	query := url.Values{
 		"mode":          {"rwc"},
 		"_foreign_keys": {"1"},
@@ -92,13 +106,13 @@ func connect(ctx context.Context, absolute string, readOnly bool) (*sql.DB, erro
 		"_defensive":    {"1"},
 		"_pragma":       {"trusted_schema(0)"},
 	}
-	if readOnly {
-		query.Set("mode", "ro")
-		query.Set("_query_only", "1")
-	} else {
+	if extra.Get("mode") != "ro" {
 		query.Set("_journal_mode", "WAL")
 		query.Set("_synchronous", "FULL")
 		query.Add("_pragma", "wal_autocheckpoint(1000)")
+	}
+	for key, values := range extra {
+		query[key] = values
 	}
 	dsn := (&url.URL{Scheme: "file", Path: absolute, RawQuery: query.Encode()}).String()
 	connector, err := modernsqlite.NewConnector(dsn)
@@ -106,8 +120,8 @@ func connect(ctx context.Context, absolute string, readOnly bool) (*sql.DB, erro
 		return nil, wrap(CodeInternal, "create sqlite connector", err)
 	}
 	db := sql.OpenDB(stmtCacheConnector{connector})
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
+	db.SetMaxOpenConns(conns)
+	db.SetMaxIdleConns(conns)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, startupError("open sqlite database", err)
@@ -162,10 +176,9 @@ func (store *Store) Close() error {
 	if store == nil || store.db == nil {
 		return nil
 	}
-	errs := make([]error, 0, len(store.queryStmts)+1)
-	for _, stmt := range store.queryStmts {
-		errs = append(errs, stmt.Close())
+	var err error
+	if store.reads != nil {
+		err = store.reads.Close()
 	}
-	errs = append(errs, store.db.Close())
-	return errors.Join(errs...)
+	return errors.Join(err, store.db.Close())
 }

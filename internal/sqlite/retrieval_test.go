@@ -192,6 +192,9 @@ func TestSearchVerifiedLexicalIntegrityAndResourceBounds(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer locker.Close()
+		// Exclusive WAL locking needs every other connection closed,
+		// including the idle query-only pools.
+		locker.reads.SetMaxIdleConns(0)
 		conn, err := locker.db.Conn(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -201,6 +204,7 @@ func TestSearchVerifiedLexicalIntegrityAndResourceBounds(t *testing.T) {
 			t.Fatal(err)
 		}
 		store.db.SetMaxIdleConns(0)
+		store.reads.SetMaxIdleConns(0)
 		if _, err := conn.ExecContext(ctx, `BEGIN EXCLUSIVE`); err != nil {
 			t.Fatal(err)
 		}
