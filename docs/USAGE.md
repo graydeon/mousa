@@ -181,6 +181,8 @@ and prints `{"schema": 10}`; run `verify` afterwards. Stores older than schema 7
 are still refused without modification and must be rebuilt by re-syncing
 from their sources.
 
+For signed log prefixes, see [signed checkpoints](CHECKPOINTS.md).
+
 ### CLI client example
 
 Two Python consumers show the CLI contract:

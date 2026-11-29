@@ -13,6 +13,7 @@ import (
 func verifyCommand(ctx context.Context, storePath string, args []string) error {
 	flags := newCommandFlags("verify")
 	logOnly := flags.Bool("log", false, "check only the append-only log")
+	against := flags.String("against", "", "verify the store against a trusted checkpoint file")
 	fromStdin := flags.Bool("stdin", false, "read trail IDs, one per line")
 	var ids []mousa.SourceTrailID
 	addID := func(text string) error {
@@ -27,8 +28,9 @@ func verifyCommand(ctx context.Context, storePath string, args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return usageError{err.Error()}
 	}
-	if flags.NArg() != 0 || (*logOnly && (*fromStdin || len(ids) != 0)) || (*fromStdin && len(ids) != 0) {
-		return usageError{"verify accepts one of --log, --trail ID (repeatable), or --stdin"}
+	if flags.NArg() != 0 || (*logOnly && (*fromStdin || len(ids) != 0)) || (*fromStdin && len(ids) != 0) ||
+		(*against != "" && (*logOnly || *fromStdin || len(ids) != 0)) {
+		return usageError{"verify accepts one of --log, --trail ID (repeatable), --stdin, or --against FILE"}
 	}
 	if *fromStdin {
 		input, err := readBoundedInput(os.Stdin, 1<<20, "verify trail IDs")
@@ -54,6 +56,13 @@ func verifyCommand(ctx context.Context, storePath string, args []string) error {
 		sqlite.Verification
 	}{}
 	switch {
+	case *against != "":
+		trusted, loadErr := loadCheckpoint(*against)
+		if loadErr != nil {
+			return loadErr
+		}
+		result.Scope = "store"
+		result.Verification, err = store.VerifyAgainst(ctx, trusted)
 	case *logOnly:
 		result.Scope = "log"
 		result.RecordCounts, err = store.VerifyLog(ctx)

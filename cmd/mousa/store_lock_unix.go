@@ -23,3 +23,10 @@ func lockStoreFile(path string) (*os.File, error) {
 	}
 	return file, nil
 }
+
+func lockCheckpointJournal(file *os.File) error {
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("lock checkpoint journal for append: %w", err)
+	}
+	return nil
+}

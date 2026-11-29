@@ -1,0 +1,90 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"math"
+
+	"github.com/graydeon/mousa/internal/checkpoint"
+	"github.com/graydeon/mousa/internal/mousa"
+)
+
+type CheckpointSnapshot struct {
+	StoreID    mousa.StoreID
+	Leaves     checkpoint.Tree
+	TrailIndex uint64
+}
+
+// CheckpointSnapshot reads the store ID, ordered leaves, and optional trail
+// from one SQLite snapshot. The leaf scan trusts only the log commitments.
+func (store *Store) CheckpointSnapshot(ctx context.Context, trailID *mousa.SourceTrailID) (CheckpointSnapshot, error) {
+	var snapshot CheckpointSnapshot
+	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return snapshot, classify("begin checkpoint", err)
+	}
+	defer tx.Rollback()
+	snapshot.StoreID, err = getStoreID(ctx, tx)
+	if err != nil {
+		return snapshot, err
+	}
+	if trailID != nil {
+		row, err := readTrailRow(ctx, tx, *trailID)
+		if err != nil {
+			return snapshot, err
+		}
+		trail, err := mousa.DecodeTrail(row.data)
+		if err != nil {
+			return snapshot, wrap(CodeIntegrity, "decode checkpoint trail", err)
+		}
+		if err := row.verify(ctx, tx, *trailID, trail); err != nil {
+			return snapshot, err
+		}
+		snapshot.TrailIndex = uint64(row.seq.Int64) - 1
+	}
+	snapshot.Leaves, err = readCheckpointLeaves(ctx, tx, math.MaxInt64)
+	if err != nil {
+		return snapshot, err
+	}
+	return snapshot, classify("finish checkpoint", tx.Commit())
+}
+
+func readCheckpointLeaves(ctx context.Context, q queryer, through uint64) (checkpoint.Tree, error) {
+	rows, err := q.QueryContext(ctx, `SELECT seq, leaf_hash FROM log WHERE seq <= ? ORDER BY seq`, through)
+	if err != nil {
+		return nil, classify("read checkpoint leaves", err)
+	}
+	defer rows.Close()
+	var leaves checkpoint.Tree
+	for rows.Next() {
+		var seq int64
+		var hash sql.RawBytes
+		if err := rows.Scan(&seq, &hash); err != nil {
+			return nil, classify("scan checkpoint leaf", err)
+		}
+		if seq != int64(len(leaves))+1 || seq > checkpoint.MaxTreeSize || len(hash) != len(checkpoint.Hash{}) {
+			return nil, integrity("scan checkpoint leaf", fmt.Sprintf("invalid log sequence or hash at seq %d", seq))
+		}
+		leaves = append(leaves, checkpoint.Hash(hash))
+	}
+	return leaves, classify("read checkpoint leaves", rows.Err())
+}
+
+func verifyCheckpoint(ctx context.Context, q queryer, trusted checkpoint.Checkpoint) error {
+	id, err := getStoreID(ctx, q)
+	if err != nil {
+		return err
+	}
+	if id.String() != trusted.StoreID {
+		return integrity("verify checkpoint", "checkpoint belongs to a different store")
+	}
+	leaves, err := readCheckpointLeaves(ctx, q, trusted.TreeSize)
+	if err != nil {
+		return err
+	}
+	if uint64(len(leaves)) != trusted.TreeSize || leaves.Root() != trusted.RootHash {
+		return integrity("verify checkpoint", "checkpoint root does not match the store's log prefix")
+	}
+	return nil
+}

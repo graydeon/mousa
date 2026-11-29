@@ -89,6 +89,8 @@ func main() {
 		err = queryCommand(ctx, *storePath, client, rest)
 	case "trail":
 		err = trailCommand(ctx, *storePath, rest)
+	case "checkpoint":
+		err = checkpointCommand(ctx, *storePath, rest)
 	case "verify":
 		err = verifyCommand(ctx, *storePath, rest)
 	case "migrate":
@@ -160,7 +162,9 @@ commands:
   trail <trail-id>            inspect one recorded query trail, never text (JSON)
   trail list [--source ID] [--segment ID] [--since SEQ]
                             list owner-visible trail metadata in log order (JSONL)
-  verify [--log | --trail <trail-id> | --stdin]
+  checkpoint [--append-to FILE | --since FILE | --trail ID]
+                            sign the audit log or produce a Merkle proof
+  verify [--log | --trail <trail-id> | --stdin | --against FILE]
                             verify the store, log, or named trails read-only (JSON)
   migrate                   upgrade a schema-7 through schema-9 store to the current
                             schema in place; takes no arguments, prints

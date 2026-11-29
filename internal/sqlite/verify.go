@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/graydeon/mousa/internal/checkpoint"
 	"github.com/graydeon/mousa/internal/mousa"
 	modernsqlite "modernc.org/sqlite"
 )
@@ -58,6 +59,18 @@ type Verification struct {
 // Verify checks a consistent page snapshot, without a writable connection to
 // the original store. FTS5's integrity command needs write permission on the copy.
 func (store *Store) Verify(ctx context.Context) (Verification, error) {
+	return store.verify(ctx, nil)
+}
+
+// VerifyAgainst verifies both the trusted prefix and store records on one copy.
+func (store *Store) VerifyAgainst(ctx context.Context, trusted checkpoint.Checkpoint) (Verification, error) {
+	if err := trusted.Verify(); err != nil {
+		return Verification{}, wrap(CodeIntegrity, "verify checkpoint signature", err)
+	}
+	return store.verify(ctx, &trusted)
+}
+
+func (store *Store) verify(ctx context.Context, trusted *checkpoint.Checkpoint) (Verification, error) {
 	dir, err := os.MkdirTemp("", "mousa-verify-")
 	if err != nil {
 		return Verification{}, wrap(CodeInternal, "create verify snapshot directory", err)
@@ -74,6 +87,11 @@ func (store *Store) Verify(ctx context.Context) (Verification, error) {
 	defer db.Close()
 	if _, err := checkStoreIdentity(ctx, db); err != nil {
 		return Verification{}, err
+	}
+	if trusted != nil {
+		if err := verifyCheckpoint(ctx, db, *trusted); err != nil {
+			return Verification{}, err
+		}
 	}
 	unverifiable, err := verifyStore(ctx, db, true, false)
 	if err != nil {

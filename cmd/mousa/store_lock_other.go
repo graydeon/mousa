@@ -12,3 +12,7 @@ import (
 func lockStoreFile(path string) (*os.File, error) {
 	return nil, errors.New("serve store ownership lock is unsupported on this platform")
 }
+
+func lockCheckpointJournal(_ *os.File) error {
+	return errors.New("checkpoint journal locking is unsupported on this platform")
+}
