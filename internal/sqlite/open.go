@@ -110,6 +110,8 @@ func openPool(ctx context.Context, absolute string, extra url.Values, conns int)
 		query.Set("_journal_mode", "WAL")
 		query.Set("_synchronous", "FULL")
 		query.Add("_pragma", "wal_autocheckpoint(1000)")
+		// Keeps the sync batch savepoint's statement journal in memory.
+		query.Add("_pragma", "temp_store(2)")
 	}
 	for key, values := range extra {
 		query[key] = values
