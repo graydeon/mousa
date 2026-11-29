@@ -2,8 +2,8 @@
 
 # Mousa
 
-Mousa is an experimental local search tool for evidence. It indexes documents
-in SQLite, returns source-linked passages to agents and applications inside a
+Mousa is experimental auditable memory for agents. It indexes documents and
+notes in SQLite, returns source-linked passages to agents and applications inside a
 byte budget, and writes a record that lets you check how those passages were
 selected.
 
