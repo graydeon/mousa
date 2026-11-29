@@ -374,3 +374,24 @@ func TestJSONLLineLimitRetainsCommittedPrefix(t *testing.T) {
 		t.Fatalf("oversized record discarded accepted evidence: %v", found)
 	}
 }
+
+// A directory sync numbers its items. When an item fails, the prefix before
+// it is applied again and must keep its original sequence numbers; a replay
+// that numbered on from the failed attempt would leave a gap the store
+// refuses, losing the prefix.
+func TestDirectoryBatchReplayKeepsSequence(t *testing.T) {
+	run, root := setup(t)
+	writeFile(t, root, "seed.md", "original harbor plan")
+	run.run(false, "sync", "--allow", root)
+	rawExec(t, run.store, `
+		CREATE TRIGGER fail_second_batch_item BEFORE INSERT ON segment_lexical_rows
+		WHEN (SELECT count(*) FROM segment_lexical_rows) = 2
+		BEGIN SELECT RAISE(ABORT, 'injected batch failure'); END`)
+	writeFile(t, root, "a.md", "harbor weather")
+	writeFile(t, root, "b.md", "harbor tides")
+	run.run(true, "sync", root)
+	_, status := run.run(false, "status", root)
+	if status["active_items"] != float64(2) {
+		t.Fatalf("wanted seed plus the committed prefix: %v", status)
+	}
+}
