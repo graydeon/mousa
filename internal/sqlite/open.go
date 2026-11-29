@@ -105,7 +105,7 @@ func connect(ctx context.Context, absolute string, readOnly bool) (*sql.DB, erro
 	if err != nil {
 		return nil, wrap(CodeInternal, "create sqlite connector", err)
 	}
-	db := sql.OpenDB(connector)
+	db := sql.OpenDB(stmtCacheConnector{connector})
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	if err := db.PingContext(ctx); err != nil {
