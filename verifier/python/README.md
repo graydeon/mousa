@@ -72,6 +72,8 @@ python3 mousa_verify.py consistency [--store-id ID] [--public-key KEY] consisten
 - It does not prove that recorded source heads or the `as_of` snapshot were the
   real store state.
 - It does not read or compare candidate content with the corpus.
+- It does not fully validate the nested trail schema: fields it does not
+  replay are bound by the result digest but not checked one by one.
 - It does not recompute lexical indexing, term extraction, source access, or
   candidate proposal from the store.
 - It does not check historical collection path decisions behind
