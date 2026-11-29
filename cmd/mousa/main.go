@@ -68,6 +68,9 @@ func main() {
 	var client *nativeClient
 	if *endpoint != "" {
 		switch command {
+		case "verify":
+			fmt.Fprintln(os.Stderr, "mousa: verify runs locally with -store or --receipt")
+			os.Exit(2)
 		case "query", "remember", "sync", "move", "recheck":
 			var clientErr error
 			client, clientErr = newNativeClient(*endpoint, config)
@@ -142,7 +145,7 @@ func usage() {
        mousa [-endpoint <url>] query|remember|sync|move --source <id>
        mousa [-endpoint <url>] recheck --trail TRAIL_ID --text
        mousa agent add <name> --config <file> --source <id>
-       mousa verify --receipt FILE (--key PUBKEY | --against FILE)
+       mousa verify --receipt FILE (--key PUBKEY [--store-id ID] | --against FILE)
 
 commands:
   sync <dir>                  import or re-sync a UTF-8/Markdown directory (JSON result)
@@ -171,7 +174,7 @@ commands:
   receipt --trail ID [--against FILE]
                             export an offline-verifiable trail receipt
   verify [--log | --trail <trail-id> | --stdin | --against FILE]
-                            verify the store, log, or named trails read-only (JSON)
+                            verify the store, log, or named trails locally, without an endpoint (JSON)
   migrate                   upgrade a schema-7 through schema-9 store to the current
                             schema in place; takes no arguments, prints
                             {"schema":10}

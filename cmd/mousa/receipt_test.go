@@ -33,13 +33,17 @@ func TestReceiptOffline(t *testing.T) {
 	if !strings.Contains(stderr, "outside the checkpoint tree") {
 		t.Fatalf("unexpected old checkpoint error: %s", stderr)
 	}
-	wire, _ := run.run(false, "receipt", "--trail", id)
+	code, wire, notice := run.runExit("receipt", "--trail", id)
+	if code != 0 || !strings.Contains(notice, "receipt contains query text and caller") {
+		t.Fatalf("receipt export code %d, stderr %q", code, notice)
+	}
 	valid, err := mousa.ParseReceipt([]byte(wire))
 	if err != nil {
 		t.Fatal(err)
 	}
 	run.run(false, "checkpoint", "--append-to", journal)
 	run.run(false, "query", root, "pilot")
+	later, _ := run.run(false, "checkpoint")
 	if err := os.Rename(run.store+".checkpoint-key", run.store+".checkpoint-key.saved"); err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +51,14 @@ func TestReceiptOffline(t *testing.T) {
 	retained, _ := run.run(false, "receipt", "--trail", id, "--against", journal)
 	if retained != wire {
 		t.Fatal("retained checkpoint export changed after growth and key removal")
+	}
+	// Offline verification must find an older exact head anywhere in the journal.
+	history, err := os.ReadFile(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journal, append(history, later...), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.Rename(run.store, run.store+".saved"); err != nil {
 		t.Fatal(err)
@@ -79,12 +91,25 @@ func TestReceiptOffline(t *testing.T) {
 			}
 			return
 		}
-		if err != nil || !strings.Contains(string(out), id) {
+		var result struct {
+			History string `json:"history"`
+			TrailID string `json:"trail_id"`
+		}
+		if err != nil || json.Unmarshal(out, &result) != nil || result.TrailID != id {
 			t.Fatalf("offline receipt verification: %v\n%s", err, out)
+		}
+		wantHistory := "unchecked"
+		if slices.Contains(trust, "--against") {
+			wantHistory = "anchored"
+		}
+		if result.History != wantHistory {
+			t.Fatalf("history = %q, want %q", result.History, wantHistory)
 		}
 	}
 
 	check(t, valid, "", "--key", key)
+	check(t, valid, "", "--key", key, "--store-id", valid.Checkpoint.StoreID)
+	check(t, valid, "trusted store ID", "--key", key, "--store-id", otherHead["store_id"].(string))
 	check(t, valid, "", "--against", journal)
 	check(t, valid, "trusted public key", "--key", otherKey)
 	for _, tc := range []struct {

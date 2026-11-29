@@ -145,9 +145,10 @@ to that root. A verifier checks these in order:
 
 1. Decode the canonical receipt and its three embedded values. Check the
    schema string, field types and encodings, including the non-null path.
-2. Match the checkpoint public key to the independently trusted key. If
-   pinning from a journal, also match its store ID. Verify the checkpoint
-   signature and check the zero-size root rule.
+2. With a trusted journal, require the receipt checkpoint to match one of
+   its retained lines byte for byte, excluding the line terminator. With a
+   trusted key, match the checkpoint public key and any independently pinned
+   store ID. Verify the checkpoint signature and check the zero-size root rule.
 3. Require `leaf_index < tree_size`. Hash the decoded trail bytes as
    SHA-256(0x00 || trail bytes), compare to `leaf_hash`, and verify the
    complete inclusion path against the root.
@@ -163,9 +164,12 @@ to that root. A verifier checks these in order:
    contributes only its outcome and source ID.
 
 The receipt proves membership in the signed prefix and supports checks of
-the trail's internal decisions. It does not prove that store content was
-true, that later history is honest without a newer checkpoint and evidence
-of growth, or anything about a model stage beyond its recorded scores.
+the trail's internal decisions. It does not prove the source heads
+(`head.seq`, `head.leaf_sha256`) or the `as_of` snapshot offline. The trail
+records those claims, and store verification can inspect the references.
+The receipt also does not prove that store content was true, that later
+history is honest without a newer checkpoint and evidence of growth, or
+anything about a model stage beyond its recorded scores.
 
 ### Receipt commands
 
@@ -173,19 +177,27 @@ of growth, or anything about a model stage beyond its recorded scores.
 mousa -store store.sqlite checkpoint --init-key
 mousa -store store.sqlite receipt --trail TRAIL_ID > receipt.json
 mousa -store store.sqlite receipt --trail TRAIL_ID --against checkpoints.jsonl > receipt.json
-mousa verify --receipt receipt.json --key TRUSTED_ED25519_PUBLIC_KEY
+mousa verify --receipt receipt.json --key TRUSTED_ED25519_PUBLIC_KEY --store-id EXPECTED_STORE_ID
 mousa verify --receipt receipt.json --against trusted-checkpoints.jsonl
 ```
 
 Export signs the current checkpoint with the initialized key by default.
 With `--against`, it checks every retained prefix against the local log,
 then uses the latest checkpoint and requires it to cover the trail. This
-form uses the retained public checkpoints and the local log. Verification with `--key` pins the raw public key in lowercase
-hexadecimal. Verification with `--against` pins identity from the trusted
-journal's last checkpoint. It performs key and store ID checks. Establish
-history consistency separately with a consistency proof. Receipt
-verification opens the supplied files directly and runs without a store or
-network configuration.
+form uses the retained public checkpoints and the local log. Export
+prints a notice on standard error because the receipt embeds query
+text and the caller.
+
+`verify` runs locally. Offline verification with `--key` pins the raw
+Ed25519 key in lowercase hexadecimal, and optional `--store-id` pins the
+16-byte store ID in lowercase hexadecimal. This mode reports
+`"history":"unchecked"`. Verification with `--against` requires an exact
+head from the trusted journal and reports `"history":"anchored"`. Supply
+a journal whose retained lines you independently trust. To verify a receipt
+under a newer head, first retain that checkpoint through the trusted append
+workflow. Checking continuity between different heads requires a separate
+consistency proof. Receipt verification opens the supplied files directly
+and runs without a store or network configuration.
 
 The [receipt vectors](../internal/mousa/testdata/receipt-v1.json) provide
 a trusted public key and raw receipt strings with expected outcomes.
