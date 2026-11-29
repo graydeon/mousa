@@ -305,7 +305,8 @@ the record and exact text, rejects foreign sources or bad digests, is atomic,
 and treats identical imports as no-ops. If an imported citation's trail is
 absent, recall reports `citation_unverifiable`.
 
-A multi-source query whose term occurs in no allowed document adds
+When several allowed sources share BM25 statistics and every query text has a
+term that occurs in no allowed document, compact output adds
 `"no_match":["term"]` and still returns its passages.
 
 Lexical query's compact output reports a stored note's ID, author, local
