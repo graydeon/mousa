@@ -137,6 +137,7 @@ type SourceHead struct {
 type Retrieval struct {
 	Branches []Branch `json:"branches"`
 	Fusion   string   `json:"fusion,omitempty"`
+	Tier     string   `json:"tier,omitempty"`
 }
 
 type Branch struct {
@@ -263,6 +264,7 @@ type CallerHead struct {
 type CallerRetrieval struct {
 	Branches []CallerBranch `json:"branches"`
 	Fusion   string         `json:"fusion,omitempty"`
+	Tier     string         `json:"tier,omitempty"`
 }
 
 type CallerBranch struct {
@@ -282,7 +284,7 @@ func (trail Trail) CallerView() CallerTrail {
 	}
 	if trail.Retrieval != nil {
 		view.Candidates = &trail.Candidates
-		view.Retrieval = &CallerRetrieval{Fusion: trail.Retrieval.Fusion}
+		view.Retrieval = &CallerRetrieval{Fusion: trail.Retrieval.Fusion, Tier: trail.Retrieval.Tier}
 		for _, branch := range trail.Retrieval.Branches {
 			view.Retrieval.Branches = append(view.Retrieval.Branches, CallerBranch{
 				Kind: branch.Kind, Proposed: branch.Proposed, Scoring: branch.Scoring,
@@ -648,6 +650,14 @@ func (trail Trail) validateRetrieval(allowed map[SourceID]bool) error {
 	if err := RankCandidates(check, len(branches)); err != nil {
 		return err
 	}
+	// Trails recorded before the policy carry no tier and keep BM25 order.
+	if trail.Retrieval.Tier != "" {
+		slots := AllTermsSlots(*trail.Retrieval)
+		if trail.Retrieval.Tier != AllTermsFirstV1 || slots == nil {
+			return errors.New("retrieval tier disagrees with branch terms")
+		}
+		ApplyAllTermsFirst(check, slots)
+	}
 	// An include request records the effects but never omits for them.
 	var packSupersession []SupersessionEffect
 	if !trail.Request.IncludeSuperseded {
@@ -670,6 +680,80 @@ func (trail Trail) validateRetrieval(allowed map[SourceID]bool) error {
 		}
 	}
 	return nil
+}
+
+// AllTermsFirstV1 ranks candidates whose match evidence contains every
+// distinct informative query term ahead of the rest, keeping BM25 order within
+// each tier. It runs on one shared BM25 branch with at least two such terms.
+const AllTermsFirstV1 = "all-terms-first-v1"
+
+// stopWordsV1 is the Lucene English stop set. Changing it needs a new policy name.
+var stopWordsV1 = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields("a an and are as at be but by for if in into is it no not of on or such " +
+		"that the their then there these they this to was will with") {
+		stopWordsV1[w] = true
+	}
+}
+
+// AllTermsSlots returns the term slot of each distinct informative term when
+// AllTermsFirstV1 applies, otherwise nil.
+func AllTermsSlots(retrieval Retrieval) []int {
+	if len(retrieval.Branches) != 1 || retrieval.Branches[0].SharedBM25 == nil {
+		return nil
+	}
+	terms := retrieval.Branches[0].Terms
+	var slots []int
+	for i, term := range terms {
+		if !stopWordsV1[term] && !slices.Contains(terms[:i], term) {
+			slots = append(slots, i)
+		}
+	}
+	if len(slots) < 2 {
+		return nil
+	}
+	return slots
+}
+
+// ApplyAllTermsFirst stably moves ranked candidates that match every slot
+// ahead of the others and renumbers their ranks. Rejected candidates stay last.
+func ApplyAllTermsFirst(candidates []Candidate, slots []int) {
+	full := func(c Candidate) bool {
+		if len(c.Rejected) != 0 || len(c.Scores) == 0 || c.Scores[0].BM25 == nil {
+			return false
+		}
+		for _, slot := range slots {
+			if slot >= len(c.Scores[0].BM25.Frequencies) || c.Scores[0].BM25.Frequencies[slot] == 0 {
+				return false
+			}
+		}
+		return true
+	}
+	rejected := func(c Candidate) int {
+		if len(c.Rejected) != 0 {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(candidates, func(a, b Candidate) int {
+		if n := cmp.Compare(rejected(a), rejected(b)); n != 0 {
+			return n
+		}
+		fa, fb := full(a), full(b)
+		switch {
+		case fa && !fb:
+			return -1
+		case fb && !fa:
+			return 1
+		}
+		return 0
+	})
+	for i := range candidates {
+		if len(candidates[i].Rejected) == 0 {
+			candidates[i].Rank = i + 1
+		}
+	}
 }
 
 // RankCandidates ranks accepted scores by numeric value per branch, then

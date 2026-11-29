@@ -350,6 +350,13 @@ usual, so treat them as weak evidence or rephrase. Verify recomputes the
 decision from the recorded statistics. Single-source queries record no
 statistics and never abstain; trails written before the policy carry none.
 
+A single-text query over several allowed sources records
+`"tier":"all-terms-first-v1"` in `retrieval` when it has at least two distinct
+terms outside the Lucene English stop set: candidates whose match evidence
+contains all of them rank first, in BM25 order, then the rest in BM25 order.
+The pool itself is unchanged. Verify replays the order from the recorded
+per-candidate term counts; trails without `tier` keep plain BM25 order.
+
 Paths starting with `_` are for meta documents. Collection queries leave them
 out. Query the source directly with `--source` to read one.
 

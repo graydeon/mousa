@@ -413,6 +413,10 @@ func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mous
 	}
 	finishRank := store.StartStage(mousa.StageRank)
 	err := mousa.RankCandidates(rows, len(req.Texts))
+	if slots := mousa.AllTermsSlots(*retrieval); err == nil && slots != nil {
+		mousa.ApplyAllTermsFirst(rows, slots)
+		retrieval.Tier = mousa.AllTermsFirstV1
+	}
 	finishRank(err)
 	if err != nil {
 		return nil, wrap(CodeIntegrity, "rank candidates", err)

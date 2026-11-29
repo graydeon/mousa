@@ -756,3 +756,63 @@ func TestSharedBM25Abstention(t *testing.T) {
 		t.Fatalf("single-source abstention = %+v, want none", single.Trail.Abstention)
 	}
 }
+
+// TestAllTermsFirst: a candidate holding every informative query term ranks
+// ahead of a higher-BM25 candidate that repeats one rare term, the trail names
+// the policy, and verify replays the order from the recorded match evidence.
+func TestAllTermsFirst(t *testing.T) {
+	s := openLexicalStore(t)
+	defer s.Close()
+	ctx := t.Context()
+	a, full := seedAuditItem(t, s, "notice", "harbor buoy log with many other words in it today and more")
+	allowAt(t, s, a, 100)
+	b, _, docs := seedSharedPeer(t, s, "peer-corpus", 200,
+		sharedDoc{"loud", "buoy buoy buoy"}, sharedDoc{"memo", "harbor tender memo"},
+		sharedDoc{"x", "quarterly filing index"}, sharedDoc{"y", "annual review checklist"})
+	sources := []mousa.SourceID{a, b}
+
+	result, err := s.Query(ctx, sharedRequest(sources, 4, "the harbor buoy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	trail := result.Trail
+	if trail.Retrieval.Tier != mousa.AllTermsFirstV1 {
+		t.Fatalf("tier = %q, want %q", trail.Retrieval.Tier, mousa.AllTermsFirstV1)
+	}
+	if len(result.Passages) < 2 || result.Passages[0].SegmentID != full.ID || result.Passages[1].SegmentID != docs["loud"].ID {
+		t.Fatalf("passages = %+v, want the full match first, then the BM25 order", result.Passages)
+	}
+	if counts, err := s.VerifyTrails(ctx, []mousa.SourceTrailID{trail.ID}); err != nil || counts.RecordCounts["trail"] != 1 {
+		t.Fatalf("verify = %v, %v", counts, err)
+	}
+	if trail.CallerView().Retrieval.Tier != mousa.AllTermsFirstV1 {
+		t.Fatal("caller view dropped the tier")
+	}
+	// Dropping the recorded policy leaves an order that BM25 alone does not replay.
+	forged := trail
+	retrieval := *trail.Retrieval
+	retrieval.Tier = ""
+	forged.Retrieval = &retrieval
+	if _, err := mousa.NewTrail(forged); err == nil {
+		t.Fatal("accepted a tiered order without the policy")
+	}
+	retrieval.Tier = "other"
+	if _, err := mousa.NewTrail(forged); err == nil {
+		t.Fatal("accepted an unknown tier policy")
+	}
+
+	// One informative term, two texts, or one source: no tier.
+	for _, req := range []mousa.QueryRequest{
+		sharedRequest(sources, 4, "the buoy"),
+		sharedRequest(sources, 4, "harbor buoy", "memo"),
+		sharedRequest([]mousa.SourceID{b}, 4, "harbor buoy"),
+	} {
+		got, err := s.Query(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Trail.Retrieval.Tier != "" {
+			t.Fatalf("%q tier = %q, want none", req.Texts, got.Trail.Retrieval.Tier)
+		}
+	}
+}

@@ -52,7 +52,7 @@ by the schema uses `[]` when it has no elements.
 | Scope | `kind` string `source`, `list` or `collection`, `sources` array of resolved source IDs. `source` has exactly one ID and `list` has at least one. `collection` can have zero and requires `name`; other kinds omit it. Names have 1 through 64 ASCII characters, starting with a lowercase letter or digit and then allowing those characters and `.`, `_`, and `-`. All scopes have at most 128 IDs in strictly increasing byte order with no zero ID. |
 | Source decision | `access` string `default`, `allow` or `deny`, `outcome` string `allow` or `deny`, `reasons` array of strings, `source_id` ID. Optional `access_event_id` ID, `head` object, `withdrawal_id` ID. |
 | Source head | `leaf_sha256` nonzero digest, `seq` positive log sequence number at most `as_of`. |
-| Retrieval | `branches` array of branch objects, optional `fusion` string. |
+| Retrieval | `branches` array of branch objects, optional `fusion` and `tier` strings. |
 | Branch | `dropped_not_allowed`, `dropped_unknown` and `proposed` counts, `kind` string `lexical`, `scoring` string, `term_policy` string `original` or `dedup`, `terms` array of nonempty strings, `text` zero-based request text index. Optional `shared_bm25` object. |
 | Shared BM25 statistics | `documents` and `tokens` counts, `frequencies` array of document counts aligned with `terms`. |
 | Candidate | `content_sha256` digest, `cost` integer, `packed` string, `range` object, `rank` integer, `representation_id` and `segment_id` IDs, `scores` array, `source_ids` array. Optional `duplicate_of` segment ID, `omitted` string and `rejected` array. The current policy requires `extracts` to be absent. |
@@ -166,6 +166,25 @@ and negate the sum. Use binary64 arithmetic. Verify the recorded value
 within `1e-9 * max(1, abs(recorded))` of the computed score and use the
 recorded value for ranking. Scoped and legacy BM25 ranking replays from
 recorded score bits alone.
+
+### Optional all-terms tier
+
+Builds with the `all-terms-first-v1` policy also recognize an optional
+`tier` string in `retrieval`, whose only value is `all-terms-first-v1`.
+It is part of `retrieval` and so of the result digest. Builds predating
+this policy reject the new field.
+
+If present, retrieval has exactly one branch, it uses shared BM25, and it
+has at least two informative slots. Visit the branch terms in order and
+take the slot of each term's first occurrence, skipping terms in the
+Lucene English stop set: `a an and are as at be but by for if in into is
+it no not of on or such that the their then there these they this to was
+will with`. After the ranking replay above, stably move every unrejected
+candidate whose first score's `bm25.frequencies` is nonzero at every
+informative slot ahead of the other unrejected candidates. Rejected
+candidates stay last in their replayed order. Then reassign the ranks of
+unrejected candidates starting at 1 and compare as above. Branch ranks
+are unchanged. Trails with the field absent replay without the tier.
 
 ## First-fit replay
 
