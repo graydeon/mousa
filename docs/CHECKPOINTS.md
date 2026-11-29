@@ -108,6 +108,10 @@ both roots. Reject extra or missing path elements. Format integers are
 bounded by the checkpoint's maximum size. All emitted objects use sorted
 keys and contain no floating-point numbers.
 
+The [proof encoding vectors](../internal/checkpoint/testdata/proof-encoding.json)
+include formatted and reordered proof objects, unknown and missing fields,
+duplicate keys, and a second trailing JSON value.
+
 ## Test vectors
 
 The [vectors](../internal/checkpoint/testdata/rfc6962.json) supply synthetic
@@ -116,3 +120,72 @@ record bytes and an Ed25519 test seed in hexadecimal. The ordered
 the tree size, leaf index and expected path. The `consistencies` list names
 the old and new tree sizes and expected path. Every tree uses the prefix of
 `records` of the corresponding size.
+
+## Receipt v1
+
+A receipt is one compact JSON object with a terminating LF. Use this field
+order and spelling, with the bracketed text replaced by the actual values.
+
+```text
+{"checkpoint":<checkpoint>,"inclusion":<inclusion>,"schema":"mousa.receipt.v1","trail":"<base64>"}
+```
+
+The checkpoint uses the compact checkpoint encoding without its LF. The
+inclusion object uses compact JSON with sorted fields `leaf_hash`,
+`leaf_index`, and `path` as defined above. The `trail` string uses padded
+standard RFC 4648 Base64 of the exact stored `mousa.trail.v1` JSON bytes,
+with no line breaks. The trail bytes have no terminating LF and may contain
+private query metadata. Use the same receipt bytes for transport and
+verification. Reject changes to the receipt envelope's canonical encoding,
+including unknown, duplicate or missing fields.
+
+Only the checkpoint message is signed. The signature authenticates the
+root and size. The inclusion path binds the hash of the exact trail bytes
+to that root. A verifier checks these in order:
+
+1. Decode the canonical receipt and its three embedded values. Check the
+   schema string, field types and encodings, including the non-null path.
+2. Match the checkpoint public key to the independently trusted key. If
+   pinning from a journal, also match its store ID. Verify the checkpoint
+   signature and check the zero-size root rule.
+3. Require `leaf_index < tree_size`. Hash the decoded trail bytes as
+   SHA-256(0x00 || trail bytes), compare to `leaf_hash`, and verify the
+   complete inclusion path against the root.
+4. Decode the trail under its declared schema, require the same store ID
+   as the checkpoint and require `trail.as_of <= leaf_index`. The Go
+   verifier also recomputes the trail ID and result digest and replays
+   the ranking and packing derivable from the trail, using the same
+   canonical trail validation as the store. The trail ID hashes the
+   canonical trail JSON with the `id` field omitted. The result digest
+   hashes the canonical object containing the trail's candidates, packing,
+   request, retrieval, schema, sources, and supersession. It omits caller,
+   purpose, request ID, and timestamp from the request. Each denied source
+   contributes only its outcome and source ID.
+
+The receipt proves membership in the signed prefix and supports checks of
+the trail's internal decisions. It does not prove that store content was
+true, that later history is honest without a newer checkpoint and evidence
+of growth, or anything about a model stage beyond its recorded scores.
+
+### Receipt commands
+
+```sh
+mousa -store store.sqlite checkpoint --init-key
+mousa -store store.sqlite receipt --trail TRAIL_ID > receipt.json
+mousa -store store.sqlite receipt --trail TRAIL_ID --against checkpoints.jsonl > receipt.json
+mousa verify --receipt receipt.json --key TRUSTED_ED25519_PUBLIC_KEY
+mousa verify --receipt receipt.json --against trusted-checkpoints.jsonl
+```
+
+Export signs the current checkpoint with the initialized key by default.
+With `--against`, it checks every retained prefix against the local log,
+then uses the latest checkpoint and requires it to cover the trail. This
+form uses the retained public checkpoints and the local log. Verification with `--key` pins the raw public key in lowercase
+hexadecimal. Verification with `--against` pins identity from the trusted
+journal's last checkpoint. It performs key and store ID checks. Establish
+history consistency separately with a consistency proof. Receipt
+verification opens the supplied files directly and runs without a store or
+network configuration.
+
+The [receipt vectors](../internal/mousa/testdata/receipt-v1.json) provide
+a trusted public key and raw receipt strings with expected outcomes.

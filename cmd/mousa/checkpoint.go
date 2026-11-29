@@ -36,11 +36,7 @@ func checkpointCommand(ctx context.Context, storePath string, args []string) err
 		}
 		trailID = &id
 	}
-	storePath, err := filepath.EvalSymlinks(storePath)
-	if err != nil {
-		return err
-	}
-	storePath, err = filepath.Abs(storePath)
+	storePath, err := canonicalCheckpointStorePath(storePath)
 	if err != nil {
 		return err
 	}
@@ -67,7 +63,7 @@ func checkpointCommand(ctx context.Context, storePath string, args []string) err
 		return err
 	}
 
-	snapshot, err := store.CheckpointSnapshot(ctx, trailID)
+	snapshot, err := store.CheckpointSnapshot(ctx, trailID, nil)
 	if err != nil {
 		return err
 	}
@@ -93,15 +89,14 @@ func checkpointCommand(ctx context.Context, storePath string, args []string) err
 	}
 	switch {
 	case trailID != nil:
-		index := snapshot.TrailIndex
-		path, err := tree.Inclusion(index)
+		proof, err := tree.ProveInclusion(snapshot.TrailIndex)
 		if err != nil {
 			return err
 		}
 		return emit(struct {
-			Checkpoint checkpoint.Checkpoint `json:"checkpoint"`
-			Inclusion  inclusionProof        `json:"inclusion"`
-		}{current, inclusionProof{tree[index], index, path}})
+			Checkpoint checkpoint.Checkpoint     `json:"checkpoint"`
+			Inclusion  checkpoint.InclusionProof `json:"inclusion"`
+		}{current, proof})
 	case *since != "":
 		path, err := tree.Consistency(previous.TreeSize)
 		if err != nil {
@@ -122,10 +117,12 @@ func checkpointCommand(ctx context.Context, storePath string, args []string) err
 	}
 }
 
-type inclusionProof struct {
-	LeafHash  checkpoint.Hash   `json:"leaf_hash"`
-	LeafIndex uint64            `json:"leaf_index"`
-	Path      []checkpoint.Hash `json:"path"`
+func canonicalCheckpointStorePath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(resolved)
 }
 
 func loadCheckpoints(path string) ([]checkpoint.Checkpoint, error) {

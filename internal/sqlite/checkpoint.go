@@ -14,11 +14,13 @@ type CheckpointSnapshot struct {
 	StoreID    mousa.StoreID
 	Leaves     checkpoint.Tree
 	TrailIndex uint64
+	TrailBytes []byte
 }
 
 // CheckpointSnapshot reads the store ID, ordered leaves, and optional trail
-// from one SQLite snapshot. The leaf scan trusts only the log commitments.
-func (store *Store) CheckpointSnapshot(ctx context.Context, trailID *mousa.SourceTrailID) (CheckpointSnapshot, error) {
+// from one SQLite snapshot. A supplied checkpoint bounds the leaf scan to its
+// prefix. The leaf scan trusts only the log commitments.
+func (store *Store) CheckpointSnapshot(ctx context.Context, trailID *mousa.SourceTrailID, at *checkpoint.Checkpoint) (CheckpointSnapshot, error) {
 	var snapshot CheckpointSnapshot
 	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -28,6 +30,13 @@ func (store *Store) CheckpointSnapshot(ctx context.Context, trailID *mousa.Sourc
 	snapshot.StoreID, err = getStoreID(ctx, tx)
 	if err != nil {
 		return snapshot, err
+	}
+	through := uint64(math.MaxInt64)
+	if at != nil {
+		if at.StoreID != snapshot.StoreID.String() {
+			return snapshot, integrity("read checkpoint snapshot", "checkpoint belongs to a different store")
+		}
+		through = at.TreeSize
 	}
 	if trailID != nil {
 		row, err := readTrailRow(ctx, tx, *trailID)
@@ -42,8 +51,12 @@ func (store *Store) CheckpointSnapshot(ctx context.Context, trailID *mousa.Sourc
 			return snapshot, err
 		}
 		snapshot.TrailIndex = uint64(row.seq.Int64) - 1
+		if snapshot.TrailIndex >= through {
+			return snapshot, integrity("read checkpoint snapshot", "trail leaf is outside the checkpoint tree")
+		}
+		snapshot.TrailBytes = row.data
 	}
-	snapshot.Leaves, err = readCheckpointLeaves(ctx, tx, math.MaxInt64)
+	snapshot.Leaves, err = readCheckpointLeaves(ctx, tx, through)
 	if err != nil {
 		return snapshot, err
 	}

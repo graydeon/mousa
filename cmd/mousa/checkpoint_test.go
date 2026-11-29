@@ -34,7 +34,7 @@ func TestCheckpointAgainstRewrite(t *testing.T) {
 			inclusionJSON, _ := run.run(false, "checkpoint", "--trail", trailID)
 			var inclusion struct {
 				Checkpoint checkpoint.Checkpoint
-				Inclusion  inclusionProof
+				Inclusion  checkpoint.InclusionProof
 			}
 			readProof(t, inclusionJSON, &inclusion)
 			var record []byte

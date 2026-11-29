@@ -14,7 +14,9 @@ import (
 func verifyCommand(ctx context.Context, storePath string, args []string) error {
 	flags := newCommandFlags("verify")
 	logOnly := flags.Bool("log", false, "check only the append-only log")
-	against := flags.String("against", "", "verify the store against a trusted checkpoint file")
+	against := flags.String("against", "", "use a trusted checkpoint file")
+	receipt := flags.String("receipt", "", "verify a receipt offline")
+	key := flags.String("key", "", "trusted Ed25519 public key for a receipt")
 	fromStdin := flags.Bool("stdin", false, "read trail IDs, one per line")
 	var ids []mousa.SourceTrailID
 	addID := func(text string) error {
@@ -28,6 +30,15 @@ func verifyCommand(ctx context.Context, storePath string, args []string) error {
 	flags.Func("trail", "verify a trail ID; repeatable", addID)
 	if err := flags.Parse(args); err != nil {
 		return usageError{err.Error()}
+	}
+	if *receipt != "" {
+		if flags.NArg() != 0 || storePath != "" || *logOnly || *fromStdin || len(ids) != 0 || (*key == "") == (*against == "") {
+			return usageError{"verify --receipt requires either --key PUBKEY or --against FILE with no store or verification mode"}
+		}
+		return verifyReceiptFile(*receipt, *key, *against)
+	}
+	if storePath == "" || *key != "" {
+		return usageError{"verify requires -store or --receipt with a trusted key"}
 	}
 	if flags.NArg() != 0 || (*logOnly && (*fromStdin || len(ids) != 0)) || (*fromStdin && len(ids) != 0) ||
 		(*against != "" && (*logOnly || *fromStdin || len(ids) != 0)) {

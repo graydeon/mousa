@@ -36,7 +36,7 @@ func BenchmarkCheckpoint(b *testing.B) {
 			for _, operation := range []string{"sign", "inclusion", "consistency"} {
 				b.Run(operation, func(b *testing.B) {
 					for b.Loop() {
-						snapshot, err := store.CheckpointSnapshot(b.Context(), nil)
+						snapshot, err := store.CheckpointSnapshot(b.Context(), nil, nil)
 						if err != nil {
 							b.Fatal(err)
 						}

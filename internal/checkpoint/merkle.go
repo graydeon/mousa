@@ -85,6 +85,20 @@ func (tree Tree) VerifyPrefixes(storeID string, retained []Checkpoint) error {
 	return nil
 }
 
+type InclusionProof struct {
+	LeafHash  Hash   `json:"leaf_hash"`
+	LeafIndex uint64 `json:"leaf_index"`
+	Path      []Hash `json:"path"`
+}
+
+func (tree Tree) ProveInclusion(index uint64) (InclusionProof, error) {
+	path, err := tree.Inclusion(index)
+	if err != nil {
+		return InclusionProof{}, err
+	}
+	return InclusionProof{LeafHash: tree[index], LeafIndex: index, Path: path}, nil
+}
+
 func (tree Tree) Inclusion(index uint64) ([]Hash, error) {
 	if index >= uint64(len(tree)) {
 		return nil, errors.New("leaf index outside tree")

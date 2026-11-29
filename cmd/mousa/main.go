@@ -43,8 +43,9 @@ func main() {
 	command, rest := args[0], args[1:]
 	// With neither flag the client configuration names the served store, so
 	// an agent runs plain `mousa query`. An explicit -store never reads it.
+	// Verification is local, including store-free receipt verification.
 	var config clientConfig
-	if *storePath == "" && command != "agent" {
+	if *storePath == "" && command != "agent" && command != "verify" {
 		var configErr error
 		if config, configErr = loadClientConfig(); configErr != nil {
 			fmt.Fprintf(os.Stderr, "mousa: %v\n", configErr)
@@ -91,6 +92,8 @@ func main() {
 		err = trailCommand(ctx, *storePath, rest)
 	case "checkpoint":
 		err = checkpointCommand(ctx, *storePath, rest)
+	case "receipt":
+		err = receiptCommand(ctx, *storePath, rest)
 	case "verify":
 		err = verifyCommand(ctx, *storePath, rest)
 	case "migrate":
@@ -139,6 +142,7 @@ func usage() {
        mousa [-endpoint <url>] query|remember|sync|move --source <id>
        mousa [-endpoint <url>] recheck --trail TRAIL_ID --text
        mousa agent add <name> --config <file> --source <id>
+       mousa verify --receipt FILE (--key PUBKEY | --against FILE)
 
 commands:
   sync <dir>                  import or re-sync a UTF-8/Markdown directory (JSON result)
@@ -164,6 +168,8 @@ commands:
                             list owner-visible trail metadata in log order (JSONL)
   checkpoint [--append-to FILE | --since FILE | --trail ID | --init-key]
                             sign the audit log or produce a Merkle proof
+  receipt --trail ID [--against FILE]
+                            export an offline-verifiable trail receipt
   verify [--log | --trail <trail-id> | --stdin | --against FILE]
                             verify the store, log, or named trails read-only (JSON)
   migrate                   upgrade a schema-7 through schema-9 store to the current
