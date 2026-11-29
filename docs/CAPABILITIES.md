@@ -197,11 +197,11 @@ changed under the citation without rewriting the note. Notes follow the same
 access, lifecycle and budget rules as document evidence: a denied or
 withdrawn note source releases nothing, and access changes do not redact note
 bytes that were already released. `notes export --source <id>` streams each
-canonical record plus exact text as JSONL from a read-only open. After
-registering and allowing the same source in a new store, use
-`notes import --source ID < notes.jsonl`. Import preserves the record and exact
-text, rejects foreign sources or bad digests, is atomic, and treats identical
-imports as no-ops. If an imported citation's trail is absent, recall reports
+canonical record plus exact text and current path as JSONL from a read-only
+open. After registering and allowing the same source in a new store, use
+`notes import --source ID < notes.jsonl`. Import preserves the record, exact
+text and path, rejects foreign sources or bad digests, is atomic, and treats
+identical imports as no-ops. If an imported citation's trail is absent, recall reports
 `citation_unverifiable`.
 
 Write grants cover the entire source, including moving and superseding notes
@@ -242,7 +242,8 @@ records, the log and lookup projections, and FTS integrity. See
 ## JSONL input
 
 Each nonblank line contains one object with `id` and exactly one of `text` or
-`deleted`. For deletion, `deleted` must be `true`.
+`deleted`. A text record may also carry `path`. For deletion, `deleted` must be
+`true`, and a deletion cannot carry `path`.
 
 ```jsonl
 {"id":"notes/review@draft","text":"The harbor inspection is scheduled for Friday."}
@@ -380,7 +381,7 @@ even if fewer candidates match. Verification accepts older trails. Older
 binaries reject trails whose recorded request limit exceeds 100; fix forward
 after writing one.
 
-`mousa -store STORE trail TRAIL_ID` reads the full canonical record by `trail.id`
+`./mousa -store STORE trail TRAIL_ID` reads the full canonical record by `trail.id`
 without writing. This is an owner interface, not a way to retrieve historical text.
 The caller view carried by a served query reply omits `as_of`,
 head sequence numbers, branch drop counts, and denied-source details other than

@@ -85,7 +85,7 @@ recorded for either output form, and `trail.result_sha256` compares results
 across equivalent requests against the same state. Lexical is the only
 supported mode.
 
-`--full` prints the previous indented query result, including passage
+`--full` prints the full indented query result, including passage
 coordinates, digests and note lineage. A document passage carries optional
 integer `activated_at_usec` when its activation time is recorded or proven;
 the HTTP response uses the same field. Local queries include the canonical
@@ -108,7 +108,7 @@ even if fewer candidates match. Verification accepts older trails. Older
 binaries reject trails whose recorded request limit exceeds 100; fix forward
 after writing one.
 
-`mousa -store STORE trail TRAIL_ID` reads the full canonical record by `trail.id`
+`./mousa -store STORE trail TRAIL_ID` reads the full canonical record by `trail.id`
 without writing. This is an owner interface, not a way to retrieve historical text.
 Use `recheck --trail TRAIL_ID` to check whether its evidence is still current;
 a served store requires `--text`.
@@ -116,7 +116,7 @@ The caller view carried by a served query reply omits `as_of`,
 head sequence numbers, branch drop counts, and denied-source details other than
 `source_id` and `outcome`.
 
-Use `mousa -store STORE trail list [--source ID] [--segment ID] [--since SEQ]`
+Use `./mousa -store STORE trail list [--source ID] [--segment ID] [--since SEQ]`
 to stream owner-visible trail metadata as JSONL without writing. Each line
 contains the trail `id`, its log `seq`, `requested_at_usec`, and `result_sha256`.
 `--source` selects trails whose scope named that JSONL source; `--segment`
@@ -126,13 +126,13 @@ excludes log entries at or before the supplied sequence. Filters combine.
 ### Query a collection or source list
 
 ```sh
-mousa -store local.sqlite collection create fleet
-mousa -store local.sqlite collection add --source dispatch fleet
-mousa -store local.sqlite collection add --source inspection fleet
-mousa -store local.sqlite collection list
-mousa -store local.sqlite query --collection fleet 'harbor inspection'
-mousa -store local.sqlite query --source dispatch --source inspection 'harbor inspection'
-mousa -store local.sqlite collection remove --source dispatch fleet
+./mousa -store local.sqlite collection create fleet
+./mousa -store local.sqlite collection add --source dispatch fleet
+./mousa -store local.sqlite collection add --source inspection fleet
+./mousa -store local.sqlite collection list
+./mousa -store local.sqlite query --collection fleet 'harbor inspection'
+./mousa -store local.sqlite query --source dispatch --source inspection 'harbor inspection'
+./mousa -store local.sqlite collection remove --source dispatch fleet
 ```
 
 Add and remove are idempotent. Add requires an existing source and accepts a
@@ -166,7 +166,7 @@ changes do not invalidate stored trails.
 ### Verify a store
 
 Open checks only store identity and schema compatibility; it does not scan the
-contents. Run `mousa -store STORE verify` for a full check, `verify --log` for
+contents. Run `./mousa -store STORE verify` for a full check, `verify --log` for
 log sequence, hashes and per-kind coverage, `verify --trail TRAIL_ID` for a
 named record, or `verify --stdin` for whitespace-delimited trail IDs. All modes
 open the source read-only, return JSON `record_counts` on success, and fail
@@ -174,7 +174,7 @@ with a non-zero exit on damage. Whole-store verification checks an isolated
 SQLite page copy because the FTS5 integrity command requires write permission.
 
 A store written by a schema-7, schema-8, or schema-9 binary is refused on
-open with a hint to run `mousa -store STORE migrate`. Migration rewrites the
+open with a hint to run `./mousa -store STORE migrate`. Migration rewrites the
 store in place to schema 10; stop any daemon holding it first and keep a
 verified backup. It preserves every note, citation, trail and request record,
 and prints `{"schema": 10}`; run `verify` afterwards. Stores older than schema 7
@@ -224,7 +224,7 @@ passages. Withdrawal blocks retrieval even after a later `allow`; `sync` does
 not resume it.
 
 A source synced through the served store stays denied until the operator runs
-`mousa -store STORE access --source ID allow`. The service has no allow
+`./mousa -store STORE access --source ID allow`. The service has no allow
 endpoint, on purpose: a client that can write a source cannot also release it.
 
 ## History
@@ -238,14 +238,16 @@ store, so stop a serving daemon first and keep a verified backup. The setting
 is logged. Repeating a recorded setting reports `changed: false`.
 
 ```sh
-mousa -store local.sqlite access --source docs --history on
-mousa -store local.sqlite access --source docs --history off
-mousa -store local.sqlite recheck --trail TRAIL_ID --text
-mousa recheck --trail TRAIL_ID --text
+./mousa -store local.sqlite access --source docs --history on
+./mousa -store local.sqlite access --source docs --history off
+./mousa -store local.sqlite recheck --trail TRAIL_ID --text
+./mousa recheck --trail TRAIL_ID --text
 ```
 
-History is never retroactive: turning it on keeps only later retirements,
-and turning it off again leaves the existing archive readable. There is no
+The last form uses the endpoint client configuration described in
+[CLI over the endpoint](#cli-over-the-endpoint). History is never retroactive:
+turning it on keeps only later retirements, and turning it off again leaves
+the existing archive readable. There is no
 retention limit or purge. Archived text is verified against its canonical
 segment on every read and is never searchable: retired terms return no hits.
 
@@ -299,10 +301,10 @@ without lineage is unsourced (`origin: "unsourced"`). One positional argument
 stores its exact bytes; with no positional argument, stdin supplies the bytes
 up to 4,096, unmodified. Both forms preserve CRLF and BOM exactly.
 `notes export --source <id>` streams each canonical note record plus its exact
-text as JSONL, opened read-only. After registering and allowing the same source
-in a new store, use `notes import --source ID < notes.jsonl`. Import preserves
-the record and exact text, rejects foreign sources or bad digests, is atomic,
-and treats identical imports as no-ops. If an imported citation's trail is
+text and current path as JSONL, opened read-only. After registering and allowing
+the same source in a new store, use `notes import --source ID < notes.jsonl`.
+Import preserves the record, exact text and path, rejects foreign sources or
+bad digests, is atomic, and treats identical imports as no-ops. If an imported citation's trail is
 absent, recall reports `citation_unverifiable`.
 
 When several allowed sources share BM25 statistics and every query text has a
@@ -339,9 +341,9 @@ before or after paths existed, and that ID stays the path until it is moved.
 Every explicit destination is validated, and passing `--path ''` is an error
 rather than a request for the default. A JSONL `sync` record may carry a
 `"path"` for a document item: the same text with a different path relocates it
-(`"action": "moved"`) without rebuilding its representation, a record with
-both changes updates the text and moves it in the same commit, and omitting
-`"path"` on re-sync preserves the current path. Delete records reject a path.
+without rebuilding its representation and reports the item under `updated`,
+a record with both changes updates the text and moves it in the same commit,
+and omitting `"path"` on re-sync preserves the current path. Delete records reject a path.
 
 Queries report each passage's current `path`. Paths describe locations only:
 they never rename an item ID or a note ID.
@@ -398,18 +400,19 @@ Repeating the same text returns the stored note; only an explicitly different
 
 Default queries omit candidates whose note is superseded (`omitted:
 "superseded"`); `--include-superseded` (or a native query's
-`"include_superseded": true`) packs them and marks each passage's note with
-`superseded_by`. The query trail records the `supersession` effects it used,
-so a trail taken before a replacement still verifies afterwards. Export and
+`"include_superseded": true`) packs them. Compact output marks each passage with
+`superseded: true`; full output marks its note with `superseded_by`. The query
+trail records the `supersession` effects it used, so a trail taken before a
+replacement still verifies afterwards. Export and
 import carry the edges inside each canonical note record, in any line order.
 
 ## Changes and recheck
 
 ```sh
-mousa -store local.sqlite changes --since 0 --source memory
-mousa -store local.sqlite changes --since SEQ --collection fleet
-mousa -store local.sqlite recheck --source memory NOTE_ID
-mousa -store local.sqlite recheck --trail TRAIL_ID
+./mousa -store local.sqlite changes --since 0 --source memory
+./mousa -store local.sqlite changes --since SEQ --collection fleet
+./mousa -store local.sqlite recheck --source memory NOTE_ID
+./mousa -store local.sqlite recheck --trail TRAIL_ID
 ```
 
 `changes` returns up to 256 entries in log order, with no passage text.
@@ -446,7 +449,7 @@ previously released output. There is no retention limit or purge command.
 
 ## Local served store (opt-in)
 
-`mousa -store STORE serve --config FILE [--listen 127.0.0.1:PORT]` owns the
+`./mousa -store STORE serve --config FILE [--listen 127.0.0.1:PORT]` owns the
 store and serves JSON request endpoints, an operator request stream, and an
 embedded dashboard over loopback HTTP only. It is a separate opt-in surface
 for local automation: the offline CLI keeps working unchanged on stores
@@ -472,7 +475,8 @@ SHA-256 verifier in the serve config (creating the file if needed), and
 writes the token to a new private file:
 
 ```sh
-./mousa agent add codex --config PRINCIPALS.json --source memory --token-file ~/.config/mousa/tokens/codex
+mkdir -p ~/.config/mousa/tokens
+./mousa agent add codex --config PRINCIPALS.json --source memory --source inspection-notes --token-file ~/.config/mousa/tokens/codex
 ./mousa agent add reader --config PRINCIPALS.json --read inspection-notes --token-file ~/.config/mousa/tokens/reader
 ./mousa agent add monitor --config PRINCIPALS.json --read memory --operator --token-file ~/.config/mousa/tokens/monitor
 ```
@@ -629,7 +633,7 @@ local surface — keep the daemon on loopback and do not publicize its address.
 Stop the daemon with terminal Ctrl-C (SIGINT/SIGTERM); it cancels and drains
 in-flight requests. On restart, admissions left without outcomes are marked
 interrupted. After stopping run
-`mousa -store STORE verify` (and `verify --log` for sequence coverage) exactly
+`./mousa -store STORE verify` (and `verify --log` for sequence coverage) exactly
 as for an offline store.
 
 For backups use SQLite's online Backup API or the `.backup` command of the
