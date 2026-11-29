@@ -94,6 +94,23 @@ func TestCompactQueryLocal(t *testing.T) {
 	exactCompactLine(t, raw, `{"trail":"%s","passages":[]}`+"\n")
 }
 
+func TestCompactQueryMarksExtracts(t *testing.T) {
+	run, _ := setup(t)
+	const source = "docs"
+	text := "# Harbor\n" + strings.Repeat("Routine weather report.\n", 16) + "Harbor crane is open.\n"
+	run.runInput(record("port", text)+"\n", false, "sync", "--source", source, "--allow")
+	_, compact := run.run(false, "query", "--source", source, "--budget-bytes", "256", "harbor")
+	passages := hits(compact)
+	if len(passages) != 2 {
+		t.Fatalf("expected two extracts, got %v", passages)
+	}
+	for _, raw := range passages {
+		if raw.(map[string]any)["extract"] != true {
+			t.Fatalf("compact passage has no extract marker: %v", raw)
+		}
+	}
+}
+
 func TestFullQueryLocal(t *testing.T) {
 	run, _ := setup(t)
 	const external = "docs"

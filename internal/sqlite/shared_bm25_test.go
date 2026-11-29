@@ -468,7 +468,8 @@ func TestScopeFusionSingleScopeDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "3a83733eddbcdf9f45c64018bbc53f42bbad2813a017fa13d55d7b410dfceee5"
+	// Pinned for packing policy extract-v1 (first-fit-v1 gave 3a83733e...).
+	const want = "f420a60be3e2fa8f5927eb012661bb379c190ecfce8a50227257bcb349d77db9"
 	if result.Trail.ResultSHA256.String() != want {
 		t.Fatalf("single-scope result digest = %s, want pinned %s", result.Trail.ResultSHA256, want)
 	}
@@ -550,7 +551,8 @@ func TestScopeFusionLegacyTrail(t *testing.T) {
 	if result.Trail.Retrieval.Fusion != "rrf-k60-v1" {
 		t.Fatalf("legacy proposer trail fusion = %q, want rrf-k60-v1", result.Trail.Retrieval.Fusion)
 	}
-	const want = "72c8d80de17aaed468474655864e84ecad227bd5b90e28845524ff0f68136208"
+	// Pinned for packing policy extract-v1 (first-fit-v1 gave 72c8d80d...).
+	const want = "ea4f88d6b21a8b12f2fba31af297ab28b06eff20253b2faa7d072dab56bab016"
 	if result.Trail.ResultSHA256.String() != want {
 		t.Fatalf("legacy trail result digest = %s, want pinned %s", result.Trail.ResultSHA256, want)
 	}

@@ -460,7 +460,7 @@ func (store *Store) RequestContent(ctx context.Context, requestID string) (Reque
 			return RequestContent{}, err
 		}
 		content.Query = strings.Join(trail.Request.Texts, "\n")
-		packed := slices.DeleteFunc(slices.Clone(trail.Candidates), func(c mousa.Candidate) bool { return c.Packed != "full" })
+		packed := slices.DeleteFunc(slices.Clone(trail.Candidates), func(c mousa.Candidate) bool { return c.Packed == "none" })
 		slices.SortFunc(packed, func(a, b mousa.Candidate) int { return cmp.Compare(a.Rank, b.Rank) })
 		for _, candidate := range packed {
 			segment, err := getSegment(ctx, tx, candidate.SegmentID)
@@ -471,7 +471,12 @@ func (store *Store) RequestContent(ctx context.Context, requestID string) (Reque
 			if err != nil {
 				continue
 			}
-			content.Returned = append(content.Returned, text)
+			if candidate.Packed == "full" {
+				content.Returned = append(content.Returned, text)
+			}
+			for _, e := range candidate.Extracts {
+				content.Returned = append(content.Returned, text[e.Range.Start-candidate.Range.Start:e.Range.End-candidate.Range.Start])
+			}
 		}
 	case evidence.NoteID != nil:
 		var rawSource []byte

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -47,6 +48,39 @@ func releasedTexts(t *testing.T, released []any) string {
 		text.WriteString(segment)
 	}
 	return text.String()
+}
+
+func TestRecheckReleasesOnlyRecordedExtracts(t *testing.T) {
+	run, _ := setup(t)
+	const source = "extracts"
+	text := strings.Repeat("x", 4095) + "\n# Port status\r\n" +
+		strings.Repeat("Weather is quiet outside today.\r\n", 12) + "Harbor crane café is offline.\r\n"
+	run.runInput(record("port", text)+"\n", false, "sync", "--source", source, "--allow")
+	historyResult(t, run, source, "on")
+	_, result := run.run(false, "query", "--full", "--source", source, "--budget-bytes", "256", "harbor")
+	passages := hits(result)
+	if len(passages) != 2 {
+		t.Fatalf("expected two extracts, got %v", passages)
+	}
+	check := func(status string) {
+		t.Helper()
+		_, rechecked := run.run(false, "recheck", "--trail", trailIDOf(result), "--text")
+		released, _ := rechecked["released"].([]any)
+		if len(released) != len(passages) {
+			t.Fatalf("recheck released %d passages, want %d", len(released), len(passages))
+		}
+		for i, raw := range released {
+			piece, original := raw.(map[string]any), passages[i].(map[string]any)
+			if piece["status"] != status || piece["extract"] != true ||
+				piece["text"] != original["text"] || piece["content_sha256"] != original["content_sha256"] ||
+				!reflect.DeepEqual(piece["range"], original["range"]) {
+				t.Fatalf("recheck changed the %s extract at index %d: %v", status, i, piece)
+			}
+		}
+	}
+	check("indexed")
+	jsonlSync(t, run, source, record("port", "Revised tide note.")+"\n")
+	check("kept")
 }
 
 func TestSourceRevisionHistory(t *testing.T) {
@@ -123,7 +157,8 @@ func TestSourceRevisionHistory(t *testing.T) {
 	t.Run("kept update and delete", func(t *testing.T) {
 		_, smallV2 := run.run(false, "query", "--full", "--source", "histdocs", "dusk")
 		smallTrail = trailIDOf(smallV2)
-		_, bigV1 := run.run(false, "query", "--full", "--source", "histdocs", "riverbank")
+		// A budget of four segments releases the multi-segment item whole.
+		_, bigV1 := run.run(false, "query", "--full", "--budget-bytes", "32768", "--source", "histdocs", "riverbank")
 		bigTrail := trailIDOf(bigV1)
 		jsonlSync(t, run, "histdocs", record("small", "Otters dive for shellfish at noon.")+"\n"+
 			record("big", "Herons wade the estuary at low tide.")+"\n")

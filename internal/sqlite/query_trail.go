@@ -3,6 +3,7 @@ package sqlite
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -87,45 +88,45 @@ func (store *Store) ListTrails(ctx context.Context, filter TrailListFilter, emit
 	return classify("finish trail list", tx.Commit())
 }
 
-func verifyQueryTrails(ctx context.Context, db *sql.DB, histories pathHistories) (int64, error) {
+func verifyQueryTrails(ctx context.Context, db *sql.DB, histories pathHistories) (TrailVerificationLimits, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return 0, classify("begin verify trails", err)
+		return TrailVerificationLimits{}, classify("begin verify trails", err)
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM trails ORDER BY id`)
 	if err != nil {
-		return 0, classify("scan trails", err)
+		return TrailVerificationLimits{}, classify("scan trails", err)
 	}
 	defer rows.Close()
-	var unverifiable int64
+	var limits TrailVerificationLimits
 	for rows.Next() {
 		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
-			return 0, classify("scan trail ID", err)
+			return TrailVerificationLimits{}, classify("scan trail ID", err)
 		}
 		var id mousa.SourceTrailID
 		if len(raw) != len(id) {
-			return 0, integrity("scan trail ID", "invalid trail ID length")
+			return TrailVerificationLimits{}, integrity("scan trail ID", "invalid trail ID length")
 		}
 		copy(id[:], raw)
 		trail, _, err := readTrailRecord(ctx, tx, id)
 		if err != nil {
-			return 0, err
+			return TrailVerificationLimits{}, err
 		}
-		count, err := verifyTrailReferences(ctx, tx, trail, histories)
+		trailLimits, err := verifyTrailReferences(ctx, tx, trail, histories)
 		if err != nil {
-			return 0, err
+			return TrailVerificationLimits{}, err
 		}
-		unverifiable += count
+		limits.add(trailLimits)
 	}
 	if err := rows.Err(); err != nil {
-		return 0, classify("finish scanning trails", err)
+		return TrailVerificationLimits{}, classify("finish scanning trails", err)
 	}
 	if err := classify("finish verify trails", tx.Commit()); err != nil {
-		return 0, err
+		return TrailVerificationLimits{}, err
 	}
-	return unverifiable, nil
+	return limits, nil
 }
 
 func sourceHeadAt(ctx context.Context, q queryer, source mousa.SourceID, asOf uint64) (mousa.SourceHead, error) {
@@ -353,46 +354,50 @@ func checkTrailReferences(ctx context.Context, q queryer, trail mousa.Trail) err
 	return nil
 }
 
-func verifyTrailReferences(ctx context.Context, q queryer, trail mousa.Trail, histories pathHistories) (int64, error) {
+func verifyTrailReferences(ctx context.Context, q queryer, trail mousa.Trail, histories pathHistories) (TrailVerificationLimits, error) {
 	if err := checkTrailReferences(ctx, q, trail); err != nil {
-		return 0, err
+		return TrailVerificationLimits{}, err
 	}
-	var unverifiable int64
+	unverifiableExtracts, err := verifyTrailExtracts(ctx, q, trail)
+	if err != nil {
+		return TrailVerificationLimits{}, err
+	}
+	limits := TrailVerificationLimits{UnverifiableExtractCandidates: unverifiableExtracts}
 	for _, candidate := range trail.Candidates {
 		if candidate.Omitted != mousa.MetaPathV1 {
 			continue
 		}
 		segment, err := getSegment(ctx, q, candidate.SegmentID)
 		if err != nil {
-			return 0, lexicalStructuralError("verify meta path omission", err)
+			return TrailVerificationLimits{}, lexicalStructuralError("verify meta path omission", err)
 		}
 		paths, err := queryEvidencePaths(ctx, q, segment)
 		if err != nil {
-			return 0, err
+			return TrailVerificationLimits{}, err
 		}
 		source := candidate.SourceIDs[0]
 		item, isItem, err := queryPassageItem(ctx, q, paths, source)
 		if err != nil {
-			return 0, err
+			return TrailVerificationLimits{}, err
 		}
 		path := mousa.DefaultNotePath
 		known := true
 		if isItem {
 			if err := histories.loadSource(ctx, q, source); err != nil {
-				return 0, err
+				return TrailVerificationLimits{}, err
 			}
 			path, known = histories[source][item].pathAtSeq(trail.AsOf)
 		}
 		if !known {
-			unverifiable++
+			limits.UnverifiableMetaPathOmissions++
 			continue
 		}
 		if !strings.HasPrefix(path, "_") {
-			return 0, integrity("verify meta path omission",
+			return TrailVerificationLimits{}, integrity("verify meta path omission",
 				fmt.Sprintf("trail %s segment %s: meta-path-v1 path does not start with _", trail.ID, candidate.SegmentID))
 		}
 	}
-	return unverifiable, nil
+	return limits, nil
 }
 
 func checkTrailLookups(ctx context.Context, q queryer, trail mousa.Trail) error {
@@ -572,4 +577,108 @@ func trailPathRetired(ctx context.Context, q queryer, path mousa.EvidencePath, r
 	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM local_items WHERE source_id = ? AND item_id = ?
 		AND (active = 0 OR representation_id != ?))`, path.SourceID[:], item, repr[:]).Scan(&retired)
 	return retired, classify("check trail retirement", err)
+}
+
+// verifyTrailExtracts re-derives extract-v1 packing wherever text is available.
+// Unkept candidates use their recorded ranges so later candidates still replay
+// with the correct remaining budget and duplicate state.
+func verifyTrailExtracts(ctx context.Context, q queryer, trail mousa.Trail) (int64, error) {
+	if trail.Packing == nil || trail.Packing.Policy != mousa.PackingExtractV1 {
+		return 0, nil
+	}
+	check := slices.Clone(trail.Candidates)
+	texts := make([]string, len(check))
+	var unavailable int64
+	var supersession []mousa.SupersessionEffect
+	if !trail.Request.IncludeSuperseded {
+		supersession = trail.Supersession
+	}
+	weights := mousa.ExtractWeights(trail.Retrieval.Branches)
+	packing, err := mousa.ApplyExtractV1(check, trail.Request.Budget.Limit, supersession, func(i int) (bool, error) {
+		return wholeItem(ctx, func(ctx context.Context, id mousa.RepresentationID) (mousa.Representation, error) {
+			return getRepresentation(ctx, q, id)
+		}, check[i])
+	}, func(i int, limit uint64) ([]mousa.ByteRange, error) {
+		c := trail.Candidates[i]
+		segment, err := getSegment(ctx, q, c.SegmentID)
+		if err != nil {
+			return nil, lexicalStructuralError("verify trail extracts", err)
+		}
+		text, _, err := currentOrKeptText(ctx, q, segment)
+		if errors.Is(err, errTextGone) {
+			unavailable++
+			var ranges []mousa.ByteRange
+			for _, e := range c.Extracts {
+				ranges = append(ranges, mousa.ByteRange{Start: e.Range.Start - c.Range.Start, End: e.Range.End - c.Range.Start})
+			}
+			return ranges, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if uint64(len(text)) != c.Range.End-c.Range.Start || mousa.SHA256(sha256.Sum256([]byte(text))) != c.ContentSHA256 {
+			return nil, integrity("verify trail extracts", fmt.Sprintf("trail %s segment %s: text disagrees with candidate", trail.ID, c.SegmentID))
+		}
+		texts[i] = text
+		return mousa.PickExtracts([]byte(text), weights, limit), nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if packing != *trail.Packing {
+		return 0, integrity("verify trail extracts", fmt.Sprintf("trail %s: packing disagrees with extract replay", trail.ID))
+	}
+	for i, c := range trail.Candidates {
+		want := check[i]
+		if c.Packed != want.Packed || c.Cost != want.Cost || c.Omitted != want.Omitted ||
+			c.DuplicateOf != want.DuplicateOf || len(c.Extracts) != len(want.Extracts) {
+			return 0, integrity("verify trail extracts", fmt.Sprintf("trail %s segment %s: extracts disagree with replay", trail.ID, c.SegmentID))
+		}
+		for j, e := range c.Extracts {
+			if e.Range != want.Extracts[j].Range {
+				return 0, integrity("verify trail extracts", fmt.Sprintf("trail %s segment %s: extract disagrees with replay", trail.ID, c.SegmentID))
+			}
+			if texts[i] != "" {
+				if _, err := checkedExtractText(c, e, texts[i]); err != nil {
+					return 0, err
+				}
+			}
+		}
+	}
+	return unavailable, nil
+}
+
+var errTextGone = errors.New("segment text is no longer indexed or kept")
+
+// currentOrKeptText reads a segment's indexed text, or its kept history text
+// once retired.
+func currentOrKeptText(ctx context.Context, q queryer, segment mousa.Segment) (string, string, error) {
+	var indexed bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM segment_lexical_rows WHERE segment_id = ?)`, segment.ID[:]).Scan(&indexed); err != nil {
+		return "", "", classify("read released segment text", err)
+	}
+	if indexed {
+		text, err := indexedSegmentText(ctx, q, segment)
+		return text, "indexed", err
+	}
+	kept, err := keptSegmentText(ctx, q, segment)
+	if err != nil {
+		return "", "", err
+	}
+	if kept == nil {
+		return "", "not_kept", errTextGone
+	}
+	return *kept, "kept", nil
+}
+
+func checkedExtractText(candidate mousa.Candidate, extract mousa.TrailExtract, text string) (string, error) {
+	r := extract.Range
+	if r.Start < candidate.Range.Start || r.End <= r.Start || r.End-candidate.Range.Start > uint64(len(text)) {
+		return "", integrity("read extract text", "range is outside segment")
+	}
+	piece := text[r.Start-candidate.Range.Start : r.End-candidate.Range.Start]
+	if mousa.SHA256(sha256.Sum256([]byte(piece))) != extract.SHA256 {
+		return "", integrity("read extract text", "digest disagrees with segment text")
+	}
+	return piece, nil
 }

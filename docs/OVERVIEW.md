@@ -28,7 +28,7 @@ targets until the scale probe passes at 100k documents and 1M retrieval units.
 Long-lived knowledge does not only grow. It becomes stale, duplicated, contradictory, and detached from its sources. Search can return matching text without showing why it was selected or whether it remains current. Agent systems also pay a direct cost when retrieval sends more context than the task requires.
 
 Mousa offers source-linked lexical retrieval, source-lifecycle checks,
-inspectable ranking, and whole-passage byte packing.
+inspectable ranking, and byte packing of whole passages or marked extracts.
 
 ## Current development boundary
 

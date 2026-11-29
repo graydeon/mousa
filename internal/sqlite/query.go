@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -472,12 +473,21 @@ func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mous
 	if !req.IncludeSuperseded {
 		packSupersession = supersession
 	}
-	packing := mousa.ApplyFirstFit(rows, req.Budget.Limit, packSupersession)
+	weights := mousa.ExtractWeights(retrieval.Branches)
+	packing, err := mousa.ApplyExtractV1(rows, req.Budget.Limit, packSupersession, func(i int) (bool, error) {
+		return wholeItem(ctx, reader.representation, rows[i])
+	}, func(i int, limit uint64) ([]mousa.ByteRange, error) {
+		return mousa.PickExtracts([]byte(candidates[rows[i].SegmentID].text), weights, limit), nil
+	})
+	if err != nil {
+		finishPack(err)
+		return nil, wrap(CodeIntegrity, "pack candidates", err)
+	}
 	trail.Candidates, trail.Packing, trail.Retrieval = rows, &packing, retrieval
 	trail.Abstention = mousa.DecideAbstention(*retrieval)
 	passages := []mousa.Passage{}
-	for _, candidate := range rows {
-		if candidate.Packed != "full" {
+	for i, candidate := range rows {
+		if candidate.Packed == "none" {
 			continue
 		}
 		row := candidates[candidate.SegmentID]
@@ -490,7 +500,18 @@ func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mous
 		if marked != nil && passage.Note != nil {
 			passage.Note.SupersededBy = marked[candidate.SegmentID]
 		}
-		passages = append(passages, passage)
+		if candidate.Packed == "full" {
+			passages = append(passages, passage)
+			continue
+		}
+		for j, extract := range candidate.Extracts {
+			text := row.text[extract.Range.Start-candidate.Range.Start : extract.Range.End-candidate.Range.Start]
+			digest := mousa.SHA256(sha256.Sum256([]byte(text)))
+			rows[i].Extracts[j].SHA256 = digest
+			part := passage
+			part.Range, part.Extract, part.ContentSHA256, part.Text = extract.Range, true, digest, text
+			passages = append(passages, part)
+		}
 	}
 	finishPack(nil)
 	return passages, nil
@@ -713,6 +734,16 @@ func (r lexicalEvidenceReader) queryPassage(ctx context.Context, row *queryCandi
 		}
 	}
 	return passage, nil
+}
+
+// wholeItem reports whether a candidate segment is its representation's
+// entire text.
+func wholeItem(ctx context.Context, representation func(context.Context, mousa.RepresentationID) (mousa.Representation, error), c mousa.Candidate) (bool, error) {
+	if c.Range.Start != 0 {
+		return false, nil
+	}
+	repr, err := representation(ctx, c.RepresentationID)
+	return err == nil && repr.ByteLength == c.Range.End, err
 }
 
 func localRevisionSuffix(digest mousa.SHA256) string {

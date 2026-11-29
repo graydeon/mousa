@@ -286,8 +286,8 @@ def evolving_example(runner, binary, work, policy="fixed-v1"):
     call("packing_sync", "sync", "--allow", "--source", "copies", records=copies)
     exact_args = ("query", "--source", "copies", "--budget-bytes", "33", "amber")
     exact = call("packing_exact", *exact_args)
-    require(exact["trail"]["packing"] == {"policy": "first-fit-v1", "used": 33},
-            "first-fit packing displaced the repair passage")
+    require(exact["trail"]["packing"] == {"policy": "extract-v1", "used": 33},
+            "packing policy or exact byte accounting changed")
     require(exact["passages"][0]["text"] == "amber amber"
             and exact["passages"][1]["item"] == "repair", "retention changed rank or provenance")
     for hit in exact["passages"]:
@@ -300,6 +300,21 @@ def evolving_example(runner, binary, work, policy="fixed-v1"):
             "query and trail counts disagree")
     require(duplicate[0]["duplicate_of"] in selected
             and duplicate[0]["segment_id"] not in selected, "invalid retained relationship")
+    if policy == "fixed-v1":
+        original_extract = ("# Port status\r\n" + "Routine weather report.\r\n" * 16
+                            + "Harbor crane café is open.\r\n").encode("utf-8")
+        call("extract_sync", "sync", "--allow", "--source", "extracts",
+             records=[{"id": "port", "text": original_extract.decode("utf-8")}])
+        extracted = call("extract_query", "query", "--source", "extracts",
+                         "--budget-bytes", "256", "harbor")
+        pieces = extracted["passages"]
+        require(len(pieces) == 2 and all(hit.get("extract") is True for hit in pieces),
+                "expected two marked extracts")
+        selected_bytes = [verify_evidence(hit, original_extract) for hit in pieces]
+        require(selected_bytes == [b"# Port status\n", "Harbor crane café is open.\n".encode("utf-8")],
+                "extracts did not preserve the expected original ranges")
+        require(sum(map(len, selected_bytes)) == extracted["trail"]["packing"]["used"],
+                "extract costs disagree with released bytes")
     peer = call("packing_peer_query", "query", "--source", "peer", "amber")
     require([hit["item"] for hit in peer["passages"]] == ["private-copy"]
             and not [row for row in peer["trail"]["candidates"] if row.get("omitted") == "duplicate"],

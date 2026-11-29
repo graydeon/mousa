@@ -18,14 +18,22 @@ func TestPassagePolicyResyncAndHistory(t *testing.T) {
 	run.run(false, "sync", "--allow", root)
 	_, old := run.run(false, "query", "--full", root, "amber")
 	_, omitted := run.run(false, "query", "--full", "--budget-bytes", "1024", root, "amber")
-	if len(hits(omitted)) != 0 || packingOf(omitted)["used"] != float64(0) {
-		t.Fatalf("fixed evidence unexpectedly fits: %v", omitted)
+	// The fixed segment exceeds the budget: only marked extracts fit.
+	extracts := hits(omitted)
+	if len(extracts) == 0 {
+		t.Fatal("fixed evidence did not produce any extracts")
+	}
+	for _, hit := range extracts {
+		if hit.(map[string]any)["extract"] != true {
+			t.Fatalf("fixed evidence unexpectedly fits whole: %v", omitted)
+		}
 	}
 	_, changed := run.run(false, "sync", "--segment-policy", "passage-v1", root)
 	if lenOf(changed, "updated") != 1 {
 		t.Fatalf("policy change was not an update: %v", changed)
 	}
-	_, got := run.run(false, "query", "--full", "--budget-bytes", "1024", root, "amber")
+	// A passage within a quarter of the budget is released whole.
+	_, got := run.run(false, "query", "--full", "--budget-bytes", "4096", root, "amber")
 	if len(hits(got)) != 1 || !strings.Contains(hits(got)[0].(map[string]any)["text"].(string), required) || packingOf(got)["used"].(float64) > 1024 {
 		t.Fatalf("missing complete bounded passage: %v", got)
 	}

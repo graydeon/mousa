@@ -70,7 +70,8 @@ or restoring a revision records a fresh activation time, while a no-change
 re-sync or path-only move keeps the existing one. Dates use the local time zone
 of the CLI process and are omitted when the store has no activation proof.
 Notes also have `author` and `note` (the note ID). `stale` and `superseded`
-appear only when true. `kind` is `note`, `document`, or `item`.
+appear only when true, as does `extract` for a partial passage.
+`kind` is `note`, `document`, or `item`.
 
 ```json
 {"trail":"<trail-id>","passages":[{"path":"notes/cedar","date":"2026-01-02","kind":"note","author":"agent","note":"<note-id>","text":"Cedar note.","stale":true}]}
@@ -95,11 +96,23 @@ index, allowed source heads, candidate scores and ranks, and packing decisions.
 `trail.id` identifies this record.
 
 `--budget-bytes` defaults to 8,192. It covers released text, not JSON or model
-tokens. First-fit packing skips passages that do not fit and omits exact-content
-copies of already packed passages. The trail records `packing.used`, `packed`,
-`omitted`, and `duplicate_of` as applicable. A denied query has empty `passages`
-and no retrieval, candidates, or packing. An allowed query with no matches has
-an empty candidate list.
+tokens. Packing policy `extract-v1` releases a whole segment if it fits a
+quarter of the budget and the remaining room. A segment spanning an entire
+item needs only to fit the remaining room. Otherwise weighted matching lines
+and their preceding headings can be released as marked extracts within the
+quarter share and remaining room. A segment with no usable extract, such as
+text without line breaks, is released whole if it fits the remaining room.
+Exact-content copies of already packed
+segments are omitted. Extract line matching keeps accents, so SQLite may
+find a candidate such as “Café” for `cafe` even when extraction selects no line.
+`--full` includes each extract's original byte range and content digest.
+
+`verify` replays the policy recorded in the trail, including
+`first-fit-v1` on older trails. It checks extract ranges and digests against
+indexed or kept text, reporting candidates it could not re-derive as
+`unverifiable_extract_candidates`. See [packing replay](TRAILS.md#packing-replay).
+A denied query has empty `passages` and no retrieval, candidates, or packing.
+An allowed query with no matches has an empty candidate list.
 
 Queries consider up to 200 lexical candidates per query text. Use `--limit`
 (HTTP `limit`) to set a cap from 1 to 200; zero uses the default. Shared BM25
@@ -251,13 +264,17 @@ the existing archive readable. There is no
 retention limit or purge. Archived text is verified against its canonical
 segment on every read and is never searchable: retired terms return no hits.
 
-`recheck --trail TRAIL_ID --text` adds a `released` list with each packed
-segment's status: `indexed` (still live), `kept` (served from the archive)
-or `not_kept` (retired before opt-in or while off). `--text` requires
+`recheck --trail TRAIL_ID --text` adds a `released` list with each original
+passage's status. The status is `indexed` (still live), `kept` (served from
+the archive), or `not_kept` (retired before opt-in or while off).
+For extracts each entry includes `extract: true`, its original byte
+`range` and `content_sha256`. Text is included only when available.
+`--text` requires
 `--trail` and is the only form a served store accepts; the caller needs a
 current read grant on every allowed source the trail touched, so a denied or
 withdrawn source releases no text. Plain `recheck` reports staleness
-unchanged and never reads the archive.
+without returning text. Both forms count extract candidates whose text
+was unavailable for replay.
 
 On a served store a document request's monitor detail also carries the
 revision text it touched: `previous` and `current` when they are kept,

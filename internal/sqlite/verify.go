@@ -52,8 +52,19 @@ func verificationCounts(ctx context.Context, q queryer, statement string) (map[s
 }
 
 type Verification struct {
-	RecordCounts                  map[string]int64 `json:"record_counts"`
-	UnverifiableMetaPathOmissions int64            `json:"unverifiable_meta_path_omissions,omitzero"`
+	RecordCounts map[string]int64 `json:"record_counts"`
+	TrailVerificationLimits
+}
+
+// TrailVerificationLimits counts historical claims that cannot be re-derived.
+type TrailVerificationLimits struct {
+	UnverifiableMetaPathOmissions int64 `json:"unverifiable_meta_path_omissions,omitzero"`
+	UnverifiableExtractCandidates int64 `json:"unverifiable_extract_candidates,omitzero"`
+}
+
+func (limits *TrailVerificationLimits) add(other TrailVerificationLimits) {
+	limits.UnverifiableMetaPathOmissions += other.UnverifiableMetaPathOmissions
+	limits.UnverifiableExtractCandidates += other.UnverifiableExtractCandidates
 }
 
 // Verify checks a consistent page snapshot, without a writable connection to
@@ -98,7 +109,7 @@ func (store *Store) verify(ctx context.Context, retained []checkpoint.Checkpoint
 			return Verification{}, err
 		}
 	}
-	unverifiable, err := verifyStore(ctx, db, true, false)
+	limits, err := verifyStore(ctx, db, true, false)
 	if err != nil {
 		return Verification{}, err
 	}
@@ -106,7 +117,7 @@ func (store *Store) verify(ctx context.Context, retained []checkpoint.Checkpoint
 	if err != nil {
 		return Verification{}, err
 	}
-	return Verification{RecordCounts: counts, UnverifiableMetaPathOmissions: unverifiable}, nil
+	return Verification{RecordCounts: counts, TrailVerificationLimits: limits}, nil
 }
 
 func (store *Store) copyPages(ctx context.Context, path string) error {
@@ -149,7 +160,7 @@ func (store *Store) VerifyTrails(ctx context.Context, ids []mousa.SourceTrailID)
 	defer tx.Rollback()
 	seen := make(map[mousa.SourceTrailID]bool, len(ids))
 	histories := pathHistories{}
-	var unverifiable int64
+	var limits TrailVerificationLimits
 	for _, id := range ids {
 		if seen[id] {
 			continue
@@ -158,18 +169,18 @@ func (store *Store) VerifyTrails(ctx context.Context, ids []mousa.SourceTrailID)
 		if err != nil {
 			return Verification{}, err
 		}
-		count, err := verifyTrailReferences(ctx, tx, trail, histories)
+		trailLimits, err := verifyTrailReferences(ctx, tx, trail, histories)
 		if err != nil {
 			return Verification{}, err
 		}
-		unverifiable += count
+		limits.add(trailLimits)
 		seen[id] = true
 	}
 	if err := classify("finish named trail verification", tx.Commit()); err != nil {
 		return Verification{}, err
 	}
 	return Verification{
-		RecordCounts:                  map[string]int64{"trail": int64(len(seen))},
-		UnverifiableMetaPathOmissions: unverifiable,
+		RecordCounts:            map[string]int64{"trail": int64(len(seen))},
+		TrailVerificationLimits: limits,
 	}, nil
 }

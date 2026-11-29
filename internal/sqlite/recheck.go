@@ -4,27 +4,31 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
 
 type RecheckResult struct {
-	ID                            mousa.SHA256        `json:"id"`
-	AsOf                          uint64              `json:"as_of,omitempty"`
-	Status                        string              `json:"status"`
-	Stale                         []NoteStale         `json:"stale"`
-	Released                      *[]RecheckedSegment `json:"released,omitempty"`
-	UnverifiableMetaPathOmissions int64               `json:"unverifiable_meta_path_omissions,omitzero"`
+	ID       mousa.SHA256        `json:"id"`
+	AsOf     uint64              `json:"as_of,omitempty"`
+	Status   string              `json:"status"`
+	Stale    []NoteStale         `json:"stale"`
+	Released *[]RecheckedSegment `json:"released,omitempty"`
+	TrailVerificationLimits
 }
 
 // RecheckedSegment is one released passage's current text availability:
 // indexed when the live index still serves it, kept when only the
 // revision-history archive holds it, not_kept when neither does.
 type RecheckedSegment struct {
-	SegmentID mousa.SegmentID `json:"segment_id"`
-	Text      *string         `json:"text,omitempty"`
-	Status    string          `json:"status"`
+	SegmentID     mousa.SegmentID  `json:"segment_id"`
+	Text          *string          `json:"text,omitempty"`
+	Status        string           `json:"status"`
+	Extract       bool             `json:"extract,omitzero"`
+	Range         *mousa.ByteRange `json:"range,omitempty"`
+	ContentSHA256 *mousa.SHA256    `json:"content_sha256,omitempty"`
 }
 
 func (store *Store) RecheckNote(ctx context.Context, source mousa.SourceID, id mousa.SHA256) (RecheckResult, error) {
@@ -93,11 +97,11 @@ func (store *Store) recheckTrail(ctx context.Context, id mousa.SourceTrailID, gr
 			}
 		}
 		histories := pathHistories{}
-		unverifiable, err := verifyTrailReferences(ctx, q, trail, histories)
+		limits, err := verifyTrailReferences(ctx, q, trail, histories)
 		if err != nil {
 			return "", nil, err
 		}
-		result.UnverifiableMetaPathOmissions = unverifiable
+		result.TrailVerificationLimits = limits
 		var segments []mousa.SegmentID
 		for _, candidate := range trail.Candidates {
 			if candidate.Packed != "none" {
@@ -106,36 +110,37 @@ func (store *Store) recheckTrail(ctx context.Context, id mousa.SourceTrailID, gr
 		}
 		if text {
 			released := []RecheckedSegment{}
-			packed := slices.DeleteFunc(slices.Clone(trail.Candidates), func(c mousa.Candidate) bool { return c.Packed != "full" })
+			packed := slices.DeleteFunc(slices.Clone(trail.Candidates), func(c mousa.Candidate) bool { return c.Packed == "none" })
 			slices.SortFunc(packed, func(a, b mousa.Candidate) int { return cmp.Compare(a.Rank, b.Rank) })
 			for _, candidate := range packed {
 				segment, err := getSegment(ctx, q, candidate.SegmentID)
 				if err != nil {
 					return "", nil, lexicalStructuralError("recheck trail text", err)
 				}
-				entry := RecheckedSegment{SegmentID: candidate.SegmentID, Status: "not_kept"}
-				var hasIndex bool
-				if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM segment_lexical_rows WHERE segment_id = ?)`, segment.ID[:]).Scan(&hasIndex); err != nil {
-					return "", nil, classify("recheck trail text", err)
+				text, status, err := currentOrKeptText(ctx, q, segment)
+				if err != nil && !errors.Is(err, errTextGone) {
+					return "", nil, err
 				}
-				if hasIndex {
-					piece, err := indexedSegmentText(ctx, q, segment)
-					if err != nil {
-						return "", nil, err
+				entry := RecheckedSegment{SegmentID: candidate.SegmentID, Status: status}
+				if candidate.Packed == "full" {
+					if err == nil {
+						entry.Text = &text
 					}
-					entry.Text = &piece
-					entry.Status = "indexed"
-				} else {
-					kept, err := keptSegmentText(ctx, q, segment)
-					if err != nil {
-						return "", nil, err
-					}
-					if kept != nil {
-						entry.Text = kept
-						entry.Status = "kept"
-					}
+					released = append(released, entry)
+					continue
 				}
-				released = append(released, entry)
+				entry.Extract = true
+				for _, extract := range candidate.Extracts {
+					entry.Range, entry.ContentSHA256 = &extract.Range, &extract.SHA256
+					if err == nil {
+						piece, err := checkedExtractText(candidate, extract, text)
+						if err != nil {
+							return "", nil, err
+						}
+						entry.Text = &piece
+					}
+					released = append(released, entry)
+				}
 			}
 			result.Released = &released
 		}

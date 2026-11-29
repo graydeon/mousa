@@ -185,7 +185,10 @@ class DocumentationConsumerTest(unittest.TestCase):
         fragment = "\n".join(by_item["Documentation/diff-context-options.adoc"])
         self.assertIn("`--inter-hunk-context=<n>`", fragment)
         self.assertIn("Defaults to `diff.interHunkContext` or 0", fragment)
-        edges = packet["include_relationships"]
+        # extract-v1 may release more items within the budget; each brings its own edges.
+        self.assertTrue(all(edge["from_item"] in by_item for edge in packet["include_relationships"]))
+        edges = [edge for edge in packet["include_relationships"]
+                 if edge["from_item"] == "Documentation/git-restore.adoc"]
         self.assertEqual([(edge["from_item"], edge["to_item"]) for edge in edges],
                          [("Documentation/git-restore.adoc", "Documentation/diff-context-options.adoc")])
         self.assertEqual(edges[0]["directive"]["line_start"], 53)

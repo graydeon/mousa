@@ -32,7 +32,7 @@ binary, until the scale probe passes at both sizes.
 | Source lifecycle (withdrawal) | Yes | `withdraw` | Withdrawn sources release no evidence; cross-source isolation |
 | Opt-in revision text history | Yes | `access --source ID --history on\|off`; `recheck --trail ID --text`; `GET /v1/recheck/{trail_id}`; open-monitor request detail | Per-source logged setting defaulting off, never retroactive, kept text verified against its canonical segment and never searchable, `indexed`/`kept`/`not_kept` release statuses, denied or withdrawn sources release no text, dashboard revision diff |
 | Per-source access decisions | Yes | `access <dir>|--source <id> allow|deny`; `sync --allow`; default deny with no event | Append-only events, default deny, no-op repeats, service-synced sources denied until native allow; see [Access](USAGE.md#access) |
-| Byte-budget evidence selection | Yes | `query --budget-bytes <positive>` | First-fit byte accounting, duplicate omission, and history reads. |
+| Byte-budget evidence selection | Yes | `query --budget-bytes <positive>` | Whole passages or marked extracts (`extract-v1`), byte accounting, duplicate omission, and history reads. |
 | Canonical query trails | Yes | `query`; `trail` ID | Stable result digests, atomic leaf writes, corruption checks and caller-view masking. |
 | Durable notes | Yes | `remember --source <id>`, `notes export --source <id>`, `notes import --source <id>`; `POST /v1/notes` on a served store | Immutable canonical records with typed trail/segment lineage; idempotent writes, exact stdin/argument bytes (CRLF/BOM preserved), byte-exact export, lexical recall with stale reasons, denied/withdrawn enforcement, write guards on document sources, served lineage redaction for citations outside the caller's read grants |
 | Item paths and moves | Yes | `remember --path`, JSONL record `path`, `move --note|--item|--prefix --to`; `POST /v1/moves` on a served store | Validated lowercase paths, `unsorted` default for notes, literal legacy item IDs preserved, atomic `path_move` log leaves, no-op and denied enforcement, monitor move detail |
@@ -368,11 +368,17 @@ packing decisions.
 equivalent requests against the same state. Lexical is the only supported mode.
 
 `--budget-bytes` defaults to 8,192. It covers released text, not JSON or model
-tokens. First-fit packing skips passages that do not fit and omits exact-content
-copies of already packed passages. The trail records `packing.used`, `packed`,
-`omitted`, and `duplicate_of` as applicable. A denied query has empty `passages`
-and no retrieval, candidates, or packing. An allowed query with no matches has
-an empty candidate list.
+tokens. With `extract-v1`, a whole item fits if its segment fits the
+remaining room. Other full segments and marked extracts are bounded by a
+quarter of the budget and the remaining room. A segment with no usable
+extract, such as text without line breaks, is released whole if it fits the
+remaining room, as `first-fit-v1` would. Exact-content copies of
+already packed segments are omitted. The trail names its packing policy,
+so verification replays both new and legacy `first-fit-v1` records.
+Verification and recheck count candidates whose extract choices cannot be
+re-derived from indexed or kept text. See [packing replay](TRAILS.md#packing-replay).
+A denied query has empty `passages` and no retrieval, candidates, or packing.
+An allowed query with no matches has an empty candidate list.
 
 Queries consider up to 200 lexical candidates per query text. Use `--limit`
 (HTTP `limit`) to set a cap from 1 to 200; zero uses the default. Shared BM25

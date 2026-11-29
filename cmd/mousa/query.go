@@ -143,6 +143,7 @@ type compactPassage struct {
 	Author     string `json:"author,omitempty"`
 	Note       string `json:"note,omitempty"`
 	Text       string `json:"text"`
+	Extract    bool   `json:"extract,omitzero"`
 	Stale      bool   `json:"stale,omitzero"`
 	Superseded bool   `json:"superseded,omitzero"`
 }
@@ -161,7 +162,7 @@ func emitCompactQuery(id mousa.SourceTrailID, abstention *mousa.Abstention, pass
 		reply.Access = mousa.SourceAccessDeny
 	}
 	for _, passage := range passages {
-		compact := compactPassage{Path: passage.Path, Text: passage.Text, Kind: "item"}
+		compact := compactPassage{Path: passage.Path, Text: passage.Text, Kind: "item", Extract: passage.Extract}
 		switch {
 		case passage.Note != nil:
 			note := passage.Note

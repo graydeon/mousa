@@ -55,11 +55,12 @@ by the schema uses `[]` when it has no elements.
 | Retrieval | `branches` array of branch objects, optional `fusion` and `tier` strings. |
 | Branch | `dropped_not_allowed`, `dropped_unknown` and `proposed` counts, `kind` string `lexical`, `scoring` string, `term_policy` string `original` or `dedup`, `terms` array of nonempty strings, `text` zero-based request text index. Optional `shared_bm25` object. |
 | Shared BM25 statistics | `documents` and `tokens` counts, `frequencies` array of document counts aligned with `terms`. |
-| Candidate | `content_sha256` digest, `cost` integer, `packed` string, `range` object, `rank` integer, `representation_id` and `segment_id` IDs, `scores` array, `source_ids` array. Optional `duplicate_of` segment ID, `omitted` string and `rejected` array. The current policy requires `extracts` to be absent. |
+| Candidate | `content_sha256` digest, `cost` integer, `packed` string, `range` object, `rank` integer, `representation_id` and `segment_id` IDs, `scores` array, `source_ids` array. Optional `duplicate_of` segment ID, `omitted` string, `rejected` array and `extracts` array. |
 | Range | `start` inclusive and `end` exclusive offsets in normalized UTF-8 bytes, with `start < end`. |
+| Extract | `range` object inside the candidate's range, in the same absolute byte coordinates, and `sha256`, the nonzero digest of that slice. |
 | Candidate score | `branch` zero-based branch index, `level` string `block`, `rank` integer, `value_bits` string. Optional `bm25` object. |
 | Shared BM25 match | `frequencies` array of occurrence counts aligned with `terms`, `length` token count. |
-| Packing | `policy` string `first-fit-v1`, `used` integer. |
+| Packing | `policy` string `first-fit-v1` or `extract-v1`, `used` integer. |
 | Supersession effect | `note_id` and `segment_id` IDs, `superseded_by` nonempty array of replacement note IDs. |
 
 The source decisions match the scope IDs in order. `default` access has no
@@ -186,10 +187,15 @@ candidates stay last in their replayed order. Then reassign the ranks of
 unrejected candidates starting at 1 and compare as above. Branch ranks
 are unchanged. Trails with the field absent replay without the tier.
 
-## First-fit replay
+## Packing replay
 
-Replay in the verified candidate order. Only `full` and `none` are
-valid `packed` values. There is no partial packing or `extracts`.
+Replay in the verified candidate order using the recorded policy. The
+earlier `first-fit-v1` policy stays valid for stored trails. New allowed
+queries record `extract-v1`.
+
+### First-fit replay
+
+Only `full` and `none` are valid `packed` values. Omit `extracts`.
 An unpacked candidate has `cost: 0`. A packed candidate has cost
 `range.end - range.start` and omits both `omitted` and `duplicate_of`.
 
@@ -218,3 +224,118 @@ For each candidate, apply the first matching rule.
 must equal `packing.used` and cannot exceed the request budget. Replay
 checks the trail's recorded decisions. Actual source heads, historical
 paths, corpus statistics and candidate content need store evidence.
+
+### Extract replay
+
+`extract-v1` is first-fit with a per-candidate allowance and marked
+extracts. A replay that has the segment text can re-derive every
+decision. Without it, the recorded ranges and outcomes are checked for
+consistency only (see the end of this section).
+
+**Values per trail.** `budget` is `request.budget.limit`. `share` is
+`floor(budget / 4)`. `used` starts at 0. Weights come from
+`retrieval.branches` (below).
+
+**Per candidate, in the verified order.** Reset the candidate to
+`packed: "none"`, `cost: 0`, no `omitted`, no `duplicate_of`, no
+`extracts`. Then apply the first matching step.
+
+1. Rejected: stay unpacked (first-fit rule 1).
+2. Recorded `omitted: "meta-path-v1"`: stay unpacked with that reason
+   (first-fit rule 2).
+3. Superseded: `omitted: "superseded"` (first-fit rule 3).
+4. Duplicate: if a candidate with the same `content_sha256` was already
+   released, in full or as extracts, set `omitted: "duplicate"` and
+   `duplicate_of` to that earlier segment ID (first-fit rule 4).
+5. Otherwise let `size = range.end - range.start`,
+   `room = budget - used` and `limit = min(share, room)`.
+   - a. If `size <= limit`, release in full.
+   - b. Else if `size <= room` and the segment is its whole item, release
+     in full. A segment is its whole item when `range.start` is 0 and
+     `range.end` equals the `byte_length` of its representation.
+   - c. Else, if `limit > 0`, pick extracts from the segment text with
+     `limit` (below). If the pick is nonempty, release the extracts.
+   - d. Else if `size <= room`, release in full. This covers text without
+     line breaks, text where no line contains a query term, and text whose
+     matching lines do not fit `limit`.
+   - e. Else set `omitted: "budget"`.
+
+A full release sets `packed: "full"` and `cost = size`. An extract
+release sets `packed: "extract"`, `cost` to the summed extract lengths,
+and `extracts` to the picked ranges in source order, made absolute by
+adding `range.start`. Each extract records `sha256`, the SHA-256 of
+exactly those bytes. Both kinds add `cost` to `used` and mark the
+segment's `content_sha256` as released for step 4. `packing.policy` is
+`extract-v1` and `packing.used` is the final `used`.
+
+**Weights.** For each branch in order and each term at index `i` of its
+`terms`: the weight is 1, unless the branch has `shared_bm25` and
+`i < len(shared_bm25.frequencies)`. Then it is
+`max(1, bitlen(floor(documents / max(frequencies[i], 1))))`, where
+`bitlen(0) = 0` and otherwise `bitlen(x)` is the number of binary digits of
+`x` (`bitlen(1) = 1`, `bitlen(8) = 4`). A term that occurs more than once,
+in one branch or several, keeps its largest weight. All arithmetic is
+unsigned 64-bit integers.
+
+**Line splitting.** Split the segment bytes after each LF (0x0A). Each
+line keeps its LF. The last line has no LF if the text does not end with
+one. Empty text has no lines. Text that ends with LF has no empty final
+line. Line `j` has a byte range relative to the segment start.
+
+**Line terms.** Decode the line bytes as UTF-8, replacing each invalid
+byte with U+FFFD. Split it into maximal runs of code points that are
+ASCII letters, ASCII digits or any code point at or above U+0080. All
+other code points separate runs. Trim Unicode white space (Go
+`unicode.IsSpace`, for example U+00A0 and U+3000) from both ends of each
+run (white space inside a run, such as U+3000 between two
+letters, stays), then lowercase each code point with its simple one-to-one Unicode
+mapping (Go `unicode.ToLower`; U+0130 becomes `i`, not `i` plus a
+combining dot). Drop runs that end up empty. Query terms are recorded in
+`terms` already in this form. A line's weight is the sum of the weights
+of its distinct terms that appear in the weight table. Matching is exact
+string equality, so accents are kept even where SQLite's tokenizer
+folded them.
+
+**Headings.** A line is a heading if, after trimming ASCII and Unicode
+white space from both ends of its bytes (this removes the LF), one of
+these holds:
+- it starts with `#`; or
+- all of these hold: it is nonempty and at most 60 bytes; it contains no
+  two consecutive ASCII spaces; its last byte is none of `. : ; , ) ! ?`;
+  and it starts with none of `- `, `* `, `| ` (each a character and a
+  space).
+
+The heading of line `j` is the nearest line `h < j` in the same segment
+that is a heading, or none. A heading line can itself be matched. Its
+own heading is then the nearest earlier heading.
+
+**Pick.** Order the lines with positive weight by weight descending,
+then by line index ascending. Start with no line chosen and
+`picked = 0`. For each line `j` in that order, take the set {`j`, heading
+of `j`}. Let `cost` be the summed byte lengths of the lines in the set
+that are not yet chosen. If `picked + cost <= limit`, choose them and add
+`cost` to `picked`. Otherwise skip `j` and continue with the next line;
+the pick does not stop at the first misfit. Finally, walk the chosen
+lines in source order and merge consecutive lines into one range. The
+pick is the resulting list of ranges, possibly empty.
+
+**Passages.** Each extract is returned as one passage with
+`extract: true`, the extract's absolute range, its bytes as `text`
+and their SHA-256 as `content_sha256`. A full release is one passage
+for the whole segment, as with first-fit.
+
+**Checks without segment text.** The recorded `extracts` must be
+nonempty for `extract` and absent otherwise. Ranges must be nonempty,
+sorted, disjoint and inside the candidate range. Their total must not
+exceed `limit` at that point in the replay, and it must equal `cost`. A
+`full` candidate with `limit < size <= room` is accepted as either 5b or
+5d. All costs must sum to `packing.used`, within the budget.
+
+**Checks with store evidence.** The store verifier also checks 5b against
+the representation's `byte_length`. Where the segment text is indexed or
+kept, it re-runs the pick and requires the recorded ranges, the 5d
+fallback and every extract digest to match exactly. When a candidate
+needs this replay but its text is unavailable, verification uses its
+recorded outcome for accounting and continues checking the remaining
+candidates. It reports the count as `unverifiable_extract_candidates`
+when nonzero.
