@@ -1,10 +1,10 @@
 # Signed checkpoints
 
-A checkpoint commits to a prefix of one store's audit log. Retain a trusted
-checkpoint outside the store operator's control and pin its public key and
-store ID. A valid signature from an untrusted key does not establish trust.
-An operator who holds the signing key can sign forks. A retained checkpoint
-lets a verifier reject a fork that rewrites its prefix.
+A checkpoint commits to a prefix of one store's audit log. Its signature
+authenticates that checkpoint to third parties who have pinned the public
+key and store ID. Detecting rewrites by an operator with the signing key
+requires keeping an earlier checkpoint outside that operator's control
+and checking every retained line against the store.
 
 ## Command line
 
@@ -15,24 +15,25 @@ mousa -store store.sqlite checkpoint --trail TRAIL_ID
 mousa -store store.sqlite checkpoint --since checkpoints.jsonl
 ```
 
-Plain `checkpoint` emits the current checkpoint. `--append-to` also adds it
-to a file and refuses to append if the last checkpoint disagrees with the
-store's prefix or signing key. `--since` emits a proof from that last
-checkpoint to the current one. `verify --against` reads the last checkpoint
-as the trusted anchor, checks its prefix on a read-only store snapshot, and
-runs the existing full verification on that same snapshot. Retain the
-checkpoint you want to enforce. Replacing the trusted file with another
-signed history changes the trust anchor.
+Plain `checkpoint` emits the current checkpoint. `--append-to` checks
+every retained prefix and the signing key before it adds a line to the file.
+`--since` checks every retained prefix and emits a proof from the latest
+one to the current head. `verify --against` checks every retained prefix
+and runs full verification on the same read-only store snapshot. Its JSON
+`anchor` reports the latest verified checkpoint, including its public key,
+root hash, store ID and size. Replacing the trusted file changes the anchors
+the command enforces.
 
-The first signing operation creates `<store>.checkpoint-key` beside the
+Initialize signing with `checkpoint --init-key` or by appending to a new
+or empty journal. The key lives in `<store>.checkpoint-key` beside the
 database, resolving any symlink in the database path. The owner-only
 sidecar contains the 16 raw store ID bytes followed by the 32-byte Ed25519
 seed. Keep it private and back it up separately to preserve signing
 continuity when moving or restoring the store. The private seed stays in
-the sidecar. A missing key blocks append or proof generation from an
-existing journal. Plain signing can start a new signing
-identity after key loss. Verification against a retained checkpoint requires
-only the public key in the trusted checkpoint file.
+the sidecar. Plain signing and signing against an existing journal require
+the existing key. After a loss, restore the sidecar to preserve signing
+continuity, or explicitly initialize a new signing identity. Verification
+uses the public checkpoint from the trusted file.
 
 Generating a checkpoint hashes the stored log commitments in sequence.
 Full store verification additionally checks their backing records and

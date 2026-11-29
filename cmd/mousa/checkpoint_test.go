@@ -121,3 +121,68 @@ func rewriteSQLite(t *testing.T, path, statement string) {
 		t.Fatalf("sqlite3 rewrite failed: %v\n%s", err, out)
 	}
 }
+
+func TestCheckpointRejectsAppendedFork(t *testing.T) {
+	original, root := setup(t)
+	writeFile(t, root, "doc.md", "Original evidence.")
+	original.run(false, "sync", "--allow", root)
+	journal := filepath.Join(t.TempDir(), "checkpoints.jsonl")
+	_, initial := original.run(false, "checkpoint", "--append-to", journal)
+
+	forged, otherRoot := setup(t)
+	writeFile(t, otherRoot, "doc.md", "Different evidence.")
+	writeFile(t, otherRoot, "more.md", "More evidence so the tree is larger.")
+	forged.run(false, "sync", "--allow", otherRoot)
+	rewriteSQLite(t, forged.store, `UPDATE store_identity SET id = x'`+initial["store_id"].(string)+`'`)
+	if err := os.Link(original.store+".checkpoint-key", forged.store+".checkpoint-key"); err != nil {
+		t.Fatal(err)
+	}
+	line, later := forged.run(false, "checkpoint")
+	if later["tree_size"].(float64) <= initial["tree_size"].(float64) {
+		t.Fatal("fork must have more leaves than the earlier checkpoint")
+	}
+	file, err := os.OpenFile(journal, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(line); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := forged.runExit("verify", "--against", journal)
+	if code == 0 {
+		t.Fatalf("accepted a signed fork appended after the genuine checkpoint: %s", stdout)
+	}
+	if !strings.Contains(stderr, "checkpoint root") {
+		t.Fatalf("failed before comparing retained checkpoint roots: %s", stderr)
+	}
+	forged.run(true, "checkpoint", "--append-to", journal)
+	forged.run(true, "checkpoint", "--since", journal)
+}
+
+func TestCheckpointKeyRequiresInitialization(t *testing.T) {
+	run, root := setup(t)
+	writeFile(t, root, "doc.md", "Original evidence.")
+	run.run(false, "sync", "--allow", root)
+	run.run(true, "checkpoint")
+	_, first := run.run(false, "checkpoint", "--init-key")
+	_, again := run.run(false, "checkpoint")
+	if first["public_key"] != again["public_key"] {
+		t.Fatal("checkpoint signing replaced the initialized key")
+	}
+	journal := filepath.Join(t.TempDir(), "checkpoints.jsonl")
+	run.run(false, "checkpoint", "--append-to", journal)
+	if err := os.Rename(run.store+".checkpoint-key", run.store+".checkpoint-key.saved"); err != nil {
+		t.Fatal(err)
+	}
+	run.run(true, "checkpoint")
+	run.run(true, "checkpoint", "--append-to", journal)
+	_, anchored := run.run(false, "verify", "--against", journal)
+	anchor, ok := anchored["anchor"].(map[string]any)
+	if !ok || anchor["public_key"] != first["public_key"] || anchor["tree_size"] != first["tree_size"] {
+		t.Fatalf("verification did not identify its trusted anchor: %v", anchored)
+	}
+}

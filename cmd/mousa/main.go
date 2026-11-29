@@ -162,7 +162,7 @@ commands:
   trail <trail-id>            inspect one recorded query trail, never text (JSON)
   trail list [--source ID] [--segment ID] [--since SEQ]
                             list owner-visible trail metadata in log order (JSONL)
-  checkpoint [--append-to FILE | --since FILE | --trail ID]
+  checkpoint [--append-to FILE | --since FILE | --trail ID | --init-key]
                             sign the audit log or produce a Merkle proof
   verify [--log | --trail <trail-id> | --stdin | --against FILE]
                             verify the store, log, or named trails read-only (JSON)

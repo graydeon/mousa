@@ -71,20 +71,17 @@ func readCheckpointLeaves(ctx context.Context, q queryer, through uint64) (check
 	return leaves, classify("read checkpoint leaves", rows.Err())
 }
 
-func verifyCheckpoint(ctx context.Context, q queryer, trusted checkpoint.Checkpoint) error {
+func verifyCheckpoints(ctx context.Context, q queryer, retained []checkpoint.Checkpoint) error {
 	id, err := getStoreID(ctx, q)
 	if err != nil {
 		return err
 	}
-	if id.String() != trusted.StoreID {
-		return integrity("verify checkpoint", "checkpoint belongs to a different store")
-	}
-	leaves, err := readCheckpointLeaves(ctx, q, trusted.TreeSize)
+	leaves, err := readCheckpointLeaves(ctx, q, retained[len(retained)-1].TreeSize)
 	if err != nil {
 		return err
 	}
-	if uint64(len(leaves)) != trusted.TreeSize || leaves.Root() != trusted.RootHash {
-		return integrity("verify checkpoint", "checkpoint root does not match the store's log prefix")
+	if err := leaves.VerifyPrefixes(id.String(), retained); err != nil {
+		return wrap(CodeIntegrity, "verify checkpoints", err)
 	}
 	return nil
 }

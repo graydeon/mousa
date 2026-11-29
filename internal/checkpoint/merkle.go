@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math/bits"
 )
 
@@ -48,6 +49,40 @@ func (tree Tree) Root() Hash {
 		k := split(uint64(len(tree)))
 		return parent(tree[:k].Root(), tree[k:].Root())
 	}
+}
+
+// VerifyPrefixes compares every retained checkpoint in one pass through the
+// ordered tree. The frontier holds one perfect subtree for each set size bit.
+func (tree Tree) VerifyPrefixes(storeID string, retained []Checkpoint) error {
+	var frontier [bits.UintSize]Hash
+	var size uint64
+	for _, anchor := range retained {
+		if anchor.StoreID != storeID {
+			return errors.New("checkpoint belongs to a different store")
+		}
+		if anchor.TreeSize < size || anchor.TreeSize > uint64(len(tree)) {
+			return fmt.Errorf("checkpoint root at size %d is outside the available log", anchor.TreeSize)
+		}
+		for ; size < anchor.TreeSize; size++ {
+			h := tree[size]
+			level := bits.TrailingZeros64(^size)
+			for i := range level {
+				h = parent(frontier[i], h)
+			}
+			frontier[level] = h
+		}
+		root := sha256.Sum256(nil)
+		if size != 0 {
+			root = frontier[bits.TrailingZeros64(size)]
+			for peaks := size & (size - 1); peaks != 0; peaks &= peaks - 1 {
+				root = parent(frontier[bits.TrailingZeros64(peaks)], root)
+			}
+		}
+		if root != anchor.RootHash {
+			return fmt.Errorf("checkpoint root at size %d does not match the store's log prefix", size)
+		}
+	}
+	return nil
 }
 
 func (tree Tree) Inclusion(index uint64) ([]Hash, error) {

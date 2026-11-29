@@ -62,15 +62,20 @@ func (store *Store) Verify(ctx context.Context) (Verification, error) {
 	return store.verify(ctx, nil)
 }
 
-// VerifyAgainst verifies both the trusted prefix and store records on one copy.
-func (store *Store) VerifyAgainst(ctx context.Context, trusted checkpoint.Checkpoint) (Verification, error) {
-	if err := trusted.Verify(); err != nil {
-		return Verification{}, wrap(CodeIntegrity, "verify checkpoint signature", err)
+// VerifyAgainst verifies every trusted prefix and store records on one copy.
+func (store *Store) VerifyAgainst(ctx context.Context, retained []checkpoint.Checkpoint) (Verification, error) {
+	if len(retained) == 0 {
+		return Verification{}, integrity("verify checkpoints", "at least one checkpoint is required")
 	}
-	return store.verify(ctx, &trusted)
+	for _, trusted := range retained {
+		if err := trusted.Verify(); err != nil {
+			return Verification{}, wrap(CodeIntegrity, "verify checkpoint signature", err)
+		}
+	}
+	return store.verify(ctx, retained)
 }
 
-func (store *Store) verify(ctx context.Context, trusted *checkpoint.Checkpoint) (Verification, error) {
+func (store *Store) verify(ctx context.Context, retained []checkpoint.Checkpoint) (Verification, error) {
 	dir, err := os.MkdirTemp("", "mousa-verify-")
 	if err != nil {
 		return Verification{}, wrap(CodeInternal, "create verify snapshot directory", err)
@@ -88,8 +93,8 @@ func (store *Store) verify(ctx context.Context, trusted *checkpoint.Checkpoint) 
 	if _, err := checkStoreIdentity(ctx, db); err != nil {
 		return Verification{}, err
 	}
-	if trusted != nil {
-		if err := verifyCheckpoint(ctx, db, *trusted); err != nil {
+	if len(retained) != 0 {
+		if err := verifyCheckpoints(ctx, db, retained); err != nil {
 			return Verification{}, err
 		}
 	}

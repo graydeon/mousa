@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/graydeon/mousa/internal/checkpoint"
 	"github.com/graydeon/mousa/internal/mousa"
 	"github.com/graydeon/mousa/internal/sqlite"
 )
@@ -52,17 +53,19 @@ func verifyCommand(ctx context.Context, storePath string, args []string) error {
 	}
 	defer store.Close()
 	result := struct {
-		Scope string `json:"scope"`
+		Anchor *checkpoint.Checkpoint `json:"anchor,omitempty"`
+		Scope  string                 `json:"scope"`
 		sqlite.Verification
 	}{}
 	switch {
 	case *against != "":
-		trusted, loadErr := loadCheckpoint(*against)
+		trusted, loadErr := loadCheckpoints(*against)
 		if loadErr != nil {
 			return loadErr
 		}
 		result.Scope = "store"
 		result.Verification, err = store.VerifyAgainst(ctx, trusted)
+		result.Anchor = &trusted[len(trusted)-1]
 	case *logOnly:
 		result.Scope = "log"
 		result.RecordCounts, err = store.VerifyLog(ctx)

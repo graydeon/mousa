@@ -66,6 +66,14 @@ func TestRFC6962CheckpointVectors(t *testing.T) {
 			t.Fatalf("size %d: accepted forged signature", want.TreeSize)
 		}
 	}
+	if err := tree.VerifyPrefixes(vectors.Checkpoints[0].StoreID, vectors.Checkpoints); err != nil {
+		t.Fatalf("valid retained prefixes: %v", err)
+	}
+	badPrefixes := slices.Clone(vectors.Checkpoints)
+	badPrefixes[3].RootHash[0] ^= 1
+	if err := tree.VerifyPrefixes(badPrefixes[0].StoreID, badPrefixes); err == nil {
+		t.Fatal("accepted a wrong intermediate prefix with a valid final root")
+	}
 	for _, vector := range vectors.Inclusions {
 		path, err := tree[:vector.TreeSize].Inclusion(vector.LeafIndex)
 		leaf := tree[vector.LeafIndex]
