@@ -38,11 +38,13 @@ not vendor the corpus; these commands download it from BEIR's public archive.
 
 ## Run it
 
-Copy this whole block into a shell. Build and indexing can each take tens of
-seconds with no terminal output; the indexing step took 44.60 seconds in the
-measured run below.
+Copy this whole block into a shell. It stops if a command fails. Build and
+indexing can each take tens of seconds with no terminal output; the indexing
+step took 44.60 seconds in the measured run below.
 
 ```sh
+(
+set -eu
 quickstart_dir=$(mktemp -d)
 printf 'workspace: %s\n' "$quickstart_dir"
 CGO_ENABLED=0 go build -o "$quickstart_dir/mousa" ./cmd/mousa
@@ -99,6 +101,7 @@ PY
 
 ./mousa -store quickstart.sqlite verify --trail "$TRAIL_ID"
 ./mousa -store quickstart.sqlite verify
+)
 ```
 
 ## Real output excerpts
@@ -203,7 +206,7 @@ projections, the append-only log, and full-text index integrity.
 
 The byte budget is released evidence text, not JSON overhead or model tokens.
 Passage coordinates and digests are available with `query --full`; see
-[verify a selected passage's location](USAGE.md#verify-a-selected-passages-location)
+[verify a selected passage's location](CAPABILITIES.md#verify-a-selected-passages-location)
 for their exact normalization contract.
 
 ## If something fails
