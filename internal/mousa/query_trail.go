@@ -76,6 +76,7 @@ type Passage struct {
 
 // Trail and its nested wire types declare fields in canonical key order.
 type Trail struct {
+	Abstention   *Abstention          `json:"abstention,omitempty"`
 	AsOf         uint64               `json:"as_of"`
 	Candidates   []Candidate          `json:"candidates,omitzero"`
 	ID           SourceTrailID        `json:"id,omitzero"`
@@ -187,6 +188,44 @@ type TrailScore struct {
 	ValueBits string     `json:"value_bits"`
 }
 
+// ZeroDFV1 flags a result whose every branch has a term that occurs in no
+// document of the allowed scope. The flag annotates; it never changes packing.
+const ZeroDFV1 = "zero-df-v1"
+
+// Abstention names the query terms that match nothing, distinct and in query
+// order, so a caller can rephrase or treat the passages as weak evidence.
+type Abstention struct {
+	Missing []string `json:"missing"`
+	Policy  string   `json:"policy"`
+}
+
+// DecideAbstention applies ZeroDFV1 to recorded shared BM25 statistics. It
+// returns nil when any branch lacks statistics or matches every term.
+func DecideAbstention(retrieval Retrieval) *Abstention {
+	var missing []string
+	for _, branch := range retrieval.Branches {
+		if branch.SharedBM25 == nil || len(branch.SharedBM25.Frequencies) != len(branch.Terms) {
+			return nil
+		}
+		found := false
+		for i, df := range branch.SharedBM25.Frequencies {
+			if df == 0 {
+				found = true
+				if !slices.Contains(missing, branch.Terms[i]) {
+					missing = append(missing, branch.Terms[i])
+				}
+			}
+		}
+		if !found {
+			return nil
+		}
+	}
+	if missing == nil {
+		return nil
+	}
+	return &Abstention{Missing: missing, Policy: ZeroDFV1}
+}
+
 type Packing struct {
 	Policy string `json:"policy"`
 	Used   uint64 `json:"used"`
@@ -195,6 +234,7 @@ type Packing struct {
 // CallerTrail deliberately cannot represent global log positions, denied
 // decision details, or counts of proposals dropped by the verifier.
 type CallerTrail struct {
+	Abstention   *Abstention          `json:"abstention,omitempty"`
 	Candidates   *[]Candidate         `json:"candidates,omitempty"`
 	ID           SourceTrailID        `json:"id"`
 	Packing      *Packing             `json:"packing,omitempty"`
@@ -236,7 +276,7 @@ type CallerBranch struct {
 
 func (trail Trail) CallerView() CallerTrail {
 	view := CallerTrail{
-		ID: trail.ID, Packing: trail.Packing, Request: trail.Request, ResultSHA256: trail.ResultSHA256,
+		Abstention: trail.Abstention, ID: trail.ID, Packing: trail.Packing, Request: trail.Request, ResultSHA256: trail.ResultSHA256,
 		Schema: trail.Schema, Sources: make([]CallerSource, 0, len(trail.Sources)), StoreID: trail.StoreID,
 		Supersession: trail.Supersession,
 	}
@@ -327,6 +367,7 @@ func (trail Trail) resultDigest() (SHA256, error) {
 		}
 	}
 	data, err := canonicalTrailJSON(struct {
+		Abstention   *Abstention          `json:"abstention,omitempty"`
 		Candidates   []Candidate          `json:"candidates,omitzero"`
 		Packing      *Packing             `json:"packing,omitempty"`
 		Request      TrailRequest         `json:"request"`
@@ -334,7 +375,7 @@ func (trail Trail) resultDigest() (SHA256, error) {
 		Schema       string               `json:"schema"`
 		Sources      []SourceDecision     `json:"sources"`
 		Supersession []SupersessionEffect `json:"supersession,omitempty"`
-	}{trail.Candidates, trail.Packing, request, trail.Retrieval, trail.Schema, sources, trail.Supersession})
+	}{trail.Abstention, trail.Candidates, trail.Packing, request, trail.Retrieval, trail.Schema, sources, trail.Supersession})
 	return SHA256(sha256.Sum256(data)), err
 }
 
@@ -427,8 +468,9 @@ func (trail Trail) validate() error {
 		}
 	}
 	if len(allowed) == 0 {
-		if trail.Retrieval != nil || trail.Candidates != nil || trail.Packing != nil || len(trail.Supersession) != 0 {
-			return errors.New("all-denied trail cannot contain retrieval, candidates, packing or supersession")
+		if trail.Retrieval != nil || trail.Candidates != nil || trail.Packing != nil || len(trail.Supersession) != 0 ||
+			trail.Abstention != nil {
+			return errors.New("all-denied trail cannot contain retrieval, candidates, packing, supersession or abstention")
 		}
 		return nil
 	}
@@ -577,6 +619,13 @@ func (trail Trail) validateRetrieval(allowed map[SourceID]bool) error {
 	}
 	if proposed != ([4]int{}) {
 		return errors.New("candidate scores disagree with proposal counts")
+	}
+	// A trail recorded before the abstention policy carries no decision.
+	if a := trail.Abstention; a != nil {
+		want := DecideAbstention(*trail.Retrieval)
+		if want == nil || a.Policy != want.Policy || !slices.Equal(a.Missing, want.Missing) {
+			return errors.New("abstention disagrees with retrieval statistics")
+		}
 	}
 	// Supersession effects must name eligible unrejected candidates in
 	// strictly sorted unique order, with sorted unique nonzero replacements

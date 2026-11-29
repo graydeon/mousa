@@ -338,6 +338,14 @@ current document revision's activation date, in the CLI's local time zone.
 Documents without proof of activation omit `date`. Rich passage metadata is
 available through CLI `--full` or the HTTP query API.
 
+When several allowed sources share BM25 statistics and every query text has a
+term that occurs in no allowed document, the trail records
+`"abstention":{"missing":[...],"policy":"zero-df-v1"}` and compact output adds
+`"no_match":[...]`. It is a flag, not a filter: the passages are packed as
+usual, so treat them as weak evidence or rephrase. Verify recomputes the
+decision from the recorded statistics. Single-source queries record no
+statistics and never abstain; trails written before the policy carry none.
+
 Paths starting with `_` are for meta documents. Collection queries leave them
 out. Query the source directly with `--source` to read one.
 

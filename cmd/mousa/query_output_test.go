@@ -82,6 +82,13 @@ func TestCompactQueryLocal(t *testing.T) {
 	raw, _ = run.run(false, "query", "--source", "notes", "--source", "absent", "no-such-term")
 	exactCompactLine(t, raw, `{"trail":"%s","passages":[]}`+"\n")
 
+	// Two allowed sources share BM25 statistics; a term in neither is named.
+	run.run(false, "access", "--source", "more", "--create", "allow")
+	_, fir := run.run(false, "remember", "--source", "more", "--path", "notes/fir", "Fir note.")
+	raw, _ = run.run(false, "query", "--source", "notes", "--source", "more", "fir zeppelin")
+	trail = exactCompactLine(t, raw, `{"trail":"%s","no_match":["zeppelin"],"passages":[{"path":"notes/fir","date":"`+noteFixtureDate(t, fir)+`","kind":"note","author":"mousa-local.cli","note":"`+noteIDOf(t, fir)+`","text":"Fir note."}]}`+"\n")
+	run.run(false, "verify", "--trail", trail)
+
 	run.run(false, "collection", "create", "empty")
 	raw, _ = run.run(false, "query", "--collection", "empty", "no-such-term")
 	exactCompactLine(t, raw, `{"trail":"%s","passages":[]}`+"\n")
@@ -133,7 +140,7 @@ func endpointFixtureID(char string) string {
 
 func endpointQueryResultFixture() string {
 	id := endpointFixtureID
-	return `{"trail":{"future_trail_field":"kept","candidates":[{"content_sha256":"` + id("6") + `","cost":20,"extracts":[{"range":{"end":20,"start":0},"sha256":"` + id("6") + `"}],"packed":"full","range":{"end":20,"start":0},"rank":1,"representation_id":"` + id("7") + `","scores":[{"bm25":{"frequencies":[1],"length":4},"branch":0,"level":"block","rank":1,"value_bits":"0000000000000000"}],"segment_id":"` + id("8") + `","source_ids":["` + id("3") + `"]}],"id":"` + id("1") + `","packing":{"policy":"first-fit-v1","used":20},"request":{"budget":{"limit":8192,"unit":"bytes"},"caller":"writer","include_superseded":true,"limit":100,"mode":"lexical","purpose":"fixture","request_id":"AAAAAAAAAAAAAAAAAAAAAAAAAA","requested_at_usec":1700000000000000,"scope":{"kind":"source","sources":["` + id("3") + `"]},"texts":["cedar"]},"result_sha256":"` + id("2") + `","retrieval":{"branches":[{"kind":"lexical","proposed":1,"scoring":"bm25-shared-v1","term_policy":"original","terms":["cedar"],"text":0}]},"schema":"mousa.trail.v1","sources":[{"access":"allow","access_event_id":"` + id("4") + `","head":{"leaf_sha256":"` + id("5") + `"},"outcome":"allow","reasons":["allow"],"source_id":"` + id("3") + `"}],"store_id":"store-fixture","supersession":[{"note_id":"` + id("a") + `","segment_id":"` + id("8") + `","superseded_by":["` + id("b") + `"]}]},"passages":[{"source_id":"` + id("3") + `","item":"cedar-note","segment_id":"` + id("8") + `","representation_id":"` + id("7") + `","representation_sha256":"` + id("9") + `","segment_policy":"note-v1","rank":1,"range":{"end":20,"start":0},"extract":false,"content_sha256":"` + id("6") + `","text":"Cedar \u003c\u0026\u003e note text.","path":"notes/cedar","note":{"id":"` + id("a") + `","author":"writer","created_at_usec":1700006400000000,"derived_from":[{"segment_ids":["` + id("d") + `"],"trail_id":"` + id("c") + `"}],"origin":"derived","stale":[{"trail_id":"` + id("c") + `","segment_id":"` + id("d") + `","reason":"segment_retired"}],"superseded_by":["` + id("b") + `"]}}],"future_result_field":"kept"}`
+	return `{"trail":{"future_trail_field":"kept","abstention":{"missing":["cedar"],"policy":"zero-df-v1"},"candidates":[{"content_sha256":"` + id("6") + `","cost":20,"extracts":[{"range":{"end":20,"start":0},"sha256":"` + id("6") + `"}],"packed":"full","range":{"end":20,"start":0},"rank":1,"representation_id":"` + id("7") + `","scores":[{"bm25":{"frequencies":[1],"length":4},"branch":0,"level":"block","rank":1,"value_bits":"0000000000000000"}],"segment_id":"` + id("8") + `","source_ids":["` + id("3") + `"]}],"id":"` + id("1") + `","packing":{"policy":"first-fit-v1","used":20},"request":{"budget":{"limit":8192,"unit":"bytes"},"caller":"writer","include_superseded":true,"limit":100,"mode":"lexical","purpose":"fixture","request_id":"AAAAAAAAAAAAAAAAAAAAAAAAAA","requested_at_usec":1700000000000000,"scope":{"kind":"source","sources":["` + id("3") + `"]},"texts":["cedar"]},"result_sha256":"` + id("2") + `","retrieval":{"branches":[{"kind":"lexical","proposed":1,"scoring":"bm25-shared-v1","term_policy":"original","terms":["cedar"],"text":0}]},"schema":"mousa.trail.v1","sources":[{"access":"allow","access_event_id":"` + id("4") + `","head":{"leaf_sha256":"` + id("5") + `"},"outcome":"allow","reasons":["allow"],"source_id":"` + id("3") + `"}],"store_id":"store-fixture","supersession":[{"note_id":"` + id("a") + `","segment_id":"` + id("8") + `","superseded_by":["` + id("b") + `"]}]},"passages":[{"source_id":"` + id("3") + `","item":"cedar-note","segment_id":"` + id("8") + `","representation_id":"` + id("7") + `","representation_sha256":"` + id("9") + `","segment_policy":"note-v1","rank":1,"range":{"end":20,"start":0},"extract":false,"content_sha256":"` + id("6") + `","text":"Cedar \u003c\u0026\u003e note text.","path":"notes/cedar","note":{"id":"` + id("a") + `","author":"writer","created_at_usec":1700006400000000,"derived_from":[{"segment_ids":["` + id("d") + `"],"trail_id":"` + id("c") + `"}],"origin":"derived","stale":[{"trail_id":"` + id("c") + `","segment_id":"` + id("d") + `","reason":"segment_retired"}],"superseded_by":["` + id("b") + `"]}}],"future_result_field":"kept"}`
 }
 
 func indentedFixture(t *testing.T, compact string) string {
@@ -171,7 +178,7 @@ func TestCompactAndFullQueryEndpoint(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("endpoint compact query failed: %d %s", code, stderr)
 	}
-	want := `{"trail":"` + endpointFixtureID("1") + `","passages":[{"path":"notes/cedar","date":"2023-11-14","kind":"note","author":"writer","note":"` + endpointFixtureID("a") + `","text":"Cedar <&> note text.","stale":true,"superseded":true}]}` + "\n"
+	want := `{"trail":"` + endpointFixtureID("1") + `","no_match":["cedar"],"passages":[{"path":"notes/cedar","date":"2023-11-14","kind":"note","author":"writer","note":"` + endpointFixtureID("a") + `","text":"Cedar <&> note text.","stale":true,"superseded":true}]}` + "\n"
 	if compact != want {
 		t.Fatalf("endpoint compact query mismatch:\n got: %q\nwant: %q", compact, want)
 	}

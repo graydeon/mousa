@@ -664,3 +664,95 @@ func TestSharedBM25CandidateLimit(t *testing.T) {
 		t.Fatalf("sparse passages differ:\n%s\n%s", passagesA, passagesB)
 	}
 }
+
+// TestSharedBM25Abstention: a term that occurs in no allowed document flags
+// the result with the missing terms while packing stays unchanged. Verify
+// recomputes the decision from the recorded statistics; a trail recorded
+// before the policy carries no decision and still verifies.
+func TestSharedBM25Abstention(t *testing.T) {
+	s := openLexicalStore(t)
+	defer s.Close()
+	ctx := t.Context()
+	a, _ := seedAuditItem(t, s, "notice", "harbor buoy")
+	allowAt(t, s, a, 100)
+	b, _, _ := seedSharedPeer(t, s, "peer-corpus", 200,
+		sharedDoc{"ledger", "harbor docks ledger"}, sharedDoc{"memo", "buoy tender memo"})
+	sources := []mousa.SourceID{a, b}
+	query := func(texts ...string) mousa.QueryResult {
+		t.Helper()
+		result, err := s.Query(ctx, sharedRequest(sources, 4, texts...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if counts, err := s.VerifyTrails(ctx, []mousa.SourceTrailID{result.Trail.ID}); err != nil || counts.RecordCounts["trail"] != 1 {
+			t.Fatalf("verify %q = %v, %v", texts, counts, err)
+		}
+		return result
+	}
+	for _, tt := range []struct {
+		texts   []string
+		missing []string
+	}{
+		{[]string{"harbor buoy"}, nil},
+		{[]string{"harbor zeppelin zeppelin"}, []string{"zeppelin"}},
+		{[]string{"zeppelin"}, []string{"zeppelin"}},
+		{[]string{"harbor zeppelin", "buoy"}, nil},
+		{[]string{"harbor zeppelin", "quasar buoy"}, []string{"zeppelin", "quasar"}},
+	} {
+		got := query(tt.texts...).Trail.Abstention
+		if tt.missing == nil {
+			if got != nil {
+				t.Fatalf("%q abstention = %+v, want none", tt.texts, got)
+			}
+			continue
+		}
+		if got == nil || got.Policy != mousa.ZeroDFV1 || !slices.Equal(got.Missing, tt.missing) {
+			t.Fatalf("%q abstention = %+v, want %s %v", tt.texts, got, mousa.ZeroDFV1, tt.missing)
+		}
+	}
+
+	flagged := query("harbor zeppelin")
+	plain, err := s.Query(ctx, sharedRequest(sources, 4, "harbor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(flagged.Passages) == 0 || len(flagged.Passages) != len(plain.Passages) {
+		t.Fatalf("flagged passages = %d, plain = %d; abstention must annotate, not drop", len(flagged.Passages), len(plain.Passages))
+	}
+
+	trail := flagged.Trail
+	if trail.CallerView().Abstention != trail.Abstention {
+		t.Fatal("caller view dropped the abstention")
+	}
+	legacy := trail
+	legacy.Abstention = nil
+	if _, err := mousa.NewTrail(legacy); err != nil {
+		t.Fatalf("trail without a recorded decision rejected: %v", err)
+	}
+	for name, forged := range map[string]*mousa.Abstention{
+		"wrong_terms":  {Missing: []string{"harbor"}, Policy: mousa.ZeroDFV1},
+		"extra_term":   {Missing: []string{"zeppelin", "harbor"}, Policy: mousa.ZeroDFV1},
+		"no_terms":     {Missing: []string{}, Policy: mousa.ZeroDFV1},
+		"other_policy": {Missing: []string{"zeppelin"}, Policy: "other"},
+	} {
+		bad := trail
+		bad.Abstention = forged
+		if _, err := mousa.NewTrail(bad); err == nil {
+			t.Fatalf("%s: accepted a forged abstention", name)
+		}
+	}
+	bad := plain.Trail
+	bad.Abstention = &mousa.Abstention{Missing: []string{"harbor"}, Policy: mousa.ZeroDFV1}
+	if _, err := mousa.NewTrail(bad); err == nil {
+		t.Fatal("accepted an abstention on a fully matched query")
+	}
+
+	// One allowed source has no shared statistics, so no decision is made.
+	single, err := s.Query(ctx, sharedRequest([]mousa.SourceID{b}, 4, "harbor zeppelin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if single.Trail.Abstention != nil {
+		t.Fatalf("single-source abstention = %+v, want none", single.Trail.Abstention)
+	}
+}

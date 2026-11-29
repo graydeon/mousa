@@ -305,6 +305,9 @@ the record and exact text, rejects foreign sources or bad digests, is atomic,
 and treats identical imports as no-ops. If an imported citation's trail is
 absent, recall reports `citation_unverifiable`.
 
+A multi-source query whose term occurs in no allowed document adds
+`"no_match":["term"]` and still returns its passages.
+
 Lexical query's compact output reports a stored note's ID, author, local
 creation date, and true `stale` or `superseded` flags. A document's compact
 date is its current revision activation date, omitted when unknown. `--full`

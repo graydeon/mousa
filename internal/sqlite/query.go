@@ -470,6 +470,7 @@ func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mous
 	}
 	packing := mousa.ApplyFirstFit(rows, req.Budget.Limit, packSupersession)
 	trail.Candidates, trail.Packing, trail.Retrieval = rows, &packing, retrieval
+	trail.Abstention = mousa.DecideAbstention(*retrieval)
 	passages := []mousa.Passage{}
 	for _, candidate := range rows {
 		if candidate.Packed != "full" {
