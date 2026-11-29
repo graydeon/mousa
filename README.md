@@ -6,7 +6,7 @@
 Search your material, set a byte budget,
 and receive passages with an inspectable record of how they were selected.
 
-[Quick start](#quick-start) · [Usage guide](docs/USAGE.md) · [Capabilities](docs/CAPABILITIES.md) · [Public benchmarks](https://github.com/graydeon/mousa-benchmarks)
+[Quick start](#quick-start) · [Public corpus walkthrough](docs/QUICKSTART.md) · [Usage guide](docs/USAGE.md) · [Capabilities](docs/CAPABILITIES.md) · [Public benchmarks](https://github.com/graydeon/mousa-benchmarks)
 
 ## Why Mousa?
 
