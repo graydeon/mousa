@@ -520,7 +520,7 @@ class ReceiptTest(unittest.TestCase):
     @staticmethod
     def receipt_for_trail(trail_bytes, leaf_index=4, as_store=None):
         leaf = mv.leaf_hash(trail_bytes)
-        entries = [f"padding-{index}".encode() for index in range(5)]
+        entries = [f"padding-{index}".encode() for index in range(max(5, leaf_index + 1))]
         entries[leaf_index] = trail_bytes
         root = independent_mth(entries)
         path = independent_path(entries, leaf_index)
@@ -593,6 +593,79 @@ class ReceiptTest(unittest.TestCase):
                     ))
                 else:
                     self.assertEqual(receipt.trail.get("abstention"), {"missing": ["zeppelin"], "policy": "zero-df-v1"})
+
+    def test_real_go_ranking_vectors(self):
+        vector_dir = Path(__file__).with_name("testdata")
+        accepted = json.loads((vector_dir / "receipt-go-ranking-accepted.json").read_text())
+        receipt = mv.verify_receipt_json(accepted["wire"], public_key=accepted["public_key"])
+        self.assertEqual(receipt.trail["retrieval"]["tier"], "all-terms-first-v1")
+        self.assertEqual(len(receipt.trail["candidates"]), 3)
+        rejected = json.loads((vector_dir / "receipt-go-ranking-rejected.json").read_text())
+        with self.assertRaisesRegex(mv.VerificationError, "candidate order or ranks disagree"):
+            mv.verify_receipt_json(rejected["wire"], public_key=rejected["public_key"])
+
+        import base64
+        envelope = json.loads(accepted["wire"])
+        trail = json.loads(base64.b64decode(envelope["trail"]))
+        leaf_index = envelope["inclusion"]["leaf_index"]
+        def mutated_wire(mutator):
+            import copy
+            changed = copy.deepcopy(trail)
+            mutator(changed)
+            self.repair_trail_digests(changed)
+            return self.receipt_for_trail(self.encode_trail(changed), leaf_index=leaf_index, as_store=changed["store_id"])
+        def drop_tier(changed):
+            del changed["retrieval"]["tier"]
+        with self.assertRaisesRegex(mv.VerificationError, "candidate order or ranks disagree"):
+            mv.verify_receipt_json(mutated_wire(drop_tier))
+        def wrong_frequency(changed):
+            changed["candidates"][0]["scores"][0]["bm25"]["frequencies"][1] = 0
+        with self.assertRaisesRegex(mv.VerificationError, "shared BM25 evidence"):
+            mv.verify_receipt_json(mutated_wire(wrong_frequency))
+
+    def test_receipt_replays_rrf_fusion(self):
+        import base64
+        import copy
+        import struct
+        envelope = json.loads(self.valid_wire)
+        trail = json.loads(base64.b64decode(envelope["trail"]))
+        original = copy.deepcopy(trail["candidates"][0])
+        def bits(value):
+            return struct.pack(">d", value).hex()
+        def candidate(hexdigit, scores):
+            made = copy.deepcopy(original)
+            made.update({
+                "content_sha256": hexdigit * 64,
+                "rank": 0,
+                "representation_id": (hexdigit + "0") * 32,
+                "scores": scores,
+                "segment_id": hexdigit * 64,
+            })
+            return made
+        def score(branch, rank, value):
+            return {"branch": branch, "level": "block", "rank": rank, "value_bits": bits(value)}
+        first = candidate("1", [score(0, 1, -3.0)])
+        second = candidate("2", [score(0, 2, -2.0), score(1, 1, -3.0)])
+        third = candidate("3", [score(1, 2, -2.0)])
+        second["rank"], first["rank"], third["rank"] = 1, 2, 3
+        trail["candidates"] = [second, first, third]
+        trail["packing"]["used"] = 3 * original["cost"]
+        trail["request"]["texts"] = ["harbor", "pilot"]
+        branch = copy.deepcopy(trail["retrieval"]["branches"][0])
+        branch["proposed"] = 2
+        other = copy.deepcopy(branch)
+        other["terms"] = ["pilot"]
+        other["text"] = 1
+        trail["retrieval"]["branches"] = [branch, other]
+        trail["retrieval"]["fusion"] = "rrf-k60-v1"
+        self.repair_trail_digests(trail)
+        wire = self.receipt_for_trail(self.encode_trail(trail), as_store=trail["store_id"])
+        receipt = mv.verify_receipt_json(wire)
+        self.assertEqual([item["segment_id"][0] for item in receipt.trail["candidates"]], ["2", "1", "3"])
+        trail["candidates"][0], trail["candidates"][1] = trail["candidates"][1], trail["candidates"][0]
+        self.repair_trail_digests(trail)
+        with self.assertRaisesRegex(mv.VerificationError, "candidate order or ranks disagree"):
+            mv.verify_receipt_json(self.receipt_for_trail(self.encode_trail(trail), as_store=trail["store_id"]))
 
     def test_abstention_replay_rejects_wrong_missing_term(self):
         vector = json.loads((Path(__file__).with_name("testdata") / "receipt-go-abstention.json").read_text())
@@ -732,7 +805,14 @@ class ReceiptTest(unittest.TestCase):
             "rank": 3,
             "segment_id": "30" * 32,
         })
+        import struct
+        def bits(value):
+            return struct.pack(">d", value).hex()
+        oversized["scores"][0].update({"rank": 1, "value_bits": bits(-3.0)})
+        original["scores"][0].update({"rank": 2, "value_bits": bits(-2.0)})
+        duplicate["scores"][0].update({"rank": 3, "value_bits": bits(-1.0)})
         trail["candidates"] = [oversized, original, duplicate]
+        trail["retrieval"]["branches"][0]["proposed"] = 3
         trail["request"]["budget"]["limit"] = 100
         trail["as_of"] = 0
         self.repair_trail_digests(trail)
@@ -790,6 +870,7 @@ class ReceiptTest(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(good.returncode, 0, good.stderr)
+            self.assertEqual(json.loads(good.stdout)["history"], "unchecked")
             store_id = json.loads(self.valid_wire)["checkpoint"]["store_id"]
             pinned_store = subprocess.run(
                 [sys.executable, str(program), "receipt", "--key", key, "--store-id", store_id, str(receipt_path)],
@@ -808,6 +889,7 @@ class ReceiptTest(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(against.returncode, 0, against.stderr)
+            self.assertEqual(json.loads(against.stdout)["history"], "anchored")
             other_checkpoint = json.loads(signed_checkpoint(
                 8,
                 "11" * 32,

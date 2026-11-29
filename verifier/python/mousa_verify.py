@@ -9,8 +9,11 @@ import binascii
 import copy
 import hashlib
 import json
+import math
+import struct
 import sys
 from dataclasses import dataclass
+from fractions import Fraction
 
 try:
     from nacl.exceptions import BadSignatureError
@@ -606,6 +609,272 @@ def _verify_trail_digests(trail, trail_bytes):
     return trail_id, result_sha256, store_id
 
 
+def _integer_array(value, name):
+    if not isinstance(value, list):
+        _fail(f"{name} is not an array")
+    return [_integer(item, f"{name} element") for item in value]
+
+
+def _score_value(value, name="candidate score value_bits"):
+    if (not isinstance(value, str) or len(value) != 16
+            or any(character not in "0123456789abcdef" for character in value)):
+        _fail(f"{name} is not exactly 16 lowercase hexadecimal digits")
+    number = struct.unpack(">d", bytes.fromhex(value))[0]
+    if not math.isfinite(number):
+        _fail(f"{name} is not a finite binary64 value")
+    return number
+
+
+def _shared_bm25_idf(stats):
+    if not isinstance(stats, dict) or set(stats) != {"documents", "frequencies", "tokens"}:
+        _fail("shared BM25 statistics fields are invalid")
+    documents = _integer(stats["documents"], "shared BM25 documents")
+    tokens = _integer(stats["tokens"], "shared BM25 tokens")
+    frequencies = _integer_array(stats["frequencies"], "shared BM25 frequencies")
+    if documents == 0 and tokens != 0:
+        _fail("zero shared BM25 documents require zero tokens")
+    weights = []
+    for frequency in frequencies:
+        if frequency > documents or (tokens == 0 and frequency != 0):
+            _fail("shared BM25 document frequency is inconsistent with statistics")
+        weight = math.log((documents - frequency + 0.5) / (frequency + 0.5))
+        weights.append(weight if weight > 0 else 1e-6)
+    return documents, tokens, frequencies, weights
+
+
+def _shared_bm25_score(stats, weights, match):
+    documents, tokens, frequencies, _ = stats
+    if not isinstance(match, dict) or set(match) != {"frequencies", "length"}:
+        _fail("shared BM25 match fields are invalid")
+    length = _integer(match["length"], "shared BM25 match length")
+    observed = _integer_array(match["frequencies"], "shared BM25 match frequencies")
+    if length == 0 or length > tokens or len(observed) != len(frequencies):
+        _fail("shared BM25 match length or frequencies are invalid")
+    matched = False
+    for index, frequency in enumerate(observed):
+        if frequency > length or (frequency != 0 and frequencies[index] == 0):
+            _fail("shared BM25 match frequency is inconsistent with statistics")
+        matched = matched or frequency != 0
+    if not matched:
+        _fail("shared BM25 match has no nonzero term frequency")
+    average = tokens / documents
+    norm = 1.2 * (0.25 + (0.75 * length) / average)
+    score = 0.0
+    for index, frequency in enumerate(observed):
+        tf = float(frequency)
+        score += weights[index] * ((tf * 2.2) / (tf + norm))
+    return -score
+
+
+def _all_terms_slots(branch):
+    stop = set("a an and are as at be but by for if in into is it no not of on or such that the their then there these they this to was will with".split())
+    slots = []
+    seen = set()
+    for index, term in enumerate(branch["terms"]):
+        if term not in stop and term not in seen:
+            seen.add(term)
+            slots.append(index)
+    return slots if len(slots) >= 2 else None
+
+
+def _validate_ranking_branch(branch, index, shared, request_limit):
+    required = {"dropped_not_allowed", "dropped_unknown", "kind", "proposed", "scoring", "term_policy", "terms", "text"}
+    optional = required | {"shared_bm25"}
+    if not isinstance(branch, dict) or not required <= set(branch) or set(branch) - optional:
+        _fail("retrieval branch fields are invalid")
+    if branch["kind"] != "lexical" or type(branch["text"]) is not int or branch["text"] != index:
+        _fail("retrieval branches are not lexical branches in request text order")
+    if branch["term_policy"] not in ("original", "dedup"):
+        _fail("retrieval branch term policy is invalid")
+    if branch["scoring"] not in ("fts5-bm25", "fts5-bm25-ancestry-shard-v1", "bm25-shared-v1"):
+        _fail("retrieval branch scoring is invalid")
+    if (branch["scoring"] == "bm25-shared-v1") != shared:
+        _fail("retrieval branches mix shared and legacy BM25")
+    has_stats = "shared_bm25" in branch
+    if (branch["scoring"] == "bm25-shared-v1") != has_stats:
+        _fail("shared BM25 statistics presence disagrees with branch scoring")
+    if not isinstance(branch["terms"], list) or any(not isinstance(term, str) or not term for term in branch["terms"]):
+        _fail("retrieval branch terms are invalid")
+    proposed = _integer(branch["proposed"], "retrieval branch proposed")
+    dropped_unknown = _integer(branch["dropped_unknown"], "retrieval branch dropped_unknown")
+    dropped_not_allowed = _integer(branch["dropped_not_allowed"], "retrieval branch dropped_not_allowed")
+    if proposed > request_limit or dropped_unknown > proposed or dropped_not_allowed > proposed - dropped_unknown:
+        _fail("retrieval branch proposal or drop counts are inconsistent")
+    stats = None
+    if has_stats:
+        stats = _shared_bm25_idf(branch["shared_bm25"])
+        if len(stats[2]) != len(branch["terms"]):
+            _fail("shared BM25 frequencies do not align with branch terms")
+    return proposed - dropped_unknown - dropped_not_allowed, stats
+
+
+def _verify_ranking(trail):
+    retrieval = trail.get("retrieval")
+    if retrieval is None:
+        return
+    if not isinstance(retrieval, dict) or "branches" not in retrieval or set(retrieval) - {"branches", "fusion", "tier"}:
+        _fail("trail retrieval fields are invalid")
+    request = trail["request"]
+    texts = request.get("texts")
+    if not isinstance(texts, list) or not 1 <= len(texts) <= 4:
+        _fail("trail request texts are invalid")
+    branches = retrieval["branches"]
+    if not isinstance(branches, list) or len(branches) != len(texts):
+        _fail("retrieval does not have one branch per request text")
+    shared = bool(branches) and isinstance(branches[0], dict) and branches[0].get("scoring") == "bm25-shared-v1"
+    request_limit = _integer(request.get("limit"), "request candidate limit")
+    if not 1 <= request_limit <= 200:
+        _fail("request candidate limit is outside the trail schema")
+    expected_scores = []
+    branch_stats = []
+    for index, branch in enumerate(branches):
+        count, stats = _validate_ranking_branch(branch, index, shared, request_limit)
+        expected_scores.append(count)
+        branch_stats.append(stats)
+    if shared and sum(source.get("outcome") == "allow" for source in trail["sources"]) < 2:
+        _fail("shared BM25 requires at least two allowed sources")
+    if shared:
+        expected_fusion = "bm25-shared-v1" if len(branches) == 1 else "bm25-shared-rrf-k60-v1"
+    else:
+        expected_fusion = None if len(branches) == 1 else "rrf-k60-v1"
+    if expected_fusion is None:
+        if "fusion" in retrieval:
+            _fail("single legacy branch must omit retrieval fusion")
+    elif retrieval.get("fusion") != expected_fusion:
+        _fail("retrieval fusion does not match branch scoring and text count")
+
+    candidates = trail.get("candidates", [])
+    if not isinstance(candidates, list):
+        _fail("trail candidates is not an array")
+    candidate_infos = []
+    seen_segments = set()
+    actual_scores = [0] * len(branches)
+    candidate_required = {"content_sha256", "cost", "packed", "range", "rank", "representation_id", "scores", "segment_id", "source_ids"}
+    candidate_optional = candidate_required | {"duplicate_of", "extracts", "omitted", "rejected"}
+    for candidate_index, candidate in enumerate(candidates):
+        if not isinstance(candidate, dict) or not candidate_required <= set(candidate) or set(candidate) - candidate_optional:
+            _fail("trail candidate fields are invalid")
+        if "extracts" in candidate:
+            _fail("trail candidate extracts are not part of the current policy")
+        segment = _hex_hash(candidate.get("segment_id"), "candidate segment_id")
+        if segment in seen_segments:
+            _fail("candidate segment IDs are not unique")
+        seen_segments.add(segment)
+        rank = _integer(candidate.get("rank"), "candidate rank")
+        rejected = candidate.get("rejected") is not None
+        scores = candidate.get("scores")
+        if not isinstance(scores, list) or not scores:
+            _fail("candidate has no scores")
+        score_infos = []
+        previous_branch = -1
+        for score_index, score in enumerate(scores):
+            required = {"branch", "level", "rank", "value_bits"}
+            optional = required | {"bm25"}
+            if not isinstance(score, dict) or not required <= set(score) or set(score) - optional:
+                _fail("candidate score fields are invalid")
+            branch_index = _integer(score["branch"], "candidate score branch")
+            if branch_index >= len(branches) or branch_index <= previous_branch:
+                _fail("candidate score branches are not distinct increasing indexes")
+            previous_branch = branch_index
+            if score["level"] != "block":
+                _fail("candidate score level is not block")
+            score_rank = _integer(score["rank"], "candidate score rank")
+            value = _score_value(score["value_bits"])
+            match = score.get("bm25")
+            if shared:
+                if match is None:
+                    _fail("shared BM25 score has no match evidence")
+                computed = _shared_bm25_score(branch_stats[branch_index], branch_stats[branch_index][3], match)
+                tolerance = 1e-9 * max(1.0, abs(value))
+                if abs(computed - value) > tolerance:
+                    _fail("candidate score disagrees with shared BM25 evidence")
+            elif match is not None:
+                _fail("legacy score cannot carry shared BM25 evidence")
+            actual_scores[branch_index] += 1
+            score_infos.append({"branch": branch_index, "rank": score_rank, "value": value, "match": match, "raw": score})
+        if rejected:
+            if rank != 0 or any(score["rank"] != 0 for score in score_infos):
+                _fail("rejected candidate or score rank is not zero")
+        candidate_infos.append({
+            "index": candidate_index, "segment": segment, "rank": rank, "rejected": rejected,
+            "scores": score_infos, "raw": candidate,
+        })
+    if actual_scores != expected_scores:
+        _fail("candidate scores disagree with retrieval proposal counts")
+
+    expected_score_ranks = {}
+    for branch_index in range(len(branches)):
+        entries = []
+        for candidate in candidate_infos:
+            if candidate["rejected"]:
+                continue
+            for score_index, score in enumerate(candidate["scores"]):
+                if score["branch"] == branch_index:
+                    entries.append((score["value"], candidate["segment"], candidate["index"], score_index))
+        entries.sort(key=lambda entry: (entry[0], entry[1]))
+        for rank, entry in enumerate(entries, 1):
+            expected_score_ranks[(entry[2], entry[3])] = rank
+
+    unrejected = [candidate for candidate in candidate_infos if not candidate["rejected"]]
+    rejected = sorted((candidate for candidate in candidate_infos if candidate["rejected"]), key=lambda candidate: candidate["segment"])
+    if len(branches) == 1:
+        def order_key(candidate):
+            return (expected_score_ranks[(candidate["index"], 0)], candidate["segment"])
+        ordered = sorted(unrejected, key=order_key)
+    else:
+        fused = {}
+        for candidate in unrejected:
+            total = Fraction(0, 1)
+            for score_index, score in enumerate(candidate["scores"]):
+                rank = expected_score_ranks[(candidate["index"], score_index)]
+                total += Fraction(1, 60 + rank)
+            fused[candidate["index"]] = total
+        ordered = sorted(unrejected, key=lambda candidate: (-fused[candidate["index"]], candidate["segment"]))
+    ordered.extend(rejected)
+
+    tier = retrieval.get("tier")
+    if tier is not None:
+        if tier != "all-terms-first-v1" or len(branches) != 1 or not shared:
+            _fail("retrieval tier is not a valid all-terms-first policy")
+        slots = _all_terms_slots(branches[0])
+        if slots is None:
+            _fail("retrieval tier requires at least two informative term slots")
+        full = []
+        rest = []
+        tail = []
+        for candidate in ordered:
+            if candidate["rejected"]:
+                tail.append(candidate)
+                continue
+            match = candidate["scores"][0]["match"]
+            frequencies = match["frequencies"]
+            (full if all(frequencies[slot] != 0 for slot in slots) else rest).append(candidate)
+        ordered = full + rest + tail
+    elif "tier" in retrieval:
+        _fail("retrieval tier is empty")
+
+    expected_candidate_rank = {}
+    position = 1
+    for candidate in ordered:
+        if candidate["rejected"]:
+            expected_candidate_rank[candidate["index"]] = 0
+        else:
+            expected_candidate_rank[candidate["index"]] = position
+            position += 1
+    if len(ordered) != len(candidate_infos):
+        _fail("ranking replay did not account for every candidate")
+    for position, candidate in enumerate(ordered):
+        recorded = candidate_infos[position]
+        if recorded["index"] != candidate["index"] or recorded["rank"] != expected_candidate_rank[candidate["index"]]:
+            _fail("candidate order or ranks disagree with ranking replay")
+    for candidate in candidate_infos:
+        for score_index, score in enumerate(candidate["scores"]):
+            if candidate["rejected"]:
+                continue
+            if score["rank"] != expected_score_ranks[(candidate["index"], score_index)]:
+                _fail("candidate branch ranks disagree with ranking replay")
+
+
 def _candidate_cost(candidate):
     if not isinstance(candidate, dict):
         _fail("trail candidate is not an object")
@@ -768,6 +1037,7 @@ def verify_receipt_json(document, public_key=None, store_id=None):
         _fail("trail store ID does not match the checkpoint store ID")
     if trail["as_of"] > index:
         _fail("trail as_of is after its leaf index")
+    _verify_ranking(trail)
     _verify_first_fit(trail)
     return Receipt(checkpoint, leaf, index, tuple(path), trail_bytes, trail, trail_id, result_sha256)
 
@@ -806,14 +1076,24 @@ def main(argv=None):
     document = _read(args.document)
     try:
         if args.command == "receipt":
+            history = "unchecked"
             if args.against:
                 anchors = verify_checkpoint_journal(_read(args.against))
                 anchor = anchors[-1]
                 receipt = verify_receipt_json(document, public_key=anchor.public_key, store_id=anchor.store_id)
                 if receipt.checkpoint not in anchors:
                     _fail("receipt checkpoint is not retained in the trusted journal")
+                history = "anchored"
             else:
-                verify_receipt_json(document, public_key=args.key, store_id=args.store_id)
+                receipt = verify_receipt_json(document, public_key=args.key, store_id=args.store_id)
+            print(json.dumps({
+                "history": history,
+                "scope": "receipt",
+                "store_id": receipt.trail["store_id"],
+                "trail_id": receipt.trail["id"],
+                "tree_size": receipt.checkpoint.tree_size,
+            }, indent=2))
+            return 0
         else:
             if args.command == "checkpoint":
                 result = verify_checkpoint_journal(document)[-1]

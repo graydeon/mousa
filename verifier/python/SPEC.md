@@ -108,6 +108,20 @@ is replayed from the shared BM25 document frequencies: every branch must have
 at least one zero-frequency term, and the distinct zero-frequency terms in
 query order must equal `missing`.
 
+Before packing, the verifier replays lexical ranking from the recorded score
+evidence. It requires one branch per request text in order, exact proposal
+counts after dropped candidates, distinct increasing score branch indexes,
+16-digit lowercase finite binary64 score bits, and the fusion string required
+by the scoring mode and text count. Shared BM25 statistics and match evidence
+are validated and each score is recomputed within the documented tolerance;
+legacy scores replay from their recorded bits. Unrejected branch scores are
+ranked numerically with segment-ID tie breaks. One-text order uses those
+branch ranks; multi-text order uses exact reciprocal-rank sums with missing
+branches contributing zero. Rejected candidates and scores have rank zero and
+sort last by segment ID. The optional `all-terms-first-v1` tier is replayed
+from first-occurrence informative term slots. The recorded candidate order,
+candidate ranks and branch ranks must all agree.
+
 For `first-fit-v1` packing the verifier replays candidates in their recorded
 order. Rejected candidates stay unpacked without an omission. Recorded
 `meta-path-v1` omissions are valid only in a collection. When the request did
@@ -128,8 +142,10 @@ where available, lowercase four-digit unicode escapes for other control
 characters, and escapes U+2028 and U+2029. Request text, metadata and retrieval
 terms cannot contain U+2028 or U+2029 even escaped. The `receipt-go-*.json`
 vectors in `testdata/` are receipts exported by the real Go binary and cover
-literal HTML characters, a zero-cost budget omission, and the abstention
-field.
+literal HTML characters, a zero-cost budget omission, the abstention
+field, and shared-BM25 all-terms-first ranking. The ranking pair contains one
+unmodified accepted receipt and one resealed rejected mutation whose first two
+candidates are swapped.
 
 A receipt proves inclusion of the exact trail bytes in the signed prefix. It
 does not prove offline that the recorded source heads or `as_of` snapshot were
@@ -144,5 +160,6 @@ Malformed JSON, wrong types, noncanonical integers, hexadecimal or Base64,
 bad signatures, unknown keys, index or size inversion, truncated proofs, bit
 flips, swapped siblings, extra path elements, wrong roots, wrong tree sizes,
 replayed checkpoints, noncanonical receipt spelling, trail store or timestamp
-inconsistency, digest mismatches and packing replay mismatches must all raise
+inconsistency, digest mismatches, ranking replay mismatches and packing replay
+mismatches must all raise
 one verification error or produce a nonzero CLI exit. The verifier does not silently repair or ignore any part of a proof.
