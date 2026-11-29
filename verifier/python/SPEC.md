@@ -101,27 +101,35 @@ checkpoint store ID and `as_of` must not exceed its leaf index. The verifier
 recomputes the trail ID as SHA-256 of the canonical trail object with `id`
 omitted. It recomputes `result_sha256` over the canonical object containing
 the trail's candidates, packing, request, retrieval, schema, sources and
-optional supersession. Request fields `caller`, `purpose`, `request_id` and
-`requested_at_usec` are omitted from that object. A denied source contributes
-only `outcome` and `source_id`.
+optional abstention and supersession. Request fields `caller`, `purpose`,
+`request_id` and `requested_at_usec` are omitted from that object. A denied
+source contributes only `outcome` and `source_id`. A `zero-df-v1` abstention
+is replayed from the shared BM25 document frequencies: every branch must have
+at least one zero-frequency term, and the distinct zero-frequency terms in
+query order must equal `missing`.
 
-For `first-fit-v1` packing the verifier replays candidates by unique rank. A
-superseded candidate must be unpacked and does not enter first fit. An exact
-content duplicate of an already packed candidate must be unpacked, marked
-`duplicate`, and point at a packed candidate with the same content hash.
-Otherwise a candidate whose byte cost fits the remaining request byte budget
-must be packed in full; one that does not fit must be unpacked and marked
-`budget`. The packed costs must sum exactly to `packing.used`, and the total
-must not exceed the budget. This implementation requires the current whole
-passage encoding (`packed` is `full` or `none`) and candidate cost equal to its
-end-exclusive byte range length.
+For `first-fit-v1` packing the verifier replays candidates in their recorded
+order. Rejected candidates stay unpacked without an omission. Recorded
+`meta-path-v1` omissions are valid only in a collection. When the request did
+not ask for superseded passages, a candidate named by a supersession effect
+must be unpacked and marked `superseded`. An exact content duplicate of an
+already packed candidate must be unpacked, marked `duplicate`, and point at
+the packed candidate with the same content hash. Otherwise a candidate whose
+byte range fits the remaining request byte budget must be packed in full,
+including an exact fill; one that does not fit must be unpacked and marked
+`budget`, and replay continues at the next candidate. Packed candidates charge
+their end-exclusive byte range length; unpacked candidates have cost zero. The
+packed costs must sum exactly to `packing.used`, and the total must not exceed
+the budget.
 
-Canonical trail JSON uses sorted object fields, no whitespace, UTF-8 non-control
-characters, short JSON escapes where available, lowercase four-digit unicode
-escapes for other control characters, and escapes `<`, `>`, `&`, U+2028 and
-U+2029. This implementation uses Go-style canonical JSON escaping; the receipt
-document does not yet state that string encoding rule explicitly, and the
-published vectors do not exercise these characters.
+Canonical trail JSON uses sorted object fields, no whitespace, literal UTF-8
+for non-control characters including `<`, `>` and `&`, short JSON escapes
+where available, lowercase four-digit unicode escapes for other control
+characters, and escapes U+2028 and U+2029. Request text, metadata and retrieval
+terms cannot contain U+2028 or U+2029 even escaped. The `receipt-go-*.json`
+vectors in `testdata/` are receipts exported by the real Go binary and cover
+literal HTML characters, a zero-cost budget omission, and the abstention
+field.
 
 A receipt proves inclusion of the exact trail bytes in the signed prefix. It
 does not prove offline that the recorded source heads or `as_of` snapshot were

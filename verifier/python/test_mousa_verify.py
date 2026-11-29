@@ -546,7 +546,7 @@ class ReceiptTest(unittest.TestCase):
 
     @staticmethod
     def encode_trail(trail):
-        return json.dumps(trail, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return mv._canonical_json_bytes(trail)
 
     @staticmethod
     def mutated_trail(mutator):
@@ -557,7 +557,7 @@ class ReceiptTest(unittest.TestCase):
         import copy
         repair = copy.deepcopy(trail)
         repair.pop("id", None)
-        trail["id"] = hashlib.sha256(json.dumps(repair, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        trail["id"] = hashlib.sha256(mv._canonical_json_bytes(repair)).hexdigest()
 
     def test_published_receipt_vectors(self):
         trusted = self.published["public_key"]
@@ -569,6 +569,40 @@ class ReceiptTest(unittest.TestCase):
                 else:
                     with self.assertRaises(mv.VerificationError):
                         mv.verify_receipt_json(vector["wire"], public_key=trusted)
+
+    def test_real_go_receipt_vectors(self):
+        import base64
+        vector_dir = Path(__file__).with_name("testdata")
+        for filename in (
+            "receipt-go-html.json",
+            "receipt-go-zero-cost-omission.json",
+            "receipt-go-abstention.json",
+        ):
+            with self.subTest(vector=filename):
+                vector = json.loads((vector_dir / filename).read_text())
+                receipt = mv.verify_receipt_json(vector["wire"], public_key=vector["public_key"])
+                raw = base64.b64decode(json.loads(vector["wire"])["trail"]).decode("utf-8")
+                if filename == "receipt-go-html.json":
+                    self.assertIn("<tag>", receipt.trail["request"]["texts"][0])
+                    self.assertIn("<tag>", raw)
+                    self.assertNotIn("\\u003c", raw)
+                elif filename == "receipt-go-zero-cost-omission.json":
+                    self.assertTrue(any(
+                        candidate.get("packed") == "none" and candidate.get("cost") == 0 and candidate.get("omitted") == "budget"
+                        for candidate in receipt.trail["candidates"]
+                    ))
+                else:
+                    self.assertEqual(receipt.trail.get("abstention"), {"missing": ["zeppelin"], "policy": "zero-df-v1"})
+
+    def test_abstention_replay_rejects_wrong_missing_term(self):
+        vector = json.loads((Path(__file__).with_name("testdata") / "receipt-go-abstention.json").read_text())
+        envelope = json.loads(vector["wire"])
+        import base64
+        trail = json.loads(base64.b64decode(envelope["trail"]))
+        trail["abstention"]["missing"] = ["fir"]
+        self.repair_trail_digests(trail)
+        with self.assertRaises(mv.VerificationError):
+            mv.verify_receipt_json(self.receipt_for_trail(self.encode_trail(trail)))
 
     def test_receipt_pin_and_store_binding(self):
         trusted = self.published["public_key"]
@@ -628,14 +662,14 @@ class ReceiptTest(unittest.TestCase):
         for key in ("caller", "purpose", "request_id", "requested_at_usec"):
             request.pop(key, None)
         result = {
-            "candidates": copy.deepcopy(trail["candidates"]),
-            "packing": copy.deepcopy(trail["packing"]),
             "request": request,
-            "retrieval": copy.deepcopy(trail["retrieval"]),
             "schema": trail["schema"],
             "sources": copy.deepcopy(trail["sources"]),
         }
-        trail["result_sha256"] = hashlib.sha256(json.dumps(result, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        for key in ("abstention", "candidates", "packing", "retrieval", "supersession"):
+            if key in trail:
+                result[key] = copy.deepcopy(trail[key])
+        trail["result_sha256"] = hashlib.sha256(mv._canonical_json_bytes(result)).hexdigest()
         self.repair_trail_id(trail)
 
     def test_receipt_replays_first_fit_accounting(self):
@@ -658,7 +692,13 @@ class ReceiptTest(unittest.TestCase):
         envelope = json.loads(self.valid_wire)
         trail = json.loads(base64.b64decode(envelope["trail"]))
         trail["candidates"][0]["packed"] = "none"
+        trail["candidates"][0]["cost"] = 0
         trail["candidates"][0]["omitted"] = "superseded"
+        trail["supersession"] = [{
+            "note_id": "40" * 32,
+            "segment_id": trail["candidates"][0]["segment_id"],
+            "superseded_by": ["50" * 32],
+        }]
         trail["packing"]["used"] = 0
         trail["as_of"] = 0
         self.repair_trail_digests(trail)
@@ -675,7 +715,7 @@ class ReceiptTest(unittest.TestCase):
         oversized = copy.deepcopy(original)
         oversized.update({
             "content_sha256": "10" * 32,
-            "cost": 120,
+            "cost": 0,
             "packed": "none",
             "omitted": "budget",
             "range": {"end": 120, "start": 0},
@@ -685,6 +725,7 @@ class ReceiptTest(unittest.TestCase):
         original["rank"] = 2
         duplicate = copy.deepcopy(original)
         duplicate.update({
+            "cost": 0,
             "packed": "none",
             "omitted": "duplicate",
             "duplicate_of": original["segment_id"],
@@ -714,9 +755,17 @@ class ReceiptTest(unittest.TestCase):
         with self.assertRaises(mv.VerificationError):
             mv.verify_receipt_json(self.receipt_for_trail(raw))
 
+    def test_receipt_rejects_unicode_line_breaks_in_request_text(self):
+        def add_separator(trail):
+            trail["request"]["texts"][0] += "\u2028"
+        trail = self.mutated_trail_object(add_separator)
+        self.repair_trail_digests(trail)
+        with self.assertRaises(mv.VerificationError):
+            mv.verify_receipt_json(self.receipt_for_trail(self.encode_trail(trail)))
+
     def test_canonical_trail_json_string_escaping(self):
         encoded = mv._canonical_json_text({"x": "<>&\u2028\u2029\n\té"})
-        self.assertEqual(encoded, '{"x":"\\u003c\\u003e\\u0026\\u2028\\u2029\\n\\té"}')
+        self.assertEqual(encoded, '{"x":"<>&\\u2028\\u2029\\n\\té"}')
 
     def test_receipt_rejects_duplicate_and_unknown_envelope_fields(self):
         compact = self.valid_wire[:-1]

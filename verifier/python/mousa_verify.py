@@ -399,7 +399,7 @@ def _canonical_json_string(value):
             pieces.append("\\r")
         elif character == "\t":
             pieces.append("\\t")
-        elif codepoint < 0x20 or character in "<>&" or codepoint in (0x2028, 0x2029):
+        elif codepoint < 0x20 or codepoint in (0x2028, 0x2029):
             pieces.append(f"\\u{codepoint:04x}")
         elif 0xD800 <= codepoint <= 0xDFFF:
             _fail("JSON string contains an unpaired surrogate")
@@ -468,9 +468,69 @@ def _decode_trail_bytes(encoded):
     return decoded
 
 
+def _reject_unicode_line_breaks(value, name):
+    if isinstance(value, str) and ("\u2028" in value or "\u2029" in value):
+        _fail(f"{name} contains a Unicode line or paragraph separator")
+    if isinstance(value, list):
+        for item in value:
+            _reject_unicode_line_breaks(item, name)
+    if isinstance(value, dict):
+        for item in value.values():
+            _reject_unicode_line_breaks(item, name)
+
+
+def _validate_abstention(trail):
+    if "abstention" not in trail:
+        return
+    abstention = trail["abstention"]
+    if not isinstance(abstention, dict) or set(abstention) != {"missing", "policy"}:
+        _fail("trail abstention fields are invalid")
+    if abstention["policy"] != "zero-df-v1":
+        _fail("trail abstention policy is not zero-df-v1")
+    missing = abstention["missing"]
+    if (not isinstance(missing, list) or not missing
+            or any(not isinstance(term, str) or not term for term in missing)):
+        _fail("trail abstention missing terms are invalid")
+    if sum(source.get("outcome") == "allow" for source in trail["sources"]) < 2:
+        _fail("trail abstention requires at least two allowed sources")
+    request = trail["request"]
+    texts = request.get("texts")
+    retrieval = trail.get("retrieval")
+    if not isinstance(texts, list) or not isinstance(retrieval, dict):
+        _fail("trail abstention requires request texts and retrieval")
+    branches = retrieval.get("branches")
+    if not isinstance(branches, list) or len(branches) != len(texts):
+        _fail("trail abstention requires one retrieval branch per request text")
+    replayed = []
+    seen = set()
+    for index, branch in enumerate(branches):
+        if not isinstance(branch, dict) or type(branch.get("text")) is not int or branch.get("text") != index:
+            _fail("trail retrieval branches are not in request text order")
+        terms = branch.get("terms")
+        shared = branch.get("shared_bm25")
+        if not isinstance(terms, list) or not isinstance(shared, dict):
+            _fail("trail abstention requires shared BM25 branch statistics")
+        frequencies = shared.get("frequencies")
+        if not isinstance(frequencies, list) or len(frequencies) != len(terms):
+            _fail("shared BM25 frequencies do not align with branch terms")
+        found = False
+        for term, frequency in zip(terms, frequencies):
+            if not isinstance(term, str) or not term or type(frequency) is not int or frequency < 0:
+                _fail("shared BM25 term or frequency is invalid")
+            if frequency == 0:
+                found = True
+                if term not in seen:
+                    seen.add(term)
+                    replayed.append(term)
+        if not found:
+            _fail("trail abstention requires a zero-frequency term in every branch")
+    if replayed != missing:
+        _fail("trail abstention missing terms do not replay from shared BM25 frequencies")
+
+
 def _validate_trail_schema(trail):
     allowed = {
-        "as_of", "candidates", "id", "packing", "request", "result_sha256",
+        "abstention", "as_of", "candidates", "id", "packing", "request", "result_sha256",
         "retrieval", "schema", "sources", "store_id", "supersession",
     }
     required = {"as_of", "id", "request", "result_sha256", "schema", "sources", "store_id"}
@@ -492,6 +552,12 @@ def _validate_trail_schema(trail):
     store_id = _hex_bytes(trail["store_id"], 16, "trail store_id")
     if not isinstance(trail["request"], dict):
         _fail("trail request is not an object")
+    _reject_unicode_line_breaks(trail["request"], "trail request")
+    retrieval = trail.get("retrieval")
+    if isinstance(retrieval, dict):
+        for branch in retrieval.get("branches", []):
+            if isinstance(branch, dict):
+                _reject_unicode_line_breaks(branch.get("terms"), "trail retrieval term")
     if not isinstance(trail["sources"], list):
         _fail("trail sources is not an array")
     for source in trail["sources"]:
@@ -502,12 +568,13 @@ def _validate_trail_schema(trail):
         _hex_hash(source.get("source_id"), "trail source_id")
     if "candidates" in trail and not isinstance(trail["candidates"], list):
         _fail("trail candidates is not an array")
+    _validate_abstention(trail)
     return trail_id, result_sha256, store_id
 
 
 def _result_digest_object(trail):
     result = {}
-    for key in ("candidates", "packing", "retrieval", "schema", "supersession"):
+    for key in ("abstention", "candidates", "packing", "retrieval", "schema", "supersession"):
         if key in trail:
             result[key] = copy.deepcopy(trail[key])
     request = copy.deepcopy(trail["request"])
@@ -547,6 +614,11 @@ def _candidate_cost(candidate):
     packed = candidate.get("packed")
     if packed not in ("full", "none"):
         _fail("first-fit candidate packed state is not full or none")
+    rejected = candidate.get("rejected")
+    if rejected is not None:
+        if (not isinstance(rejected, list) or len(rejected) != 1
+                or rejected[0] not in ("content_mismatch", "source_withdrawn", "source_state_missing")):
+            _fail("candidate rejected reason is invalid")
     content = _hex_hash(candidate.get("content_sha256"), "candidate content_sha256")
     segment = _hex_hash(candidate.get("segment_id"), "candidate segment_id")
     byte_range = candidate.get("range")
@@ -554,11 +626,15 @@ def _candidate_cost(candidate):
         _fail("candidate range is not an object")
     start = _integer(byte_range.get("start"), "candidate range start")
     end = _integer(byte_range.get("end"), "candidate range end")
-    if end < start:
-        _fail("candidate range end precedes its start")
-    if cost != end - start:
-        _fail("candidate cost does not equal its byte range length")
-    return {"cost": cost, "rank": rank, "packed": packed, "content": content.hex(), "segment": segment.hex(), "raw": candidate}
+    if end <= start:
+        _fail("candidate range end does not follow its start")
+    length = end - start
+    if packed == "full" and cost != length:
+        _fail("packed candidate cost does not equal its byte range length")
+    if packed == "none" and cost != 0:
+        _fail("unpacked candidate cost is not zero")
+    return {"cost": cost, "length": length, "rank": rank, "packed": packed,
+            "content": content.hex(), "segment": segment.hex(), "raw": candidate}
 
 
 def _verify_first_fit(trail):
@@ -580,38 +656,75 @@ def _verify_first_fit(trail):
         _fail("trail request budget unit is not bytes")
     limit = _integer(budget.get("limit"), "request byte budget")
     candidates = [_candidate_cost(candidate) for candidate in trail.get("candidates", [])]
-    ranks = [candidate["rank"] for candidate in candidates]
-    if len(set(ranks)) != len(ranks):
-        _fail("candidate ranks are not unique")
+    if len({candidate["segment"] for candidate in candidates}) != len(candidates):
+        _fail("candidate segment IDs are not unique")
+    positive_ranks = []
+    for candidate in candidates:
+        rejected = candidate["raw"].get("rejected") is not None
+        if rejected and candidate["rank"] != 0:
+            _fail("rejected candidate rank is not zero")
+        if not rejected:
+            if candidate["rank"] == 0:
+                _fail("unrejected candidate rank is zero")
+            positive_ranks.append(candidate["rank"])
+    if len(set(positive_ranks)) != len(positive_ranks):
+        _fail("unrejected candidate ranks are not unique")
+
+    superseded = set()
+    for effect in trail.get("supersession", []):
+        if not isinstance(effect, dict):
+            _fail("supersession effect is not an object")
+        superseded.add(_hex_hash(effect.get("segment_id"), "supersession segment_id").hex())
+    include_superseded = request.get("include_superseded") is True
+    scope = request.get("scope")
+    collection = isinstance(scope, dict) and scope.get("kind") == "collection"
+
     remaining = limit
     accounted = 0
-    selected_by_content = {}
-    for candidate in sorted(candidates, key=lambda item: item["rank"]):
+    packed_by_content = {}
+    for candidate in candidates:
         raw = candidate["raw"]
         omitted = raw.get("omitted")
         duplicate_of = raw.get("duplicate_of")
-        if omitted == "superseded":
+        if omitted is not None and omitted not in ("superseded", "duplicate", "budget", "meta-path-v1"):
+            _fail("candidate omission reason is not part of first-fit packing")
+        if duplicate_of is not None:
+            duplicate_of = _hex_hash(duplicate_of, "candidate duplicate_of").hex()
+        if raw.get("rejected") is not None:
+            if candidate["packed"] != "none" or omitted is not None or duplicate_of is not None:
+                _fail("rejected candidate is not excluded before packing")
+            continue
+        if omitted == "meta-path-v1":
+            if not collection:
+                _fail("meta-path omission outside a collection")
             if candidate["packed"] != "none" or duplicate_of is not None:
+                _fail("meta-path candidate is not excluded from packing")
+            continue
+        is_superseded = candidate["segment"] in superseded
+        if is_superseded and not include_superseded:
+            if candidate["packed"] != "none" or omitted != "superseded" or duplicate_of is not None:
                 _fail("superseded candidate is not excluded from packing")
             continue
-        if omitted not in (None, "duplicate", "budget"):
-            _fail("candidate omission reason is not part of first-fit packing")
-        selected = selected_by_content.get(candidate["content"])
-        if selected is not None:
+        if omitted == "superseded":
+            _fail("candidate is marked superseded without a supersession effect")
+        prior_segment = packed_by_content.get(candidate["content"])
+        if prior_segment is not None:
             if candidate["packed"] != "none" or omitted != "duplicate":
                 _fail("exact-content duplicate is not omitted from packing")
-            if duplicate_of not in {item["segment"] for item in selected}:
-                _fail("duplicate_of does not name a packed exact-content candidate")
+            if duplicate_of != prior_segment:
+                _fail("duplicate_of does not name the packed exact-content candidate")
             continue
-        if candidate["cost"] <= remaining:
-            if candidate["packed"] != "full" or omitted is not None:
-                _fail("first-fit candidate that fits is not packed in full")
-            remaining -= candidate["cost"]
-            accounted += candidate["cost"]
-            selected_by_content.setdefault(candidate["content"], []).append(candidate)
-        else:
+        if omitted == "duplicate" or duplicate_of is not None:
+            _fail("duplicate omission does not follow a packed exact-content candidate")
+        if candidate["length"] > remaining:
             if candidate["packed"] != "none" or omitted != "budget":
                 _fail("first-fit candidate that does not fit is not omitted for budget")
+            continue
+        if candidate["packed"] != "full" or omitted is not None:
+            _fail("first-fit candidate that fits is not packed in full")
+        remaining -= candidate["cost"]
+        accounted += candidate["cost"]
+        packed_by_content[candidate["content"]] = candidate["segment"]
     if accounted != used:
         _fail("packing used bytes do not replay from first-fit candidates")
     if used > limit:
