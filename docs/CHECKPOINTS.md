@@ -65,8 +65,8 @@ size zero must have the SHA-256 hash of the empty byte string. Reject missing,
 duplicate or unknown checkpoint fields and noncanonical field encodings.
 A standalone checkpoint line uses compact JSON followed by LF. An append
 file is a sequence of those lines, with one store ID and key and
-nondecreasing sizes. At a repeated size the root must match. Proof results
-can use whitespace for formatting.
+nondecreasing sizes. At a repeated size the root must match. Journal readers
+require the exact compact checkpoint spelling, including field order.
 
 C2SP tlog-checkpoint uses the signed-note envelope and a separate verifier
 key. Supporting that format with the standard library would add signed-note
@@ -75,6 +75,11 @@ key in one appendable object. Merkle hashes and paths use the same tree
 construction as certificate transparency. [C2SP tlog-checkpoint](https://c2sp.org/tlog-checkpoint) · [RFC 6962 §2.1](https://www.rfc-editor.org/rfc/rfc6962#section-2.1)
 
 ## Merkle proofs
+
+Proof result parsers accept JSON whitespace and any object field order,
+including in embedded checkpoints. Reject unknown, missing, and duplicate
+fields in each object. Hash paths must be JSON arrays. Reconstruct the
+canonical signed message from the embedded checkpoint fields.
 
 Leaf hashes are already stored as SHA-256(0x00 || exact record bytes).
 Sequence 1 is leaf index 0. Sort by increasing sequence and require a
