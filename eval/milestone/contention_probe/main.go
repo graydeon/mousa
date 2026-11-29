@@ -52,6 +52,7 @@ func main() {
 	warmup := flag.Duration("warmup", 20*time.Second, "idle window before the sync starts")
 	tail := flag.Duration("tail", 10*time.Second, "window after the sync ends")
 	out := flag.String("out", "", "JSON report path")
+	shared := flag.Bool("shared", false, "all queriers share one Store, as mousa serve does")
 	flag.Parse()
 	if *storePath == "" || *source == "" || *queriesFile == "" || *queriers < 1 {
 		fail(fmt.Errorf("need -store, -source, -queries and -queriers >= 1"))
@@ -68,12 +69,29 @@ func main() {
 	openStart := time.Now()
 	stores := make([]*sqlite.Store, *queriers)
 	for i := range stores {
+		if *shared && i > 0 {
+			stores[i] = stores[0]
+			continue
+		}
 		if stores[i], err = sqlite.Open(ctx, *storePath); err != nil {
 			fail(err)
 		}
 	}
 	openTime := time.Since(openStart)
 	var wg sync.WaitGroup
+	// Stage durations from every querier, for attributing latency.
+	var stageMu sync.Mutex
+	stageDurations := map[mousa.Stage][]time.Duration{}
+	for i := range stores {
+		stores[i] = stores[i].Observed(func(o mousa.StageObservation) {
+			if o.Phase != mousa.StagePhaseFinish && o.Phase != mousa.StagePhaseError {
+				return
+			}
+			stageMu.Lock()
+			stageDurations[o.Stage] = append(stageDurations[o.Stage], time.Duration(o.DurationUsec)*time.Microsecond)
+			stageMu.Unlock()
+		})
+	}
 
 	run := func(store *sqlite.Store, text string) error {
 		_, err := store.Query(ctx, mousa.QueryRequest{
@@ -130,8 +148,10 @@ func main() {
 	close(stop)
 	wg.Wait()
 	end := time.Since(start)
-	for _, store := range stores {
-		store.Close()
+	for i, store := range stores {
+		if !*shared || i == 0 {
+			store.Close()
+		}
 	}
 
 	var all []sample
@@ -148,12 +168,13 @@ func main() {
 		return summarize(in, to-from)
 	}
 	report := map[string]any{
-		"protocol": "mousa-contention-v2", "layout": "B", "queriers": *queriers,
+		"protocol": "mousa-contention-v2", "layout": "B", "shared": *shared, "queriers": *queriers,
 		"store": *storePath, "candidate_limit": candidateLimit, "budget_bytes": budgetBytes,
 		"open_all_ms": ms(openTime), "sync": syncReport,
 		"idle":   window(0, syncStart),
 		"during": window(syncStart, syncEnd),
 		"after":  window(syncEnd, end),
+		"stages": stageSummary(stageDurations),
 		"note":   "latency is the wall time of one query call in this process; it excludes store open and JSON output",
 	}
 	data, _ := json.MarshalIndent(report, "", " ")
@@ -182,6 +203,17 @@ func summarize(in []sample, span time.Duration) phase {
 	p.P50MS, p.P99MS, p.MaxMS = at(0.50), at(0.99), ms(latencies[len(latencies)-1])
 	p.PerSec = float64(len(in)) / span.Seconds()
 	return p
+}
+
+// stageSummary reports p50 and p99 per stage over the whole run, in ms.
+func stageSummary(durations map[mousa.Stage][]time.Duration) map[string][3]float64 {
+	out := map[string][3]float64{}
+	for stage, values := range durations {
+		slices.Sort(values)
+		at := func(q float64) float64 { return ms(values[min(len(values)-1, int(q*float64(len(values))))]) }
+		out[string(stage)] = [3]float64{float64(len(values)), at(0.50), at(0.99)}
+	}
+	return out
 }
 
 func errorKey(err error) string {
