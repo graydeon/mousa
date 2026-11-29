@@ -1,0 +1,80 @@
+[
+  {
+    "kind": "inclusion",
+    "name": "reordered_and_indented",
+    "valid": true,
+    "wire": " \n{\n  \"inclusion\": {\n    \"path\": [\n      \"96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7\",\n      \"b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2\"\n    ],\n    \"leaf_index\": 0,\n    \"leaf_hash\": \"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\"\n  },\n  \"checkpoint\": {\n    \"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\",\n    \"root_hash\": \"68cb24df6ba89442113931dd829cbcae8ae19a76996ce0c4b7d9d65d168d35d2\",\n    \"signature\": \"50ea77f8d4af91ac4df643d733cffcd3e5d8fadf1384842db0dcdcf54f29be2118d26ac5d23756f35d96b923a0b70fbc9c4500b7612109b351c94caad7819100\",\n    \"store_id\": \"00112233445566778899aabbccddeeff\",\n    \"tree_size\": 3\n  }\n}\n "
+  },
+  {
+    "kind": "inclusion",
+    "name": "unknown_outer_field",
+    "valid": false,
+    "wire": "{\"inclusion\": {\"path\": [\"96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7\", \"b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2\"], \"leaf_index\": 0, \"leaf_hash\": \"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\"}, \"checkpoint\": {\"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", \"root_hash\": \"68cb24df6ba89442113931dd829cbcae8ae19a76996ce0c4b7d9d65d168d35d2\", \"signature\": \"50ea77f8d4af91ac4df643d733cffcd3e5d8fadf1384842db0dcdcf54f29be2118d26ac5d23756f35d96b923a0b70fbc9c4500b7612109b351c94caad7819100\", \"store_id\": \"00112233445566778899aabbccddeeff\", \"tree_size\": 3}, \"extra\": 0}"
+  },
+  {
+    "kind": "inclusion",
+    "name": "missing_checkpoint",
+    "valid": false,
+    "wire": "{\"inclusion\": {\"path\": [\"96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7\", \"b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2\"], \"leaf_index\": 0, \"leaf_hash\": \"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\"}}"
+  },
+  {
+    "kind": "inclusion",
+    "name": "duplicate_checkpoint",
+    "valid": false,
+    "wire": "{\n  \"inclusion\": {\n    \"path\": [\n      \"96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7\",\n      \"b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2\"\n    ],\n    \"leaf_index\": 0,\n    \"leaf_hash\": \"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\"\n  },\n  \"checkpoint\": {\n    \"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\",\n    \"root_hash\": \"68cb24df6ba89442113931dd829cbcae8ae19a76996ce0c4b7d9d65d168d35d2\",\n    \"signature\": \"50ea77f8d4af91ac4df643d733cffcd3e5d8fadf1384842db0dcdcf54f29be2118d26ac5d23756f35d96b923a0b70fbc9c4500b7612109b351c94caad7819100\",\n    \"store_id\": \"00112233445566778899aabbccddeeff\",\n    \"tree_size\": 3\n  }\n,\"checkpoint\":{\"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", \"root_hash\": \"68cb24df6ba89442113931dd829cbcae8ae19a76996ce0c4b7d9d65d168d35d2\", \"signature\": \"50ea77f8d4af91ac4df643d733cffcd3e5d8fadf1384842db0dcdcf54f29be2118d26ac5d23756f35d96b923a0b70fbc9c4500b7612109b351c94caad7819100\", \"store_id\": \"00112233445566778899aabbccddeeff\", \"tree_size\": 3}}"
+  },
+  {
+    "kind": "inclusion",
+    "name": "trailing_second_value",
+    "valid": false,
+    "wire": "{\n  \"inclusion\": {\n    \"path\": [\n      \"96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7\",\n      \"b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2\"\n    ],\n    \"leaf_index\": 0,\n    \"leaf_hash\": \"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\"\n  },\n  \"checkpoint\": {\n    \"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\",\n    \"root_hash\": \"68cb24df6ba89442113931dd829cbcae8ae19a76996ce0c4b7d9d65d168d35d2\",\n    \"signature\": \"50ea77f8d4af91ac4df643d733cffcd3e5d8fadf1384842db0dcdcf54f29be2118d26ac5d23756f35d96b923a0b70fbc9c4500b7612109b351c94caad7819100\",\n    \"store_id\": \"00112233445566778899aabbccddeeff\",\n    \"tree_size\": 3\n  }\n}\n{}"
+  },
+  {
+    "kind": "inclusion",
+    "name": "unknown_inclusion_field",
+    "valid": false,
+    "wire": "{\"inclusion\": {\"path\": [\"96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7\", \"b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2\"], \"leaf_index\": 0, \"leaf_hash\": \"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\", \"extra\": 0}, \"checkpoint\": {\"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", \"root_hash\": \"68cb24df6ba89442113931dd829cbcae8ae19a76996ce0c4b7d9d65d168d35d2\", \"signature\": \"50ea77f8d4af91ac4df643d733cffcd3e5d8fadf1384842db0dcdcf54f29be2118d26ac5d23756f35d96b923a0b70fbc9c4500b7612109b351c94caad7819100\", \"store_id\": \"00112233445566778899aabbccddeeff\", \"tree_size\": 3}}"
+  },
+  {
+    "kind": "inclusion",
+    "name": "missing_inclusion_path",
+    "valid": false,
+    "wire": "{\"inclusion\": {\"leaf_index\": 0, \"leaf_hash\": \"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\"}, \"checkpoint\": {\"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", \"root_hash\": \"68cb24df6ba89442113931dd829cbcae8ae19a76996ce0c4b7d9d65d168d35d2\", \"signature\": \"50ea77f8d4af91ac4df643d733cffcd3e5d8fadf1384842db0dcdcf54f29be2118d26ac5d23756f35d96b923a0b70fbc9c4500b7612109b351c94caad7819100\", \"store_id\": \"00112233445566778899aabbccddeeff\", \"tree_size\": 3}}"
+  },
+  {
+    "kind": "consistency",
+    "name": "reordered_and_indented",
+    "valid": true,
+    "wire": " \n{\n  \"previous\": {\n    \"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\",\n    \"root_hash\": \"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\",\n    \"signature\": \"c636f9149391e2215efeb6307095316bb4ad71c90f1ae12baae4349fd2c726d089939d17e025e3391a21adcd8af825994765c7c26e795b5a6b887480c00fb600\",\n    \"store_id\": \"00112233445566778899aabbccddeeff\",\n    \"tree_size\": 1\n  },\n  \"consistency\": [\n    \"96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7\",\n    \"b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2\"\n  ],\n  \"checkpoint\": {\n    \"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\",\n    \"root_hash\": \"68cb24df6ba89442113931dd829cbcae8ae19a76996ce0c4b7d9d65d168d35d2\",\n    \"signature\": \"50ea77f8d4af91ac4df643d733cffcd3e5d8fadf1384842db0dcdcf54f29be2118d26ac5d23756f35d96b923a0b70fbc9c4500b7612109b351c94caad7819100\",\n    \"store_id\": \"00112233445566778899aabbccddeeff\",\n    \"tree_size\": 3\n  }\n}\n "
+  },
+  {
+    "kind": "consistency",
+    "name": "unknown_outer_field",
+    "valid": false,
+    "wire": "{\"previous\": {\"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", \"root_hash\": \"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\", \"signature\": \"c636f9149391e2215efeb6307095316bb4ad71c90f1ae12baae4349fd2c726d089939d17e025e3391a21adcd8af825994765c7c26e795b5a6b887480c00fb600\", \"store_id\": \"00112233445566778899aabbccddeeff\", \"tree_size\": 1}, \"consistency\": [\"96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7\", \"b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2\"], \"checkpoint\": {\"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", \"root_hash\": \"68cb24df6ba89442113931dd829cbcae8ae19a76996ce0c4b7d9d65d168d35d2\", \"signature\": \"50ea77f8d4af91ac4df643d733cffcd3e5d8fadf1384842db0dcdcf54f29be2118d26ac5d23756f35d96b923a0b70fbc9c4500b7612109b351c94caad7819100\", \"store_id\": \"00112233445566778899aabbccddeeff\", \"tree_size\": 3}, \"extra\": 0}"
+  },
+  {
+    "kind": "consistency",
+    "name": "missing_checkpoint",
+    "valid": false,
+    "wire": "{\"previous\": {\"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", \"root_hash\": \"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\", \"signature\": \"c636f9149391e2215efeb6307095316bb4ad71c90f1ae12baae4349fd2c726d089939d17e025e3391a21adcd8af825994765c7c26e795b5a6b887480c00fb600\", \"store_id\": \"00112233445566778899aabbccddeeff\", \"tree_size\": 1}, \"consistency\": [\"96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7\", \"b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2\"]}"
+  },
+  {
+    "kind": "consistency",
+    "name": "duplicate_checkpoint",
+    "valid": false,
+    "wire": "{\n  \"previous\": {\n    \"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\",\n    \"root_hash\": \"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\",\n    \"signature\": \"c636f9149391e2215efeb6307095316bb4ad71c90f1ae12baae4349fd2c726d089939d17e025e3391a21adcd8af825994765c7c26e795b5a6b887480c00fb600\",\n    \"store_id\": \"00112233445566778899aabbccddeeff\",\n    \"tree_size\": 1\n  },\n  \"consistency\": [\n    \"96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7\",\n    \"b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2\"\n  ],\n  \"checkpoint\": {\n    \"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\",\n    \"root_hash\": \"68cb24df6ba89442113931dd829cbcae8ae19a76996ce0c4b7d9d65d168d35d2\",\n    \"signature\": \"50ea77f8d4af91ac4df643d733cffcd3e5d8fadf1384842db0dcdcf54f29be2118d26ac5d23756f35d96b923a0b70fbc9c4500b7612109b351c94caad7819100\",\n    \"store_id\": \"00112233445566778899aabbccddeeff\",\n    \"tree_size\": 3\n  }\n,\"checkpoint\":{\"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", \"root_hash\": \"68cb24df6ba89442113931dd829cbcae8ae19a76996ce0c4b7d9d65d168d35d2\", \"signature\": \"50ea77f8d4af91ac4df643d733cffcd3e5d8fadf1384842db0dcdcf54f29be2118d26ac5d23756f35d96b923a0b70fbc9c4500b7612109b351c94caad7819100\", \"store_id\": \"00112233445566778899aabbccddeeff\", \"tree_size\": 3}}"
+  },
+  {
+    "kind": "consistency",
+    "name": "trailing_second_value",
+    "valid": false,
+    "wire": "{\n  \"previous\": {\n    \"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\",\n    \"root_hash\": \"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\",\n    \"signature\": \"c636f9149391e2215efeb6307095316bb4ad71c90f1ae12baae4349fd2c726d089939d17e025e3391a21adcd8af825994765c7c26e795b5a6b887480c00fb600\",\n    \"store_id\": \"00112233445566778899aabbccddeeff\",\n    \"tree_size\": 1\n  },\n  \"consistency\": [\n    \"96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7\",\n    \"b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2\"\n  ],\n  \"checkpoint\": {\n    \"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\",\n    \"root_hash\": \"68cb24df6ba89442113931dd829cbcae8ae19a76996ce0c4b7d9d65d168d35d2\",\n    \"signature\": \"50ea77f8d4af91ac4df643d733cffcd3e5d8fadf1384842db0dcdcf54f29be2118d26ac5d23756f35d96b923a0b70fbc9c4500b7612109b351c94caad7819100\",\n    \"store_id\": \"00112233445566778899aabbccddeeff\",\n    \"tree_size\": 3\n  }\n}\n{}"
+  },
+  {
+    "kind": "consistency",
+    "name": "missing_consistency_path",
+    "valid": false,
+    "wire": "{\"previous\": {\"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", \"root_hash\": \"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d\", \"signature\": \"c636f9149391e2215efeb6307095316bb4ad71c90f1ae12baae4349fd2c726d089939d17e025e3391a21adcd8af825994765c7c26e795b5a6b887480c00fb600\", \"store_id\": \"00112233445566778899aabbccddeeff\", \"tree_size\": 1}, \"checkpoint\": {\"public_key\": \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", \"root_hash\": \"68cb24df6ba89442113931dd829cbcae8ae19a76996ce0c4b7d9d65d168d35d2\", \"signature\": \"50ea77f8d4af91ac4df643d733cffcd3e5d8fadf1384842db0dcdcf54f29be2118d26ac5d23756f35d96b923a0b70fbc9c4500b7612109b351c94caad7819100\", \"store_id\": \"00112233445566778899aabbccddeeff\", \"tree_size\": 3}}"
+  }
+]

@@ -89,6 +89,7 @@ CONSISTENCY = {
 SEED = bytes(range(32))
 PUBLIC_KEY = "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
 STORE_ID = "000102030405060708090a0b0c0d0e0f"
+RECEIPT_VECTOR_SEED = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
 CHECKPOINT_JSON = (
     '{"public_key":"03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",'
     '"root_hash":"0b007fb915eb9b2a146f54b1c86ec53b664f8e455b7660b0b6ee13edc0d921c0",'
@@ -398,6 +399,20 @@ class PublishedVectorTest(unittest.TestCase):
                 )
 
 
+class ProofEncodingVectorTest(unittest.TestCase):
+    def test_published_proof_encoding_vectors(self):
+        vector_file = Path(__file__).with_name("testdata") / "proof-encoding.json"
+        vectors = json.loads(vector_file.read_text())
+        for vector in vectors:
+            with self.subTest(kind=vector["kind"], name=vector["name"]):
+                verify = mv.verify_inclusion_json if vector["kind"] == "inclusion" else mv.verify_consistency_json
+                if vector["valid"]:
+                    verify(vector["wire"])
+                else:
+                    with self.assertRaises(mv.VerificationError):
+                        verify(vector["wire"])
+
+
 class FuzzTest(unittest.TestCase):
     def entries(self, rng, size):
         return [rng.randbytes(rng.randrange(1, 48)) for _ in range(size)]
@@ -487,6 +502,285 @@ class FuzzTest(unittest.TestCase):
             with self.subTest(round=round_number, mutation=mutation, old_size=old_size, new_size=size):
                 with self.assertRaises(mv.VerificationError):
                     mv.verify_consistency(test_old_size, test_old_root, test_new_size, test_new_root, test_path)
+
+
+class ReceiptTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        vector_file = Path(__file__).with_name("testdata") / "receipt-v1.json"
+        cls.published = json.loads(vector_file.read_text())
+        cls.valid_wire = cls.published["vectors"][0]["wire"]
+
+    @staticmethod
+    def valid_trail_bytes():
+        envelope = json.loads(ReceiptTest.valid_wire)
+        import base64
+        return base64.b64decode(envelope["trail"])
+
+    @staticmethod
+    def receipt_for_trail(trail_bytes, leaf_index=4, as_store=None):
+        leaf = mv.leaf_hash(trail_bytes)
+        entries = [f"padding-{index}".encode() for index in range(5)]
+        entries[leaf_index] = trail_bytes
+        root = independent_mth(entries)
+        path = independent_path(entries, leaf_index)
+        if as_store is None:
+            as_store = json.loads(trail_bytes)["store_id"]
+        checkpoint = json.loads(signed_checkpoint(len(entries), root.hex(), store_hex=as_store))
+        import base64
+        receipt = {
+            "checkpoint": checkpoint,
+            "inclusion": {"leaf_hash": leaf.hex(), "leaf_index": leaf_index, "path": [node.hex() for node in path]},
+            "schema": "mousa.receipt.v1",
+            "trail": base64.b64encode(trail_bytes).decode("ascii"),
+        }
+        return json.dumps(receipt, separators=(",", ":"), sort_keys=True) + "\n"
+
+    @staticmethod
+    def mutated_trail_object(mutator):
+        import base64
+        envelope = json.loads(ReceiptTest.valid_wire)
+        trail = json.loads(base64.b64decode(envelope["trail"]))
+        mutator(trail)
+        return trail
+
+    @staticmethod
+    def encode_trail(trail):
+        return json.dumps(trail, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    @staticmethod
+    def mutated_trail(mutator):
+        return ReceiptTest.encode_trail(ReceiptTest.mutated_trail_object(mutator))
+
+    @staticmethod
+    def repair_trail_id(trail):
+        import copy
+        repair = copy.deepcopy(trail)
+        repair.pop("id", None)
+        trail["id"] = hashlib.sha256(json.dumps(repair, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    def test_published_receipt_vectors(self):
+        trusted = self.published["public_key"]
+        for vector in self.published["vectors"]:
+            with self.subTest(name=vector["name"]):
+                if vector["valid"]:
+                    receipt = mv.verify_receipt_json(vector["wire"], public_key=trusted)
+                    self.assertEqual(receipt.trail_id.hex(), "94399246c2ffeec373e95b6d73854b679864b3ed5d3eff333088f53ad4c16430")
+                else:
+                    with self.assertRaises(mv.VerificationError):
+                        mv.verify_receipt_json(vector["wire"], public_key=trusted)
+
+    def test_receipt_pin_and_store_binding(self):
+        trusted = self.published["public_key"]
+        receipt = mv.verify_receipt_json(self.valid_wire, public_key=trusted)
+        self.assertEqual(receipt.checkpoint.store_id.hex(), "00112233445566778899aabbccddeeff")
+        mv.verify_receipt_json(self.valid_wire, public_key=trusted, store_id=receipt.checkpoint.store_id.hex())
+        with self.assertRaises(mv.VerificationError):
+            mv.verify_receipt_json(self.valid_wire, public_key="00" + trusted[2:])
+        with self.assertRaises(mv.VerificationError):
+            mv.verify_receipt_json(self.valid_wire, public_key=trusted, store_id="ff" + receipt.checkpoint.store_id.hex()[2:])
+
+    def test_receipt_canonical_base64(self):
+        envelope = json.loads(self.valid_wire)
+        import base64
+        raw = base64.b64decode(envelope["trail"])
+        unpadded = envelope["trail"].rstrip("=")
+        bad = dict(envelope, trail=unpadded)
+        wire = json.dumps(bad, separators=(",", ":")) + "\n"
+        with self.assertRaises(mv.VerificationError):
+            mv.verify_receipt_json(wire)
+        whitespace = dict(envelope, trail=envelope["trail"][:20] + "\n" + envelope["trail"][20:])
+        wire = json.dumps(whitespace, separators=(",", ":")) + "\n"
+        with self.assertRaises(mv.VerificationError):
+            mv.verify_receipt_json(wire)
+        self.assertEqual(raw, mv.verify_receipt_json(self.valid_wire).trail_bytes)
+
+    def test_receipt_recomputes_trail_id_and_result_digest(self):
+        def bad_id(trail):
+            trail["id"] = "0" + trail["id"][1:]
+        def bad_digest(trail):
+            trail["result_sha256"] = "0" + trail["result_sha256"][1:]
+        for name, mutator in [("id", bad_id), ("result digest", bad_digest)]:
+            with self.subTest(name=name):
+                trail = self.mutated_trail_object(mutator)
+                if name == "result digest":
+                    self.repair_trail_id(trail)
+                wire = self.receipt_for_trail(self.encode_trail(trail))
+                with self.assertRaises(mv.VerificationError):
+                    mv.verify_receipt_json(wire)
+
+    def test_receipt_checks_trail_store_and_as_of(self):
+        def wrong_store(trail):
+            trail["store_id"] = "ff" + trail["store_id"][2:]
+        def future_as_of(trail):
+            trail["as_of"] = 5
+        for name, mutator in [("store", wrong_store), ("as_of", future_as_of)]:
+            with self.subTest(name=name):
+                trail = self.mutated_trail_object(mutator)
+                self.repair_trail_id(trail)
+                wire = self.receipt_for_trail(self.encode_trail(trail), as_store="00112233445566778899aabbccddeeff")
+                with self.assertRaises(mv.VerificationError):
+                    mv.verify_receipt_json(wire)
+
+    def repair_trail_digests(self, trail):
+        import copy
+        request = copy.deepcopy(trail["request"])
+        for key in ("caller", "purpose", "request_id", "requested_at_usec"):
+            request.pop(key, None)
+        result = {
+            "candidates": copy.deepcopy(trail["candidates"]),
+            "packing": copy.deepcopy(trail["packing"]),
+            "request": request,
+            "retrieval": copy.deepcopy(trail["retrieval"]),
+            "schema": trail["schema"],
+            "sources": copy.deepcopy(trail["sources"]),
+        }
+        trail["result_sha256"] = hashlib.sha256(json.dumps(result, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        self.repair_trail_id(trail)
+
+    def test_receipt_replays_first_fit_accounting(self):
+        def wrong_used(trail):
+            trail["packing"]["used"] += 1
+        def wrong_cost(trail):
+            trail["candidates"][0]["cost"] += 1
+        def missing_mark(trail):
+            trail["candidates"][0]["packed"] = "none"
+        for name, mutator in [("used", wrong_used), ("cost", wrong_cost), ("packed", missing_mark)]:
+            with self.subTest(name=name):
+                trail = self.mutated_trail_object(mutator)
+                self.repair_trail_digests(trail)
+                wire = self.receipt_for_trail(self.encode_trail(trail))
+                with self.assertRaises(mv.VerificationError):
+                    mv.verify_receipt_json(wire)
+
+    def test_receipt_skips_superseded_candidates_before_packing(self):
+        import base64
+        envelope = json.loads(self.valid_wire)
+        trail = json.loads(base64.b64decode(envelope["trail"]))
+        trail["candidates"][0]["packed"] = "none"
+        trail["candidates"][0]["omitted"] = "superseded"
+        trail["packing"]["used"] = 0
+        trail["as_of"] = 0
+        self.repair_trail_digests(trail)
+        raw = json.dumps(trail, sort_keys=True, separators=(",", ":")).encode()
+        receipt = mv.verify_receipt_json(self.receipt_for_trail(raw, as_store=trail["store_id"]))
+        self.assertEqual(receipt.trail["packing"]["used"], 0)
+
+    def test_first_fit_replays_skip_and_exact_duplicate(self):
+        import base64
+        import copy
+        envelope = json.loads(self.valid_wire)
+        trail = json.loads(base64.b64decode(envelope["trail"]))
+        original = copy.deepcopy(trail["candidates"][0])
+        oversized = copy.deepcopy(original)
+        oversized.update({
+            "content_sha256": "10" * 32,
+            "cost": 120,
+            "packed": "none",
+            "omitted": "budget",
+            "range": {"end": 120, "start": 0},
+            "rank": 1,
+            "segment_id": "20" * 32,
+        })
+        original["rank"] = 2
+        duplicate = copy.deepcopy(original)
+        duplicate.update({
+            "packed": "none",
+            "omitted": "duplicate",
+            "duplicate_of": original["segment_id"],
+            "rank": 3,
+            "segment_id": "30" * 32,
+        })
+        trail["candidates"] = [oversized, original, duplicate]
+        trail["request"]["budget"]["limit"] = 100
+        trail["as_of"] = 0
+        self.repair_trail_digests(trail)
+        raw = json.dumps(trail, sort_keys=True, separators=(",", ":")).encode()
+        receipt = mv.verify_receipt_json(self.receipt_for_trail(raw, as_store=trail["store_id"]))
+        self.assertEqual(receipt.trail["packing"]["used"], 29)
+        wrong = copy.deepcopy(duplicate)
+        wrong["packed"] = "full"
+        wrong.pop("omitted")
+        wrong.pop("duplicate_of")
+        trail["candidates"][2] = wrong
+        trail["packing"]["used"] = 58
+        self.repair_trail_digests(trail)
+        raw = json.dumps(trail, sort_keys=True, separators=(",", ":")).encode()
+        with self.assertRaises(mv.VerificationError):
+            mv.verify_receipt_json(self.receipt_for_trail(raw, as_store=trail["store_id"]))
+
+    def test_receipt_rejects_noncanonical_trail_bytes(self):
+        raw = self.valid_trail_bytes().replace(b'{"as_of"', b'{ "as_of"', 1)
+        with self.assertRaises(mv.VerificationError):
+            mv.verify_receipt_json(self.receipt_for_trail(raw))
+
+    def test_canonical_trail_json_string_escaping(self):
+        encoded = mv._canonical_json_text({"x": "<>&\u2028\u2029\n\té"})
+        self.assertEqual(encoded, '{"x":"\\u003c\\u003e\\u0026\\u2028\\u2029\\n\\té"}')
+
+    def test_receipt_rejects_duplicate_and_unknown_envelope_fields(self):
+        compact = self.valid_wire[:-1]
+        duplicate = compact.replace('"schema":', '"schema":"mousa.receipt.v1","schema":', 1) + "\n"
+        unknown = json.loads(compact)
+        unknown["extra"] = True
+        unknown_wire = json.dumps(unknown, sort_keys=True, separators=(",", ":")) + "\n"
+        for name, wire in [("duplicate", duplicate), ("unknown", unknown_wire)]:
+            with self.subTest(name=name), self.assertRaises(mv.VerificationError):
+                mv.verify_receipt_json(wire)
+
+    def test_receipt_cli_key_and_against(self):
+        program = Path(__file__).with_name("mousa_verify.py")
+        with tempfile.TemporaryDirectory() as directory:
+            receipt_path = Path(directory) / "receipt.json"
+            receipt_path.write_text(self.valid_wire)
+            key = self.published["public_key"]
+            good = subprocess.run(
+                [sys.executable, str(program), "receipt", "--key", key, str(receipt_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(good.returncode, 0, good.stderr)
+            store_id = json.loads(self.valid_wire)["checkpoint"]["store_id"]
+            pinned_store = subprocess.run(
+                [sys.executable, str(program), "receipt", "--key", key, "--store-id", store_id, str(receipt_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(pinned_store.returncode, 0, pinned_store.stderr)
+            checkpoint = json.dumps(json.loads(self.valid_wire)["checkpoint"], sort_keys=True, separators=(",", ":")) + "\n"
+            journal_path = Path(directory) / "checkpoints.jsonl"
+            journal_path.write_text(checkpoint)
+            against = subprocess.run(
+                [sys.executable, str(program), "receipt", "--against", str(journal_path), str(receipt_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(against.returncode, 0, against.stderr)
+            other_checkpoint = json.loads(signed_checkpoint(
+                8,
+                "11" * 32,
+                seed=RECEIPT_VECTOR_SEED,
+                store_hex="00112233445566778899aabbccddeeff",
+            ))
+            journal_path.write_text(json.dumps(other_checkpoint, sort_keys=True, separators=(",", ":")) + "\n")
+            missing_head = subprocess.run(
+                [sys.executable, str(program), "receipt", "--against", str(journal_path), str(receipt_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertNotEqual(missing_head.returncode, 0)
+            journal_path.write_text(checkpoint + json.dumps(other_checkpoint, sort_keys=True, separators=(",", ":")) + "\n")
+            retained_head = subprocess.run(
+                [sys.executable, str(program), "receipt", "--against", str(journal_path), str(receipt_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(retained_head.returncode, 0, retained_head.stderr)
 
 
 class CliTest(unittest.TestCase):

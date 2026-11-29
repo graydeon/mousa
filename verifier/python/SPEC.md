@@ -1,7 +1,7 @@
 # Independent receipt verifier checks
 
-Scope: verify one signed checkpoint, one inclusion result, or one consistency
-result without a Mousa store. This verifier proves internal cryptographic
+Scope: verify one signed checkpoint, one inclusion result, one consistency
+result, or one receipt without a Mousa store. This verifier proves internal cryptographic
 consistency only. The caller must separately pin the expected store ID and
 Ed25519 public key; a valid self-contained signature from an unknown key is not
 trust. An operator holding the key can sign forks, so retain old checkpoints.
@@ -73,10 +73,68 @@ root. Missing, extra or reordered elements are invalid. Accept only if both
 roots reconstruct exactly. Reversing the two checkpoints, including replaying
 an old checkpoint as the newer one, is invalid.
 
+
+## Receipt
+
+A receipt is exactly one compact JSON object followed by LF, in this field
+order: `checkpoint`, `inclusion`, `schema`, `trail`. The schema is
+`mousa.receipt.v1`. The embedded checkpoint uses its exact compact spelling
+without LF. The embedded inclusion object uses compact sorted `leaf_hash`,
+`leaf_index` and `path` fields. `trail` is padded standard RFC 4648 Base64 with
+no whitespace or line breaks; its canonical re-encoding must be byte-identical.
+The whole receipt must spell every one of those values exactly in that order.
+Missing, duplicate or unknown envelope or inclusion fields are invalid.
+
+Verification first parses and canonically checks the envelope, then pins the
+checkpoint public key, and store ID when a journal supplies it, before using
+the checkpoint as trust. Journal verification additionally requires the
+receipt checkpoint to be byte-identical to one retained journal checkpoint;
+matching only the key and store ID would accept a same-key checkpoint outside
+the trusted history. It verifies the checkpoint signature and zero-size root
+rule, requires `leaf_index < tree_size`, hashes the decoded trail bytes as
+SHA-256(`0x00` || trail bytes), requires equality with `leaf_hash`, and
+verifies the complete inclusion path.
+
+The decoded trail must be canonical compact JSON for `mousa.trail.v1`, with
+SHA-256 digests encoded in lowercase hexadecimal. Its store ID must equal the
+checkpoint store ID and `as_of` must not exceed its leaf index. The verifier
+recomputes the trail ID as SHA-256 of the canonical trail object with `id`
+omitted. It recomputes `result_sha256` over the canonical object containing
+the trail's candidates, packing, request, retrieval, schema, sources and
+optional supersession. Request fields `caller`, `purpose`, `request_id` and
+`requested_at_usec` are omitted from that object. A denied source contributes
+only `outcome` and `source_id`.
+
+For `first-fit-v1` packing the verifier replays candidates by unique rank. A
+superseded candidate must be unpacked and does not enter first fit. An exact
+content duplicate of an already packed candidate must be unpacked, marked
+`duplicate`, and point at a packed candidate with the same content hash.
+Otherwise a candidate whose byte cost fits the remaining request byte budget
+must be packed in full; one that does not fit must be unpacked and marked
+`budget`. The packed costs must sum exactly to `packing.used`, and the total
+must not exceed the budget. This implementation requires the current whole
+passage encoding (`packed` is `full` or `none`) and candidate cost equal to its
+end-exclusive byte range length.
+
+Canonical trail JSON uses sorted object fields, no whitespace, UTF-8 non-control
+characters, short JSON escapes where available, lowercase four-digit unicode
+escapes for other control characters, and escapes `<`, `>`, `&`, U+2028 and
+U+2029. This implementation uses Go-style canonical JSON escaping; the receipt
+document does not yet state that string encoding rule explicitly, and the
+published vectors do not exercise these characters.
+
+A receipt proves inclusion of the exact trail bytes in the signed prefix. It
+does not prove offline that the recorded source heads or `as_of` snapshot were
+the store state; those claims need store verification. Key-only verification
+checks no history continuity. Journal verification anchors only the exact
+retained head; continuity between different heads still needs a consistency
+proof.
+
 ## Rejection boundary
 
-Malformed JSON, wrong types, noncanonical integers or hexadecimal, bad
-signatures, unknown keys, index or size inversion, truncated proofs, bit flips,
-swapped siblings, extra path elements, wrong roots, wrong tree sizes and
-replayed checkpoints must all raise one verification error or produce a nonzero
-CLI exit. The verifier does not silently repair or ignore any part of a proof.
+Malformed JSON, wrong types, noncanonical integers, hexadecimal or Base64,
+bad signatures, unknown keys, index or size inversion, truncated proofs, bit
+flips, swapped siblings, extra path elements, wrong roots, wrong tree sizes,
+replayed checkpoints, noncanonical receipt spelling, trail store or timestamp
+inconsistency, digest mismatches and packing replay mismatches must all raise
+one verification error or produce a nonzero CLI exit. The verifier does not silently repair or ignore any part of a proof.

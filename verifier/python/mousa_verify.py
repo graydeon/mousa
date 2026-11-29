@@ -4,6 +4,9 @@ Requires PyNaCl for Ed25519. Everything else is Python's standard library.
 """
 
 import argparse
+import base64
+import binascii
+import copy
 import hashlib
 import json
 import sys
@@ -47,6 +50,18 @@ class ConsistencyResult:
     checkpoint: Checkpoint
     previous: Checkpoint
     proof: tuple
+
+
+@dataclass(frozen=True)
+class Receipt:
+    checkpoint: Checkpoint
+    leaf_hash: bytes
+    leaf_index: int
+    path: tuple
+    trail_bytes: bytes
+    trail: dict
+    trail_id: bytes
+    result_sha256: bytes
 
 
 class _Object(list):
@@ -356,6 +371,294 @@ def verify_consistency_json(document):
     return ConsistencyResult(checkpoint, previous, tuple(proof))
 
 
+def _plain_json(value, name="value"):
+    if isinstance(value, _Object):
+        return {key: _plain_json(item, f"{name}.{key}") for key, item in _object_fields(value, name).items()}
+    if isinstance(value, list):
+        return [_plain_json(item, name) for item in value]
+    return value
+
+
+def _canonical_json_string(value):
+    if not isinstance(value, str):
+        _fail("JSON object key or string value has the wrong type")
+    pieces = ['"']
+    for character in value:
+        codepoint = ord(character)
+        if character == '"':
+            pieces.append('\\"')
+        elif character == "\\":
+            pieces.append("\\\\")
+        elif character == "\b":
+            pieces.append("\\b")
+        elif character == "\f":
+            pieces.append("\\f")
+        elif character == "\n":
+            pieces.append("\\n")
+        elif character == "\r":
+            pieces.append("\\r")
+        elif character == "\t":
+            pieces.append("\\t")
+        elif codepoint < 0x20 or character in "<>&" or codepoint in (0x2028, 0x2029):
+            pieces.append(f"\\u{codepoint:04x}")
+        elif 0xD800 <= codepoint <= 0xDFFF:
+            _fail("JSON string contains an unpaired surrogate")
+        else:
+            pieces.append(character)
+    pieces.append('"')
+    return "".join(pieces)
+
+
+def _canonical_json_text(value):
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if type(value) is int:
+        return str(value)
+    if isinstance(value, str):
+        return _canonical_json_string(value)
+    if isinstance(value, list):
+        return "[" + ",".join(_canonical_json_text(item) for item in value) + "]"
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            _fail("JSON object has a non-string key")
+        return "{" + ",".join(
+            _canonical_json_string(key) + ":" + _canonical_json_text(value[key])
+            for key in sorted(value)
+        ) + "}"
+    _fail("JSON value is not canonical")
+
+
+def _canonical_json_bytes(value):
+    return _canonical_json_text(value).encode("utf-8")
+
+
+def _canonical_inclusion(leaf, index, path):
+    return json.dumps(
+        {"leaf_hash": leaf.hex(), "leaf_index": index, "path": [node.hex() for node in path]},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _trusted_bytes(value, length, name):
+    if isinstance(value, str):
+        return _hex_bytes(value, length, name)
+    if isinstance(value, (bytes, bytearray)) and len(value) == length:
+        return bytes(value)
+    _fail(f"{name} is not {length} bytes")
+
+
+def _decode_trail_bytes(encoded):
+    if not isinstance(encoded, str):
+        _fail("receipt trail is not a string")
+    try:
+        encoded.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise VerificationError("receipt trail Base64 is not ASCII") from exc
+    try:
+        decoded = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise VerificationError("receipt trail is not padded standard Base64") from exc
+    if base64.b64encode(decoded).decode("ascii") != encoded:
+        _fail("receipt trail Base64 is not canonical padded encoding")
+    return decoded
+
+
+def _validate_trail_schema(trail):
+    allowed = {
+        "as_of", "candidates", "id", "packing", "request", "result_sha256",
+        "retrieval", "schema", "sources", "store_id", "supersession",
+    }
+    required = {"as_of", "id", "request", "result_sha256", "schema", "sources", "store_id"}
+    actual = set(trail)
+    missing = sorted(required - actual)
+    unknown = sorted(actual - allowed)
+    if missing or unknown:
+        detail = []
+        if missing:
+            detail.append("missing " + ",".join(missing))
+        if unknown:
+            detail.append("unknown " + ",".join(unknown))
+        _fail(f"trail fields are invalid: {'; '.join(detail)}")
+    if trail["schema"] != "mousa.trail.v1":
+        _fail("trail schema is not mousa.trail.v1")
+    _integer(trail["as_of"], "trail as_of")
+    trail_id = _hex_hash(trail["id"], "trail id")
+    result_sha256 = _hex_hash(trail["result_sha256"], "trail result_sha256")
+    store_id = _hex_bytes(trail["store_id"], 16, "trail store_id")
+    if not isinstance(trail["request"], dict):
+        _fail("trail request is not an object")
+    if not isinstance(trail["sources"], list):
+        _fail("trail sources is not an array")
+    for source in trail["sources"]:
+        if not isinstance(source, dict):
+            _fail("trail source is not an object")
+        if not isinstance(source.get("outcome"), str):
+            _fail("trail source outcome is not a string")
+        _hex_hash(source.get("source_id"), "trail source_id")
+    if "candidates" in trail and not isinstance(trail["candidates"], list):
+        _fail("trail candidates is not an array")
+    return trail_id, result_sha256, store_id
+
+
+def _result_digest_object(trail):
+    result = {}
+    for key in ("candidates", "packing", "retrieval", "schema", "supersession"):
+        if key in trail:
+            result[key] = copy.deepcopy(trail[key])
+    request = copy.deepcopy(trail["request"])
+    for key in ("caller", "purpose", "request_id", "requested_at_usec"):
+        request.pop(key, None)
+    result["request"] = request
+    sources = []
+    for source in trail["sources"]:
+        if not isinstance(source, dict):
+            _fail("trail source is not an object")
+        if source.get("outcome") == "deny":
+            sources.append({"outcome": source.get("outcome"), "source_id": source.get("source_id")})
+        else:
+            sources.append(copy.deepcopy(source))
+    result["sources"] = sources
+    return result
+
+
+def _verify_trail_digests(trail, trail_bytes):
+    trail_id, result_sha256, store_id = _validate_trail_schema(trail)
+    without_id = dict(trail)
+    del without_id["id"]
+    if hashlib.sha256(_canonical_json_bytes(without_id)).digest() != trail_id:
+        _fail("trail ID does not match the canonical trail without id")
+    if hashlib.sha256(_canonical_json_bytes(_result_digest_object(trail))).digest() != result_sha256:
+        _fail("trail result digest does not match its canonical result object")
+    if _canonical_json_bytes(trail) != trail_bytes:
+        _fail("trail bytes are not canonical compact JSON")
+    return trail_id, result_sha256, store_id
+
+
+def _candidate_cost(candidate):
+    if not isinstance(candidate, dict):
+        _fail("trail candidate is not an object")
+    cost = _integer(candidate.get("cost"), "candidate cost")
+    rank = _integer(candidate.get("rank"), "candidate rank")
+    packed = candidate.get("packed")
+    if packed not in ("full", "none"):
+        _fail("first-fit candidate packed state is not full or none")
+    content = _hex_hash(candidate.get("content_sha256"), "candidate content_sha256")
+    segment = _hex_hash(candidate.get("segment_id"), "candidate segment_id")
+    byte_range = candidate.get("range")
+    if not isinstance(byte_range, dict):
+        _fail("candidate range is not an object")
+    start = _integer(byte_range.get("start"), "candidate range start")
+    end = _integer(byte_range.get("end"), "candidate range end")
+    if end < start:
+        _fail("candidate range end precedes its start")
+    if cost != end - start:
+        _fail("candidate cost does not equal its byte range length")
+    return {"cost": cost, "rank": rank, "packed": packed, "content": content.hex(), "segment": segment.hex(), "raw": candidate}
+
+
+def _verify_first_fit(trail):
+    packing = trail.get("packing")
+    if packing is None:
+        return
+    if not isinstance(packing, dict):
+        _fail("trail packing is not an object")
+    if set(packing) != {"policy", "used"}:
+        _fail("trail packing fields are invalid")
+    if packing["policy"] != "first-fit-v1":
+        _fail("unsupported trail packing policy")
+    used = _integer(packing["used"], "packing used")
+    request = trail["request"]
+    budget = request.get("budget")
+    if not isinstance(budget, dict):
+        _fail("trail request budget is not an object")
+    if budget.get("unit") != "bytes":
+        _fail("trail request budget unit is not bytes")
+    limit = _integer(budget.get("limit"), "request byte budget")
+    candidates = [_candidate_cost(candidate) for candidate in trail.get("candidates", [])]
+    ranks = [candidate["rank"] for candidate in candidates]
+    if len(set(ranks)) != len(ranks):
+        _fail("candidate ranks are not unique")
+    remaining = limit
+    accounted = 0
+    selected_by_content = {}
+    for candidate in sorted(candidates, key=lambda item: item["rank"]):
+        raw = candidate["raw"]
+        omitted = raw.get("omitted")
+        duplicate_of = raw.get("duplicate_of")
+        if omitted == "superseded":
+            if candidate["packed"] != "none" or duplicate_of is not None:
+                _fail("superseded candidate is not excluded from packing")
+            continue
+        if omitted not in (None, "duplicate", "budget"):
+            _fail("candidate omission reason is not part of first-fit packing")
+        selected = selected_by_content.get(candidate["content"])
+        if selected is not None:
+            if candidate["packed"] != "none" or omitted != "duplicate":
+                _fail("exact-content duplicate is not omitted from packing")
+            if duplicate_of not in {item["segment"] for item in selected}:
+                _fail("duplicate_of does not name a packed exact-content candidate")
+            continue
+        if candidate["cost"] <= remaining:
+            if candidate["packed"] != "full" or omitted is not None:
+                _fail("first-fit candidate that fits is not packed in full")
+            remaining -= candidate["cost"]
+            accounted += candidate["cost"]
+            selected_by_content.setdefault(candidate["content"], []).append(candidate)
+        else:
+            if candidate["packed"] != "none" or omitted != "budget":
+                _fail("first-fit candidate that does not fit is not omitted for budget")
+    if accounted != used:
+        _fail("packing used bytes do not replay from first-fit candidates")
+    if used > limit:
+        _fail("packing used bytes exceed the request budget")
+
+
+def verify_receipt_json(document, public_key=None, store_id=None):
+    text = _decode_document(document)
+    parsed = _parse_json(text)
+    fields = _exact_object(parsed, {"checkpoint", "inclusion", "schema", "trail"}, "receipt")
+    if fields["schema"] != "mousa.receipt.v1":
+        _fail("receipt schema is not mousa.receipt.v1")
+    checkpoint = _checkpoint_from_value(fields["checkpoint"])
+    inclusion = _exact_object(fields["inclusion"], {"leaf_hash", "leaf_index", "path"}, "receipt inclusion")
+    leaf = _hex_hash(inclusion["leaf_hash"], "leaf_hash")
+    index = _integer(inclusion["leaf_index"], "leaf_index")
+    path = _hash_array(inclusion["path"], "path")
+    encoded_trail = fields["trail"]
+    if not isinstance(encoded_trail, str):
+        _fail("receipt trail is not a string")
+    canonical = (
+        '{"checkpoint":' + _canonical_checkpoint(checkpoint) +
+        ',"inclusion":' + _canonical_inclusion(leaf, index, path) +
+        ',"schema":"mousa.receipt.v1","trail":' + _canonical_json_string(encoded_trail) + "}\n"
+    )
+    if text != canonical:
+        _fail("receipt is not the exact compact canonical spelling")
+    if public_key is not None and checkpoint.public_key != _trusted_bytes(public_key, 32, "public_key"):
+        _fail("checkpoint public key does not match the trusted key")
+    if store_id is not None and checkpoint.store_id != _trusted_bytes(store_id, 16, "store_id"):
+        _fail("checkpoint store ID does not match the trusted store ID")
+    trail_bytes = _decode_trail_bytes(encoded_trail)
+    if leaf_hash(trail_bytes) != leaf:
+        _fail("trail bytes do not hash to the receipt leaf")
+    verify_inclusion(leaf, index, checkpoint.tree_size, path, checkpoint.root_hash)
+    trail = _plain_json(_parse_json(trail_bytes), "trail")
+    if not isinstance(trail, dict):
+        _fail("trail is not a JSON object")
+    trail_id, result_sha256, trail_store_id = _verify_trail_digests(trail, trail_bytes)
+    if trail_store_id != checkpoint.store_id:
+        _fail("trail store ID does not match the checkpoint store ID")
+    if trail["as_of"] > index:
+        _fail("trail as_of is after its leaf index")
+    _verify_first_fit(trail)
+    return Receipt(checkpoint, leaf, index, tuple(path), trail_bytes, trail, trail_id, result_sha256)
+
+
 def _read(path):
     with open(path, "rb") as source:
         return source.read()
@@ -378,17 +681,35 @@ def main(argv=None):
         command.add_argument("document")
         if name == "inclusion":
             command.add_argument("--record")
+    receipt_command = commands.add_parser("receipt")
+    receipt_pin = receipt_command.add_mutually_exclusive_group(required=True)
+    receipt_pin.add_argument("--key", help="trusted 32-byte Ed25519 public key as lowercase hexadecimal")
+    receipt_pin.add_argument("--against", help="trusted checkpoint journal")
+    receipt_command.add_argument("--store-id", help="trusted 16-byte store ID as lowercase hexadecimal")
+    receipt_command.add_argument("document")
     args = parser.parse_args(argv)
+    if args.command == "receipt" and args.against and args.store_id is not None:
+        parser.error("--store-id is only valid with --key")
     document = _read(args.document)
     try:
-        if args.command == "checkpoint":
-            result = verify_checkpoint_journal(document)[-1]
-        elif args.command == "inclusion":
-            record = _read(args.record) if args.record else None
-            result = verify_inclusion_json(document, record).checkpoint
+        if args.command == "receipt":
+            if args.against:
+                anchors = verify_checkpoint_journal(_read(args.against))
+                anchor = anchors[-1]
+                receipt = verify_receipt_json(document, public_key=anchor.public_key, store_id=anchor.store_id)
+                if receipt.checkpoint not in anchors:
+                    _fail("receipt checkpoint is not retained in the trusted journal")
+            else:
+                verify_receipt_json(document, public_key=args.key, store_id=args.store_id)
         else:
-            result = verify_consistency_json(document).checkpoint
-        _check_pin(result, args.store_id, args.public_key)
+            if args.command == "checkpoint":
+                result = verify_checkpoint_journal(document)[-1]
+            elif args.command == "inclusion":
+                record = _read(args.record) if args.record else None
+                result = verify_inclusion_json(document, record).checkpoint
+            else:
+                result = verify_consistency_json(document).checkpoint
+            _check_pin(result, args.store_id, args.public_key)
     except VerificationError as exc:
         print(f"invalid: {exc}", file=sys.stderr)
         return 1
