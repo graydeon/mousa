@@ -136,6 +136,21 @@ their end-exclusive byte range length; unpacked candidates have cost zero. The
 packed costs must sum exactly to `packing.used`, and the total must not exceed
 the budget.
 
+For `extract-v1` packing the verifier applies the same rejected, metadata-path,
+superseded and duplicate precedence, with both full and extract releases
+establishing duplicates. It replays the remaining room and per-candidate
+allowance `min(floor(budget / 4), room)` in candidate order. A full release
+must charge its whole byte range and fit the remaining room. An extract release
+is allowed only when the whole range exceeds the allowance; its ranges must be
+nonempty, sorted, disjoint and inside the candidate range, carry nonzero digests,
+sum exactly to the candidate cost, and not exceed the allowance. A budget
+omission is valid only when the whole range exceeds the remaining room; when it
+fits, the policy either selects extracts or falls back to a full release. A
+full release larger than the allowance but within the room is accepted as either
+the whole-item rule or the no-extract fallback because a receipt carries neither
+the representation length nor the segment text. All release costs must sum
+exactly to `packing.used`, within the budget.
+
 Canonical trail JSON uses sorted object fields, no whitespace, literal UTF-8
 for non-control characters including `<`, `>` and `&`, short JSON escapes
 where available, lowercase four-digit unicode escapes for other control
@@ -143,9 +158,11 @@ characters, and escapes U+2028 and U+2029. Request text, metadata and retrieval
 terms cannot contain U+2028 or U+2029 even escaped. The `receipt-go-*.json`
 vectors in `testdata/` are receipts exported by the real Go binary and cover
 literal HTML characters, a zero-cost budget omission, the abstention
-field, and shared-BM25 all-terms-first ranking. The ranking pair contains one
-unmodified accepted receipt and one resealed rejected mutation whose first two
-candidates are swapped.
+field, shared-BM25 all-terms-first ranking, and extract-v1 whole releases,
+extracts, the whole-item rule and no-line fallback. The ranking pair contains
+one unmodified accepted receipt and one resealed rejected mutation whose first
+two candidates are swapped. The extract tests also mutate one real extract
+range and require rejection.
 
 A receipt proves inclusion of the exact trail bytes in the signed prefix. It
 does not prove offline that the recorded source heads or `as_of` snapshot were

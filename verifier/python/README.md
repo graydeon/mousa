@@ -60,6 +60,10 @@ python3 mousa_verify.py consistency [--store-id ID] [--public-key KEY] consisten
 - `first-fit-v1` packing replay, including rejected, metadata-path, superseded,
   duplicate, and budget omissions; exact budget fills; zero cost for unpacked
   candidates; exact range-length cost for packed candidates; and `packing.used`.
+- `extract-v1` packing consistency replay, including the same release-precedence
+  rules, per-candidate allowances, extract range ordering and containment,
+  nonzero extract digests, exact extract-cost totals, full-release room checks,
+  budget omissions, duplicate release establishment, and `packing.used`.
 - In journal mode, byte-equality of the receipt checkpoint with one retained
   trusted checkpoint.
 
@@ -72,6 +76,10 @@ python3 mousa_verify.py consistency [--store-id ID] [--public-key KEY] consisten
 - It does not prove that recorded source heads or the `as_of` snapshot were the
   real store state.
 - It does not read or compare candidate content with the corpus.
+- It does not re-derive `extract-v1` line picks, the whole-item representation
+  length, the no-extract fallback cause, or extract digests against segment
+  bytes; receipts do not carry segment text, so those checks are consistency
+  and accounting checks only.
 - It does not fully validate the nested trail schema: fields it does not
   replay are bound by the result digest but not checked one by one.
 - It does not recompute lexical indexing, term extraction, source access, or

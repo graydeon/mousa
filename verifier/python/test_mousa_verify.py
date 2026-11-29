@@ -623,6 +623,51 @@ class ReceiptTest(unittest.TestCase):
         with self.assertRaisesRegex(mv.VerificationError, "shared BM25 evidence"):
             mv.verify_receipt_json(mutated_wire(wrong_frequency))
 
+    def test_real_go_extract_vectors(self):
+        import base64
+        vector_dir = Path(__file__).with_name("testdata")
+        expectations = {
+            "receipt-go-extract-whole-release.json": "full",
+            "receipt-go-extract-whole-item.json": "full",
+            "receipt-go-extract-extract.json": "extract",
+            "receipt-go-extract-lineless-fallback.json": "full",
+        }
+        wires = {}
+        for filename, packed in expectations.items():
+            with self.subTest(vector=filename):
+                vector = json.loads((vector_dir / filename).read_text())
+                wires[filename] = vector["wire"]
+                receipt = mv.verify_receipt_json(vector["wire"], public_key=vector["public_key"])
+                trail = receipt.trail
+                self.assertEqual(trail["packing"]["policy"], "extract-v1")
+                self.assertEqual(len(trail["candidates"]), 1)
+                candidate = trail["candidates"][0]
+                self.assertEqual(candidate["packed"], packed)
+                size = candidate["range"]["end"] - candidate["range"]["start"]
+                share = trail["request"]["budget"]["limit"] // 4
+                if packed == "extract":
+                    self.assertGreater(size, share)
+                    self.assertIn("extracts", candidate)
+                    extracted = sum(item["range"]["end"] - item["range"]["start"] for item in candidate["extracts"])
+                    self.assertEqual(extracted, candidate["cost"])
+                    self.assertLessEqual(candidate["cost"], share)
+                    self.assertGreaterEqual(len(candidate["extracts"]), 2)
+                else:
+                    self.assertNotIn("extracts", candidate)
+                    self.assertEqual(candidate["cost"], size)
+                if filename in ("receipt-go-extract-whole-item.json", "receipt-go-extract-lineless-fallback.json"):
+                    self.assertGreater(size, share)
+                    self.assertLessEqual(size, trail["request"]["budget"]["limit"])
+
+        envelope = json.loads(wires["receipt-go-extract-extract.json"])
+        trail = json.loads(base64.b64decode(envelope["trail"]))
+        trail["candidates"][0]["extracts"][0]["range"]["end"] += 1
+        self.repair_trail_digests(trail)
+        leaf_index = envelope["inclusion"]["leaf_index"]
+        rejected = self.receipt_for_trail(self.encode_trail(trail), leaf_index=leaf_index, as_store=trail["store_id"])
+        with self.assertRaisesRegex(mv.VerificationError, "extract candidate cost does not equal"):
+            mv.verify_receipt_json(rejected)
+
     def test_receipt_replays_rrf_fusion(self):
         import base64
         import copy

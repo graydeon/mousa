@@ -754,8 +754,6 @@ def _verify_ranking(trail):
     for candidate_index, candidate in enumerate(candidates):
         if not isinstance(candidate, dict) or not candidate_required <= set(candidate) or set(candidate) - candidate_optional:
             _fail("trail candidate fields are invalid")
-        if "extracts" in candidate:
-            _fail("trail candidate extracts are not part of the current policy")
         segment = _hex_hash(candidate.get("segment_id"), "candidate segment_id")
         if segment in seen_segments:
             _fail("candidate segment IDs are not unique")
@@ -875,14 +873,17 @@ def _verify_ranking(trail):
                 _fail("candidate branch ranks disagree with ranking replay")
 
 
-def _candidate_cost(candidate):
+def _candidate_cost(candidate, policy):
     if not isinstance(candidate, dict):
         _fail("trail candidate is not an object")
     cost = _integer(candidate.get("cost"), "candidate cost")
     rank = _integer(candidate.get("rank"), "candidate rank")
     packed = candidate.get("packed")
-    if packed not in ("full", "none"):
-        _fail("first-fit candidate packed state is not full or none")
+    valid_states = ("full", "none") if policy == "first-fit-v1" else ("full", "none", "extract")
+    if packed not in valid_states:
+        _fail("candidate packed state is not valid for its packing policy")
+    if packed != "extract" and "extracts" in candidate:
+        _fail("candidate extracts are present without an extract release")
     rejected = candidate.get("rejected")
     if rejected is not None:
         if (not isinstance(rejected, list) or len(rejected) != 1
@@ -903,10 +904,40 @@ def _candidate_cost(candidate):
     if packed == "none" and cost != 0:
         _fail("unpacked candidate cost is not zero")
     return {"cost": cost, "length": length, "rank": rank, "packed": packed,
-            "content": content.hex(), "segment": segment.hex(), "raw": candidate}
+            "content": content.hex(), "segment": segment.hex(), "start": start,
+            "end": end, "raw": candidate}
 
 
-def _verify_first_fit(trail):
+def _extract_total(candidate):
+    raw = candidate["raw"]
+    extracts = raw.get("extracts")
+    if not isinstance(extracts, list) or not extracts:
+        _fail("extract release does not carry a nonempty extracts array")
+    total = 0
+    previous_end = candidate["start"]
+    for extract in extracts:
+        if not isinstance(extract, dict) or set(extract) != {"range", "sha256"}:
+            _fail("extract fields are invalid")
+        digest = _hex_hash(extract["sha256"], "extract sha256")
+        if not any(digest):
+            _fail("extract sha256 is zero")
+        byte_range = extract["range"]
+        if not isinstance(byte_range, dict) or set(byte_range) != {"start", "end"}:
+            _fail("extract range fields are invalid")
+        start = _integer(byte_range["start"], "extract range start")
+        end = _integer(byte_range["end"], "extract range end")
+        if end <= start:
+            _fail("extract range end does not follow its start")
+        if start < candidate["start"] or end > candidate["end"]:
+            _fail("extract range is outside its candidate range")
+        if start < previous_end:
+            _fail("extract ranges are not sorted and disjoint")
+        previous_end = end
+        total += end - start
+    return total
+
+
+def _verify_packing(trail):
     packing = trail.get("packing")
     if packing is None:
         return
@@ -914,7 +945,8 @@ def _verify_first_fit(trail):
         _fail("trail packing is not an object")
     if set(packing) != {"policy", "used"}:
         _fail("trail packing fields are invalid")
-    if packing["policy"] != "first-fit-v1":
+    policy = packing["policy"]
+    if policy not in ("first-fit-v1", "extract-v1"):
         _fail("unsupported trail packing policy")
     used = _integer(packing["used"], "packing used")
     request = trail["request"]
@@ -924,7 +956,7 @@ def _verify_first_fit(trail):
     if budget.get("unit") != "bytes":
         _fail("trail request budget unit is not bytes")
     limit = _integer(budget.get("limit"), "request byte budget")
-    candidates = [_candidate_cost(candidate) for candidate in trail.get("candidates", [])]
+    candidates = [_candidate_cost(candidate, policy) for candidate in trail.get("candidates", [])]
     if len({candidate["segment"] for candidate in candidates}) != len(candidates):
         _fail("candidate segment IDs are not unique")
     positive_ranks = []
@@ -950,13 +982,13 @@ def _verify_first_fit(trail):
 
     remaining = limit
     accounted = 0
-    packed_by_content = {}
+    released_by_content = {}
     for candidate in candidates:
         raw = candidate["raw"]
         omitted = raw.get("omitted")
         duplicate_of = raw.get("duplicate_of")
         if omitted is not None and omitted not in ("superseded", "duplicate", "budget", "meta-path-v1"):
-            _fail("candidate omission reason is not part of first-fit packing")
+            _fail("candidate omission reason is not part of the packing policy")
         if duplicate_of is not None:
             duplicate_of = _hex_hash(duplicate_of, "candidate duplicate_of").hex()
         if raw.get("rejected") is not None:
@@ -976,26 +1008,54 @@ def _verify_first_fit(trail):
             continue
         if omitted == "superseded":
             _fail("candidate is marked superseded without a supersession effect")
-        prior_segment = packed_by_content.get(candidate["content"])
+        prior_segment = released_by_content.get(candidate["content"])
         if prior_segment is not None:
             if candidate["packed"] != "none" or omitted != "duplicate":
                 _fail("exact-content duplicate is not omitted from packing")
             if duplicate_of != prior_segment:
-                _fail("duplicate_of does not name the packed exact-content candidate")
+                _fail("duplicate_of does not name the released exact-content candidate")
             continue
         if omitted == "duplicate" or duplicate_of is not None:
-            _fail("duplicate omission does not follow a packed exact-content candidate")
-        if candidate["length"] > remaining:
-            if candidate["packed"] != "none" or omitted != "budget":
-                _fail("first-fit candidate that does not fit is not omitted for budget")
-            continue
-        if candidate["packed"] != "full" or omitted is not None:
-            _fail("first-fit candidate that fits is not packed in full")
+            _fail("duplicate omission does not follow a released exact-content candidate")
+
+        if policy == "first-fit-v1":
+            if candidate["length"] > remaining:
+                if candidate["packed"] != "none" or omitted != "budget":
+                    _fail("first-fit candidate that does not fit is not omitted for budget")
+                continue
+            if candidate["packed"] != "full" or omitted is not None:
+                _fail("first-fit candidate that fits is not packed in full")
+        else:
+            room = remaining
+            allowance = min(limit // 4, room)
+            if candidate["packed"] == "full":
+                if omitted is not None:
+                    _fail("full extract-v1 candidate carries an omission")
+                if candidate["length"] > room:
+                    _fail("full extract-v1 candidate exceeds the remaining budget")
+            elif candidate["packed"] == "extract":
+                if omitted is not None:
+                    _fail("extract candidate carries an omission")
+                if candidate["length"] <= allowance:
+                    _fail("extract candidate fits its allowance and must be full")
+                extracted = _extract_total(candidate)
+                if extracted != candidate["cost"]:
+                    _fail("extract candidate cost does not equal its extract byte total")
+                if extracted > allowance:
+                    _fail("extract candidate exceeds its per-candidate allowance")
+            else:
+                if omitted != "budget":
+                    _fail("unreleased extract-v1 candidate is not omitted for budget")
+                if candidate["length"] <= allowance or candidate["length"] <= room:
+                    _fail("extract-v1 candidate that can release is omitted for budget")
+                continue
+        if candidate["cost"] > remaining:
+            _fail("packed candidate exceeds the remaining budget")
         remaining -= candidate["cost"]
         accounted += candidate["cost"]
-        packed_by_content[candidate["content"]] = candidate["segment"]
+        released_by_content[candidate["content"]] = candidate["segment"]
     if accounted != used:
-        _fail("packing used bytes do not replay from first-fit candidates")
+        _fail("packing used bytes do not replay from candidates")
     if used > limit:
         _fail("packing used bytes exceed the request budget")
 
@@ -1038,7 +1098,7 @@ def verify_receipt_json(document, public_key=None, store_id=None):
     if trail["as_of"] > index:
         _fail("trail as_of is after its leaf index")
     _verify_ranking(trail)
-    _verify_first_fit(trail)
+    _verify_packing(trail)
     return Receipt(checkpoint, leaf, index, tuple(path), trail_bytes, trail, trail_id, result_sha256)
 
 
