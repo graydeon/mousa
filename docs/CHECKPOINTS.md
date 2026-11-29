@@ -153,15 +153,10 @@ to that root. A verifier checks these in order:
    SHA-256(0x00 || trail bytes), compare to `leaf_hash`, and verify the
    complete inclusion path against the root.
 4. Decode the trail under its declared schema, require the same store ID
-   as the checkpoint and require `trail.as_of <= leaf_index`. The Go
-   verifier also recomputes the trail ID and result digest and replays
-   the ranking and packing derivable from the trail, using the same
-   canonical trail validation as the store. The trail ID hashes the
-   canonical trail JSON with the `id` field omitted. The result digest
-   hashes the canonical object containing the trail's candidates, packing,
-   request, retrieval, schema, sources, and supersession. It omits caller,
-   purpose, request ID, and timestamp from the request. Each denied source
-   contributes only its outcome and source ID.
+   as the checkpoint and require `trail.as_of <= leaf_index`. Apply the
+   [stored trail rules](TRAILS.md) for canonical encoding, optional
+   fields, digest reconstruction, ranking and packing. The Go receipt
+   verifier applies the same record-level checks as store verification.
 
 The receipt proves membership in the signed prefix and supports checks of
 the trail's internal decisions. It does not prove the source heads
