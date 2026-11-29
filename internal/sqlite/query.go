@@ -166,7 +166,7 @@ func finishTrailOutcome(ctx context.Context, conn *sql.Conn, admission *mousa.Re
 
 func (store *Store) readQuerySnapshot(ctx context.Context, req mousa.TrailRequest, grants, noteGrants map[mousa.SourceID]bool) (mousa.QueryResult, error) {
 	finishQueue := store.StartStage(mousa.StageQueue)
-	// Snapshots read on the query-only pool, so concurrent queries do not
+	// Snapshots read on the read-only pool, so concurrent queries do not
 	// wait for the single write connection or for each other.
 	tx, err := store.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	finishQueue(err)

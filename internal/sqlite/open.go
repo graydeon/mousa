@@ -15,7 +15,7 @@ import (
 )
 
 // Store owns one physical SQLite write connection and, for a writable
-// store, a pool of query-only connections that read query snapshots in
+// store, a pool of read-only connections that read query snapshots in
 // parallel under WAL.
 type Store struct {
 	db       *sql.DB
@@ -70,8 +70,8 @@ func open(ctx context.Context, path string, readOnly bool) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	// One query-only connection per CPU; each reads its own WAL snapshot.
-	reads, err := openPool(ctx, absolute, url.Values{"_query_only": {"1"}}, runtime.GOMAXPROCS(0))
+	// One read-only connection per CPU; each reads its own WAL snapshot.
+	reads, err := openPool(ctx, absolute, url.Values{"mode": {"ro"}, "_query_only": {"1"}}, runtime.GOMAXPROCS(0))
 	if err != nil {
 		_ = db.Close()
 		return nil, err
