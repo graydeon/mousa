@@ -205,3 +205,52 @@ func TestLocalItemCrashHelper(t *testing.T) {
 	}
 	t.Fatal("activation did not reach crash point")
 }
+
+// A failed item must not let another writer in before the prefix commits:
+// the prefix stays under the batch's original writer lock.
+func TestDocumentBatchPrefixSurvivesInterveningWithdrawal(t *testing.T) {
+	ctx := t.Context()
+	s := openLexicalStore(t)
+	defer s.Close()
+	seed := testPushBatch(t, "review-seed", nil)
+	prefix := testPushBatch(t, "review-prefix", nil)
+	if err := s.ApplyIngest(ctx, seed); err != nil {
+		t.Fatal(err)
+	}
+	id, err := mousa.NewWithdrawalID(seed.Source.ID, "review-withdrawal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withdraw := mousa.SourceWithdrawal{
+		Schema: mousa.SourceWithdrawalSchema, ID: id, SourceID: seed.Source.ID,
+		ExternalWithdrawalID: "review-withdrawal", AdapterID: seed.AdapterID,
+		AdapterVersion: seed.AdapterVersion, OccurredAtUsec: 2,
+	}
+	writer, err := Open(ctx, s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	acquisitions := 0
+	observed := s.Observed(func(o mousa.StageObservation) {
+		if o.Stage == mousa.StageQueue && o.Phase == mousa.StagePhaseStart {
+			acquisitions++
+			if acquisitions == 2 {
+				if err := writer.WithdrawSource(ctx, withdraw); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	})
+	itemErr := errors.New("second item could not be applied")
+	n, err := observed.ApplyDocumentBatch(ctx, 2, func(scoped *Store, i int) error {
+		if i == 1 {
+			return itemErr
+		}
+		return scoped.ApplyIngest(ctx, prefix)
+	})
+	_, getErr := s.GetObservation(ctx, prefix.Observation.ID)
+	if n != 1 || !errors.Is(err, itemErr) || getErr != nil {
+		t.Fatalf("previously successful prefix lost: acquisitions=%d, committed=%d, error=%v, observation=%v", acquisitions, n, err, getErr)
+	}
+}
