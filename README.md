@@ -1,12 +1,32 @@
 ![Mousa — an experimental memory instrument](assets/mousa_readme_banner_v2_1600x480.png)
 
-# Useful context. A trail back to its source.
+# Mousa
 
-**Mousa turns local documents into compact, source-linked context for agents and applications.**
-Search your material, set a byte budget,
-and receive passages with an inspectable record of how they were selected.
+Mousa is an experimental local search tool for evidence. It indexes documents
+in SQLite, returns source-linked passages to agents and applications inside a
+byte budget, and writes a record that lets you check how those passages were
+selected.
 
-[Quick start](#quick-start) · [Public corpus walkthrough](docs/QUICKSTART.md) · [Usage guide](docs/USAGE.md) · [Capabilities](docs/CAPABILITIES.md) · [Public benchmarks](https://github.com/graydeon/mousa-benchmarks)
+Plain search returns ranked matches. Mousa adds three checkable outputs:
+
+- **Budgeted packets:** released passage text is packed inside an explicit byte
+  budget, with exact-content deduplication and the packing decision recorded.
+- **Trails you can verify:** each query writes a durable trail containing the
+  request, source access decision, score, ranking and packing evidence, and
+  result digest.
+- **Receipts a third party can check:** an exported receipt carries canonical
+  trail bytes and a signed inclusion proof. With a trusted key or checkpoint
+  journal, the Go CLI or independent Python verifier can check it offline,
+  without the store. Verification replays the recorded ranking and packing and
+  binds the exact trail bytes to the checkpoint.
+
+[Public quickstart](docs/QUICKSTART.md) · [Trail contract](docs/TRAILS.md) ·
+[Checkpoint and receipt contract](docs/CHECKPOINTS.md) ·
+[Independent Python verifier](verifier/python/) · [Usage guide](docs/USAGE.md)
+
+Limits: retrieval is lexical only today. There is no model in the query path;
+Mousa does not generate an answer or judge factual truth. This README quotes no
+benchmark numbers; use reviewed benchmark reports for measurements.
 
 ## Why Mousa?
 
