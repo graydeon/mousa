@@ -3,17 +3,19 @@
 Build Mousa, index a small public retrieval corpus, ask one question, inspect the
 returned evidence and verify its trail. The commands use only the Mousa CLI,
 the BEIR NFCorpus subset, and short Python standard-library
-conversion and display steps; Mousa does not generate an answer or judge
-factual truth.
+conversion and display steps; the Python receipt verifier runs in a temporary
+virtual environment with its one pinned dependency. Mousa does not generate an
+answer or judge factual truth.
 
 ## Requirements
 
 A Linux checkout of this repository with:
 
 - Go 1.25 or newer
-- Python 3.9 or newer (standard library only)
+- Python 3.9 or newer, with `venv` support
 - `curl` and `sha256sum`
-- network access for Go modules and one 2.3 MiB corpus download
+- network access for Go modules, one 2.3 MiB corpus download, and the Python
+  verifier's one pinned PyNaCl dependency
 
 Run the commands from the repository root. They create one temporary directory,
 print its path, and leave the downloaded corpus, converted input, store, and JSON
@@ -40,11 +42,12 @@ not vendor the corpus; these commands download it from BEIR's public archive.
 
 Copy this whole block into a shell. It stops if a command fails. Build and
 indexing can each take tens of seconds with no terminal output; the indexing
-step took 44.60 seconds in the measured run below.
+step took 36.85 seconds in the measured run below.
 
 ```sh
 (
 set -eu
+repo_root=$PWD
 quickstart_dir=$(mktemp -d)
 printf 'workspace: %s\n' "$quickstart_dir"
 CGO_ENABLED=0 go build -o "$quickstart_dir/mousa" ./cmd/mousa
@@ -101,31 +104,63 @@ PY
 
 ./mousa -store quickstart.sqlite verify --trail "$TRAIL_ID"
 ./mousa -store quickstart.sqlite verify
+
+./mousa -store quickstart.sqlite checkpoint --init-key > checkpoint.json
+./mousa -store quickstart.sqlite receipt --trail "$TRAIL_ID" > receipt.json 2> receipt-export.err
+TRUSTED_KEY=$(python3 -c 'import json; print(json.load(open("checkpoint.json", encoding="utf-8"))["public_key"])')
+EXPECTED_STORE_ID=$(python3 -c 'import json; print(json.load(open("checkpoint.json", encoding="utf-8"))["store_id"])')
+./mousa verify --receipt receipt.json --key "$TRUSTED_KEY" --store-id "$EXPECTED_STORE_ID"
+
+python3 -m venv verifier-env
+verifier-env/bin/pip install -q -r "$repo_root/verifier/python/requirements.txt"
+verifier-env/bin/python "$repo_root/verifier/python/mousa_verify.py" receipt --key "$TRUSTED_KEY" --store-id "$EXPECTED_STORE_ID" receipt.json
+
+python3 - <<'PY'
+import base64
+import json
+receipt = json.load(open('receipt.json', encoding='utf-8'))
+trail = bytearray(base64.b64decode(receipt['trail']))
+position = trail.index(b'liquid smoke')
+trail[position] = ord('L')
+receipt['trail'] = base64.b64encode(bytes(trail)).decode('ascii')
+with open('tampered-receipt.json', 'w', encoding='utf-8') as output:
+    output.write(json.dumps(receipt, sort_keys=True, separators=(',', ':')) + '\n')
+PY
+if ./mousa verify --receipt tampered-receipt.json --key "$TRUSTED_KEY" --store-id "$EXPECTED_STORE_ID" > tampered-go.out 2>&1; then
+    echo 'tampered receipt unexpectedly passed Go verification' >&2
+    exit 1
+fi
+cat tampered-go.out
+if verifier-env/bin/python "$repo_root/verifier/python/mousa_verify.py" receipt --key "$TRUSTED_KEY" --store-id "$EXPECTED_STORE_ID" tampered-receipt.json > tampered-python.out 2>&1; then
+    echo 'tampered receipt unexpectedly passed Python verification' >&2
+    exit 1
+fi
+cat tampered-python.out
 )
 ```
 
 ## Real output excerpts
 
-One clean Linux worker completed the block end to end in 74.73 seconds on
+One clean Linux worker completed the block end to end in 68 seconds on
 2026-11-29. That wall time is a conservative measurement of one run, not a
-performance guarantee; the sync summary's own `elapsed_seconds` was 44.60.
+performance guarantee; the sync summary's own `elapsed_seconds` was 36.85.
 Workspace names, access event IDs, trail IDs, digests and timings differ between
 runs. These excerpts keep the emitted structure but omit the licensed corpus
 passage text; the commands print that text in the terminal.
 
 ```text
-workspace: /tmp/tmp.moWhNREERE
+workspace: /tmp/tmp.HW76ioJkCF
 nfcorpus.zip: OK
 {
   "source": "nfcorpus",
   "input": "jsonl",
   "segment_policy": "fixed-v1",
   "total_items": 3633,
-  "store_bytes": 37171200,
-  "elapsed_seconds": 44.603102964,
+  "store_bytes": 37163008,
+  "elapsed_seconds": 36.851751341,
   "access": "allow"
 }
-trail: 5aee165c0d1188ea0f73c6df5719fac766afd1e41c00129657de481412880e17
+trail: dbdedc6a17898b5f5713a82c2c68095750c1e8930766a5cb79e3faf1a2ad9301
 
 --- MED-2678 ---
 [passage text printed by the command]
@@ -136,15 +171,15 @@ trail: 5aee165c0d1188ea0f73c6df5719fac766afd1e41c00129657de481412880e17
 --- MED-2172 ---
 [passage text printed by the command]
 {
-  "id": "5aee165c0d1188ea0f73c6df5719fac766afd1e41c00129657de481412880e17",
-  "result_sha256": "429b634cb621908c0058f448873bba20797a2cb921c61a0c183ee462c4c8798b",
+  "id": "dbdedc6a17898b5f5713a82c2c68095750c1e8930766a5cb79e3faf1a2ad9301",
+  "result_sha256": "e6d12e84f96952751bd2e9908eecb91cd78aedb49fcaa62daac2ae896e50050e",
   "as_of": 7267,
   "sources": [
     {
       "access": "allow",
-      "access_event_id": "475d1dbe2af53472e80f4fa2bf326066f0e18ca5d7c585231428e6949666e984",
+      "access_event_id": "c421c90650fd8393a9fb149c4b80b32a303aa52e6da7a090e948cc755b80e45d",
       "head": {
-        "leaf_sha256": "d4c2283675630547c933361d665fd9c0ebf2cad9e17992aeab6b0c0012343a80",
+        "leaf_sha256": "5a958c192483e9ca55cd987289eeab5f5d55786ae766b8e935c0d69e61c7e129",
         "seq": 7267
       },
       "outcome": "allow",
@@ -186,7 +221,20 @@ trail: 5aee165c0d1188ea0f73c6df5719fac766afd1e41c00129657de481412880e17
     "trail": 1
   }
 }
+{
+  "history": "unchecked",
+  "scope": "receipt",
+  "store_id": "682bbaea69d511a0821ecd8b2eac01a3",
+  "trail_id": "dbdedc6a17898b5f5713a82c2c68095750c1e8930766a5cb79e3faf1a2ad9301",
+  "tree_size": 7268
+}
+mousa: receipt trail bytes do not match the leaf hash
+invalid: trail bytes do not hash to the receipt leaf
 ```
+
+The last two lines are the expected Go and Python verifier failures for the
+deliberately tampered receipt. Successful Python output is omitted here; a zero
+exit status is the acceptance signal.
 
 ## What the output means
 
@@ -203,6 +251,16 @@ source access decision, request, score evidence (in the complete `trail.json`),
 packing decision, and result digest. `verify --trail` checks the named trail;
 the final `verify` scans the whole store, including canonical records, lookup
 projections, the append-only log, and full-text index integrity.
+
+The exported receipt carries the exact canonical trail bytes plus a signed
+inclusion proof. It does not embed passage text; passages are represented in
+the trail by coordinates and content digests. The offline Go and Python receipt
+checks use only the exported receipt and key/store ID from the locally
+initialized checkpoint. The tamper step changes one byte of the embedded
+query text (`liquid` to `Liquid`). Both verifiers reject the edited receipt
+because its trail bytes no longer match the receipt leaf hash. Editing the
+displayed passage text in `answer.json` is not a receipt input and cannot be
+detected by either offline receipt verifier.
 
 The byte budget is released evidence text, not JSON overhead or model tokens.
 Passage coordinates and digests are available with `query --full`; see
