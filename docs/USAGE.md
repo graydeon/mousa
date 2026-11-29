@@ -496,6 +496,19 @@ Run the daemon in a separate terminal. It prints its bound loopback URL on start
 Open the printed URL in your browser. Enter the monitor token if the page asks for one.
 Use a caller token, not the monitor token, for the smoke commands.
 
+### Write authority
+
+A write grant covers the whole source. A principal with the grant can move
+or supersede any eligible note in that source, including another writer's
+notes. Mousa records the authenticated principal as the author of each new
+note. Write authorization uses the source grant independently of authorship.
+
+Give independent writers one source each and group their sources in a
+collection for readers with the corresponding read grants. For a curated
+`_index`, give only its publisher a served write grant on the source that
+contains it. The leading underscore controls which paths collection queries
+omit.
+
 ### Requests and replies
 
 `POST /v1/query`, `POST /v1/notes` and `POST /v1/documents` accept one JSON

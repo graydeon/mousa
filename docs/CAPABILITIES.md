@@ -204,9 +204,13 @@ text, rejects foreign sources or bad digests, is atomic, and treats identical
 imports as no-ops. If an imported citation's trail is absent, recall reports
 `citation_unverifiable`.
 
-Notes share their source's normal access grant; there are no agent-specific
-sources or per-note grants. The CLI author is the operator identity; on a served store the
-author is the authenticated principal, which needs a write grant on the source.
+Write grants cover the entire source, including moving and superseding notes
+created by other writers. The direct CLI records the operator identity as the
+author. A served store records the authenticated principal as the author.
+Write authorization uses the source grant independently of authorship.
+See [Write authority](USAGE.md#write-authority) for separate writer sources
+and protecting a curated `_index`.
+
 A new note can declare `--supersedes NOTE_ID` edges to existing same-source
 notes; the edges are immutable, there is no un-supersede, and queries exclude
 superseded passages unless asked to include them. Document and note sources
