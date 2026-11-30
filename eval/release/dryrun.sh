@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build the release-candidate binaries twice, verify reproducible hashes, run
-# the README quickstart exactly as written, and verify its receipt offline.
-# Nothing is tagged or published.
+# the README quickstart exactly as written, verify its receipt offline, and
+# test install.sh locally. Nothing is tagged or published.
 set -eu
 cd "$(dirname "$0")/../.."
 
@@ -21,12 +21,27 @@ case $source_commit in
 esac
 export MOUSA_SOURCE_COMMIT=$source_commit
 
+release_version=${MOUSA_RELEASE_VERSION:-}
+if [ -z "$release_version" ] && git describe --exact-match --tags HEAD >/dev/null 2>&1; then
+	release_version=$(git describe --exact-match --tags HEAD)
+fi
+case $release_version in
+	'' | v[0-9]*) ;;
+	*)
+		printf '%s\n' 'release version must be empty or a v* tag' >&2
+		exit 1
+		;;
+esac
+
 out=$(mktemp -d)
 repo_root=$PWD
 printf 'workspace: %s\n' "$out"
 go version
 mkdir "$out/first" "$out/second"
 ldflags="-X main.sourceCommit=$source_commit"
+if [ -n "$release_version" ]; then
+	ldflags="$ldflags -X main.releaseVersion=$release_version"
+fi
 
 build_set() {
 	dest=$1
@@ -82,14 +97,18 @@ if [ ! -x "$quickstart_workspace/mousa" ]; then
 	printf '%s\n' 'README quickstart did not produce its binary' >&2
 	exit 1
 fi
-if ! cmp -s "$out/first/mousa-linux-amd64" "$quickstart_workspace/mousa"; then
-	printf '%s\n' 'README quickstart binary differs from the linux/amd64 release artifact' >&2
-	exit 1
+if [ -z "$release_version" ]; then
+	if ! cmp -s "$out/first/mousa-linux-amd64" "$quickstart_workspace/mousa"; then
+		printf '%s\n' 'README quickstart binary differs from the linux/amd64 release artifact' >&2
+		exit 1
+	fi
+	printf '%s\n' 'README build matches linux/amd64 artifact: OK'
+else
+	printf '%s\n' 'release-stamped artifact: README binary comparison skipped'
 fi
-printf '%s\n' 'README build matches linux/amd64 artifact: OK'
 
 "$out/first/mousa-linux-amd64" version > "$out/version.json"
-python3 - "$quickstart_workspace/answer.json" "$quickstart_workspace/trail.json" "$out/version.json" "$source_commit" <<'PY'
+python3 - "$quickstart_workspace/answer.json" "$quickstart_workspace/trail.json" "$out/version.json" "$source_commit" "$release_version" <<'PY'
 import json
 import sys
 answer = json.load(open(sys.argv[1], encoding='utf-8'))
@@ -99,6 +118,11 @@ assert answer['trail'], answer
 assert trail['id'] == answer['trail'], (answer, trail)
 assert any('harbor inspection' in passage['text'] for passage in answer['passages']), answer
 assert version['source_commit'] == sys.argv[4], version
+release_version = sys.argv[5]
+if release_version:
+    assert version['release_version'] == release_version, version
+else:
+    assert 'release_version' not in version, version
 print('README quickstart smoke: OK')
 print('passages:', len(answer['passages']))
 print('source commit:', version['source_commit'])
@@ -107,13 +131,11 @@ PY
 (
 	cd "$quickstart_workspace"
 	trail_id=$(python3 -c 'import json; print(json.load(open("answer.json", encoding="utf-8"))["trail"])')
-	./mousa -store local.sqlite checkpoint --init-key > checkpoint.json
-	./mousa -store local.sqlite receipt --trail "$trail_id" > receipt.json 2> receipt-export.err
-	trusted_key=$(python3 -c 'import json; print(json.load(open("checkpoint.json", encoding="utf-8"))["public_key"])')
-	store_id=$(python3 -c 'import json; print(json.load(open("checkpoint.json", encoding="utf-8"))["store_id"])')
-	./mousa verify --receipt receipt.json --key "$trusted_key" --store-id "$store_id" > go-receipt.json
+	./mousa -store local.sqlite checkpoint --append-to checkpoints.jsonl >/dev/null
+	./mousa -store local.sqlite receipt --trail "$trail_id" --against checkpoints.jsonl > receipt.json 2> receipt-export.err
+	./mousa verify --receipt receipt.json --against checkpoints.jsonl > go-receipt.json
 	"$python_verify" "$repo_root/verifier/python/mousa_verify.py" receipt \
-		--key "$trusted_key" --store-id "$store_id" receipt.json > python-receipt.json
+		--against checkpoints.jsonl receipt.json > python-receipt.json
 	python3 - "$trail_id" <<'PY'
 import json
 import sys
@@ -121,7 +143,7 @@ trail_id = sys.argv[1]
 go_result = json.load(open('go-receipt.json', encoding='utf-8'))
 python_result = json.load(open('python-receipt.json', encoding='utf-8'))
 assert go_result == python_result, (go_result, python_result)
-assert go_result['history'] == 'unchecked', go_result
+assert go_result['history'] == 'anchored', go_result
 assert go_result['scope'] == 'receipt', go_result
 assert go_result['trail_id'] == trail_id, (go_result, trail_id)
 print('store-free receipt verification: OK')
@@ -138,15 +160,17 @@ assert sum(left != right for left, right in zip(source, mutated)) == 1
 Path('tampered-receipt.json').write_bytes(mutated)
 PY
 	if ./mousa verify --receipt tampered-receipt.json \
-		--key "$trusted_key" --store-id "$store_id" > tampered-go.out 2>&1; then
+		--against checkpoints.jsonl > tampered-go.out 2>&1; then
 		printf '%s\n' 'tampered receipt unexpectedly passed Go verification' >&2
 		exit 1
 	fi
 	if "$python_verify" "$repo_root/verifier/python/mousa_verify.py" receipt \
-		--key "$trusted_key" --store-id "$store_id" tampered-receipt.json > tampered-python.out 2>&1; then
+		--against checkpoints.jsonl tampered-receipt.json > tampered-python.out 2>&1; then
 		printf '%s\n' 'tampered receipt unexpectedly passed Python verification' >&2
 		exit 1
 	fi
 	cat tampered-go.out tampered-python.out
 	printf '%s\n' 'tampered receipt rejection: OK'
 )
+
+python3 eval/release/test_install.py install.sh "$out/first" "$release_version"

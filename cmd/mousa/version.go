@@ -2,7 +2,10 @@ package main
 
 import "runtime/debug"
 
-var sourceCommit string
+var (
+	sourceCommit   string
+	releaseVersion string
+)
 
 func versionCommand(args []string) error {
 	if len(args) != 0 {
@@ -23,6 +26,7 @@ func versionCommand(args []string) error {
 		commit = "unknown"
 	}
 	return emit(struct {
-		SourceCommit string `json:"source_commit"`
-	}{commit})
+		SourceCommit   string `json:"source_commit"`
+		ReleaseVersion string `json:"release_version,omitempty"`
+	}{commit, releaseVersion})
 }
