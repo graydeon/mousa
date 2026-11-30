@@ -9,10 +9,12 @@ tag, upload, or publish anything.
 
 ## Maintainer procedure
 
-Start on a Linux amd64 host with `git`, Python 3, `sha256sum`, and the Go
-release toolchain used by the `release-dry-run` CI job. At the time of writing
-that job uses Go 1.25.0. Use the commit intended for release, with CI green for
-that commit.
+Start on a Linux amd64 host with `git`, Python 3 with `venv` and `pip`,
+`sha256sum`, and the Go release toolchain used by the `release-dry-run` CI job.
+The dry run installs the pinned Python verifier dependencies from PyPI into a
+temporary virtual environment. At the time of writing that job uses Go 1.25.0
+and Python 3.12. Use the commit intended for release, with CI green for that
+commit.
 
 Set the two release values before running the commands. The version below is an
 example, not a chosen release number:
@@ -46,7 +48,10 @@ git tag -a "$version" "$source_commit" -m "mousa $version"
 Build and check the release candidate. The script builds linux/amd64,
 linux/arm64, and darwin/arm64 twice with separate Go caches, verifies
 `SHA256SUMS` across both builds, runs the README quickstart exactly as written,
-and checks that the binary reports the same source commit:
+and checks that the binary reports the same source commit. It then exports the
+quickstart answer's receipt, verifies it store-free with the Go CLI and the
+independent Python verifier, changes one byte of the receipt, and checks that
+both verifiers reject it:
 
 ```sh
 build_log=$(mktemp)

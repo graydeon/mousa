@@ -1,6 +1,7 @@
 #!/bin/sh
-# Build the release-candidate binaries twice, verify reproducible hashes, and
-# run the README quickstart exactly as written. Nothing is tagged or published.
+# Build the release-candidate binaries twice, verify reproducible hashes, run
+# the README quickstart exactly as written, and verify its receipt offline.
+# Nothing is tagged or published.
 set -eu
 cd "$(dirname "$0")/../.."
 
@@ -21,6 +22,7 @@ esac
 export MOUSA_SOURCE_COMMIT=$source_commit
 
 out=$(mktemp -d)
+repo_root=$PWD
 printf 'workspace: %s\n' "$out"
 go version
 mkdir "$out/first" "$out/second"
@@ -47,6 +49,11 @@ build_set "$out/second"
 )
 printf '%s\n' 'reproducible builds: OK'
 cat "$out/first/SHA256SUMS"
+
+verifier_env=$out/verifier-env
+python3 -m venv "$verifier_env"
+"$verifier_env/bin/python" -m pip install --disable-pip-version-check -r verifier/python/requirements.txt
+python_verify=$verifier_env/bin/python
 
 if ! script=$(awk '
 	/^```sh$/ {
@@ -96,3 +103,50 @@ print('README quickstart smoke: OK')
 print('passages:', len(answer['passages']))
 print('source commit:', version['source_commit'])
 PY
+
+(
+	cd "$quickstart_workspace"
+	trail_id=$(python3 -c 'import json; print(json.load(open("answer.json", encoding="utf-8"))["trail"])')
+	./mousa -store local.sqlite checkpoint --init-key > checkpoint.json
+	./mousa -store local.sqlite receipt --trail "$trail_id" > receipt.json 2> receipt-export.err
+	trusted_key=$(python3 -c 'import json; print(json.load(open("checkpoint.json", encoding="utf-8"))["public_key"])')
+	store_id=$(python3 -c 'import json; print(json.load(open("checkpoint.json", encoding="utf-8"))["store_id"])')
+	./mousa verify --receipt receipt.json --key "$trusted_key" --store-id "$store_id" > go-receipt.json
+	"$python_verify" "$repo_root/verifier/python/mousa_verify.py" receipt \
+		--key "$trusted_key" --store-id "$store_id" receipt.json > python-receipt.json
+	python3 - "$trail_id" <<'PY'
+import json
+import sys
+trail_id = sys.argv[1]
+go_result = json.load(open('go-receipt.json', encoding='utf-8'))
+python_result = json.load(open('python-receipt.json', encoding='utf-8'))
+assert go_result == python_result, (go_result, python_result)
+assert go_result['history'] == 'unchecked', go_result
+assert go_result['scope'] == 'receipt', go_result
+assert go_result['trail_id'] == trail_id, (go_result, trail_id)
+print('store-free receipt verification: OK')
+PY
+	python3 - <<'PY'
+from pathlib import Path
+source = Path('receipt.json').read_bytes()
+marker = b'"trail":"'
+start = source.index(marker) + len(marker)
+mutated = bytearray(source)
+mutated[start] = ord('B' if mutated[start:start + 1] == b'A' else 'A')
+assert len(mutated) == len(source)
+assert sum(left != right for left, right in zip(source, mutated)) == 1
+Path('tampered-receipt.json').write_bytes(mutated)
+PY
+	if ./mousa verify --receipt tampered-receipt.json \
+		--key "$trusted_key" --store-id "$store_id" > tampered-go.out 2>&1; then
+		printf '%s\n' 'tampered receipt unexpectedly passed Go verification' >&2
+		exit 1
+	fi
+	if "$python_verify" "$repo_root/verifier/python/mousa_verify.py" receipt \
+		--key "$trusted_key" --store-id "$store_id" tampered-receipt.json > tampered-python.out 2>&1; then
+		printf '%s\n' 'tampered receipt unexpectedly passed Python verification' >&2
+		exit 1
+	fi
+	cat tampered-go.out tampered-python.out
+	printf '%s\n' 'tampered receipt rejection: OK'
+)

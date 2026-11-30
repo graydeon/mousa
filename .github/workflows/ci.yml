@@ -56,6 +56,10 @@ jobs:
         with:
           go-version: 1.25.0
           cache: false
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
       - name: Run release dry run
         run: sh eval/release/dryrun.sh
 
