@@ -166,6 +166,8 @@ func (store *Store) VerifyTrails(ctx context.Context, ids []mousa.SourceTrailID)
 				return verification, wrap(CodeBusy, "verify trails", errors.New("a named trail is staged and not yet in the log; retry"))
 			}
 		}
+		// None is staged now; any folded meanwhile is in the log.
+		return store.verifyTrails(ctx, ids)
 	}
 	return verification, err
 }

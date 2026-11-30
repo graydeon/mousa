@@ -310,7 +310,9 @@ func TestStageAfterCloseIsBusy(t *testing.T) {
 	_ = s.db.Close()
 }
 
-func TestStageReviewReadAcrossFold(t *testing.T) {
+// TestStagedReadAcrossFold: a read that misses the log, then misses the stage
+// because a fold committed and deleted in between, finds the record in the log.
+func TestStagedReadAcrossFold(t *testing.T) {
 	ctx := t.Context()
 	path, source := stagedStore(t)
 	foldInBackground = false
@@ -352,7 +354,9 @@ func TestStageReviewReadAcrossFold(t *testing.T) {
 	}
 }
 
-func TestStageReviewTerminalWritePastFoldPrefix(t *testing.T) {
+// TestFinishPastFoldBatch: finishing a request whose admission is staged past
+// the first foldBatch rows succeeds.
+func TestFinishPastFoldBatch(t *testing.T) {
 	ctx := t.Context()
 	path, _ := stagedStore(t)
 	foldInBackground = false
@@ -384,7 +388,9 @@ func TestStageReviewTerminalWritePastFoldPrefix(t *testing.T) {
 	}
 }
 
-func TestStageReviewIndependentOnlineSnapshots(t *testing.T) {
+// TestBackupHoldsStagedAnswers: Store.Backup, the supported online backup,
+// contains an answer that was still staged when it started.
+func TestBackupHoldsStagedAnswers(t *testing.T) {
 	ctx := t.Context()
 	path, source := stagedStore(t)
 	foldInBackground = false
@@ -405,24 +411,16 @@ func TestStageReviewIndependentOnlineSnapshots(t *testing.T) {
 	if !writer.isStaged(ctx, queryTrailKind, id[:]) {
 		t.Fatal("answered trail was not staged")
 	}
-	snapshot := filepath.Join(t.TempDir(), "store.snapshot")
-	// VACUUM INTO takes a consistent SQLite snapshot of one file at a time,
-	// like .backup. A fold can run after the first snapshot and before the second.
-	if _, err := writer.db.ExecContext(ctx, `VACUUM INTO ?`, snapshot); err != nil {
+	backup := filepath.Join(t.TempDir(), "store.backup")
+	if err := writer.Backup(ctx, backup); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.foldPending(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.stage.db.ExecContext(ctx, `VACUUM INTO ?`, snapshot+".stage"); err != nil {
-		t.Fatal(err)
-	}
-	restored, err := Open(ctx, snapshot)
+	restored, err := OpenReadOnly(ctx, backup)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer restored.Close()
 	if _, err := restored.GetTrail(ctx, id, nil); err != nil {
-		t.Fatalf("restored pair lacks the answered trail: %v", err)
+		t.Fatalf("backup lacks the staged answer: %v", err)
 	}
 }

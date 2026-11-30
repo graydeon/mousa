@@ -377,11 +377,31 @@ func (store *Store) foldPending(ctx context.Context) error {
 		return nil
 	}
 	for range (backlog + foldBatch - 1) / foldBatch {
-		if err := store.writeImmediateAttempts(ctx, "fold request stage", syncWriteAttempts, func(*sql.Conn) error { return nil }); err != nil {
+		if err := store.writeImmediateAttempts(ctx, foldOp, syncWriteAttempts, func(*sql.Conn) error { return nil }); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+const foldOp = "fold request stage"
+
+// drainStage folds everything staged before a canonical write that is not
+// itself a fold, so a write whose admission or trail sits past the first
+// foldBatch rows still finds it in the log. Each fold stays one bounded
+// transaction.
+func (store *Store) drainStage(ctx context.Context, op string) error {
+	if store.stage == nil || store.readOnly || op == foldOp {
+		return nil
+	}
+	var past int
+	if err := store.stage.db.QueryRowContext(ctx, `SELECT 1 FROM staged LIMIT 1 OFFSET ?`, foldBatch).Scan(&past); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return classify("read request stage", err)
+	}
+	return store.foldPending(ctx)
 }
 
 // foldStage appends the next staged prefix to the log inside the caller's
@@ -511,8 +531,13 @@ func (store *Store) isStaged(ctx context.Context, kind string, recordID []byte) 
 // which cannot fold, reports a retryable busy error instead of not found.
 func stagedRead[T any](ctx context.Context, store *Store, kind string, recordID []byte, read func() (T, error)) (T, error) {
 	value, err := read()
-	if err == nil || store.stage == nil || !IsCode(err, CodeNotFound) || !store.isStaged(ctx, kind, recordID) {
+	if err == nil || store.stage == nil || !IsCode(err, CodeNotFound) {
 		return value, err
+	}
+	if !store.isStaged(ctx, kind, recordID) {
+		// A fold commits the log before it deletes the staged row, so a row
+		// missing from the stage now is either unknown or already in the log.
+		return read()
 	}
 	if store.readOnly {
 		return value, wrap(CodeBusy, "read "+kind, errors.New("record is staged and not yet in the log; retry"))

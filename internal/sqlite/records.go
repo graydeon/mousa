@@ -549,6 +549,9 @@ func (store *Store) writeImmediateAttempts(ctx context.Context, op string, attem
 	if store.writeConn != nil {
 		return write(store.writeConn)
 	}
+	if err := store.drainStage(ctx, op); err != nil {
+		return err
+	}
 	// The queue stage measures writer acquisition: connection wait plus the
 	// BEGIN IMMEDIATE retry loop. Only observed request stores report it.
 	finishQueue := store.StartStage(mousa.StageQueue)
