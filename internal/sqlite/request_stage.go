@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
@@ -53,6 +54,9 @@ type requestStage struct {
 	// mu orders stageRows against Close closing jobs.
 	mu     sync.RWMutex
 	closed bool
+	// folded is the last stage seq this store committed to the log. Folds
+	// read past it, so a prefix whose delete failed is not read again.
+	folded atomic.Int64
 }
 
 type stagedRow struct {
@@ -410,7 +414,7 @@ func (store *Store) foldStage(ctx context.Context, conn *sql.Conn) (int64, error
 	if store.stage == nil {
 		return 0, nil
 	}
-	rows, err := store.stage.db.QueryContext(ctx, `SELECT seq, kind, record_id, record FROM staged ORDER BY seq LIMIT ?`, foldBatch)
+	rows, err := store.stage.db.QueryContext(ctx, `SELECT seq, kind, record_id, record FROM staged WHERE seq > ? ORDER BY seq LIMIT ?`, store.stage.folded.Load(), foldBatch)
 	if err != nil {
 		return 0, classify("read request stage", err)
 	}
@@ -510,14 +514,17 @@ func foldRow(ctx context.Context, conn *sql.Conn, row stagedRow) error {
 	return integrity("fold request stage", "unknown staged kind "+row.kind)
 }
 
-// dropFolded removes a folded prefix after its canonical commit. A failure
-// leaves the rows staged; the next fold finds them in the log and skips them.
+// dropFolded records a folded prefix after its canonical commit and removes
+// it. A failed delete leaves the rows staged; this store's later folds read
+// past them, and another store's fold finds them in the log and skips them.
 func (store *Store) dropFolded(last int64) {
 	if last == 0 {
 		return
 	}
+	for cur := store.stage.folded.Load(); cur < last && !store.stage.folded.CompareAndSwap(cur, last); cur = store.stage.folded.Load() {
+	}
 	crashPoint("fold-after-commit")
-	_, _ = store.stage.db.ExecContext(context.Background(), `DELETE FROM staged WHERE seq <= ?`, last)
+	_, _ = store.stage.db.ExecContext(context.Background(), `DELETE FROM staged WHERE seq <= ?`, store.stage.folded.Load())
 	crashPoint("fold-after-delete")
 }
 

@@ -388,6 +388,50 @@ func TestFinishPastFoldBatch(t *testing.T) {
 	}
 }
 
+// TestFinishWhileStageWriterHeld: with another stage writer blocking the
+// post-fold delete, finishing a request staged past the first foldBatch rows
+// still succeeds (or reports a retryable busy), never not-found.
+func TestFinishWhileStageWriterHeld(t *testing.T) {
+	ctx := t.Context()
+	path, _ := stagedStore(t)
+	foldInBackground = false
+	t.Cleanup(func() { foldInBackground = true })
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.EnableRequestStage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for i := range foldBatch {
+		admission := stageTestAdmission()
+		id := []byte(admission.RequestID)
+		id[0], id[1] = 'A'+byte(i/26), 'A'+byte(i%26)
+		admission.RequestID = string(id)
+		if err := s.AdmitRequest(ctx, admission); err != nil {
+			t.Fatal(err)
+		}
+	}
+	terminal := stageTestAdmission()
+	terminal.RequestID = "ZZZZZZZZZZZZZZZZZZZZZZZZZZ"
+	if err := s.AdmitRequest(ctx, terminal); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := s.stage.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := writer.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer writer.ExecContext(ctx, "ROLLBACK")
+	if err := s.FinishRequest(ctx, terminal, mousa.RequestStateCanceled, mousa.RequestErrorCanceled); err != nil && !IsCode(err, CodeBusy) {
+		t.Fatalf("finish with stage writer held = %v, want success or retryable busy", err)
+	}
+}
+
 // TestBackupHoldsStagedAnswers: Store.Backup, the supported online backup,
 // contains an answer that was still staged when it started.
 func TestBackupHoldsStagedAnswers(t *testing.T) {
