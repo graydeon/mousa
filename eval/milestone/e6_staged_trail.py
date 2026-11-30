@@ -23,6 +23,7 @@ ENV = dict(os.environ, CGO_ENABLED="0", GOMAXPROCS="4")
 WRITES = 1024
 READS = 2048
 PAIRS = 3
+MODES = tuple(os.environ.get("E6_MODES", "shared separate").split())
 
 
 def run(*args, env=ENV, cwd=ROOT, **kwargs):
@@ -128,11 +129,11 @@ def main():
                 "--source", "reader", "--allow", stdin=seed, stdout=subprocess.DEVNULL)
         assert not (out / "seed.sqlite-wal").exists()
         rows = []
-        for mode in ("shared", "separate"):
+        for mode in MODES:
             for trial in range(PAIRS):
                 for arm in ("main", "e6")[::(-1 if trial % 2 else 1)]:
                     rows.append(probe_once(*bins[arm], arm, mode, trial, out))
-        for mode in ("shared", "separate"):
+        for mode in MODES:
             for arm in ("main", "e6"):
                 selected = [row for row in rows if row["arm"] == arm and row["mode"] == mode]
                 print("SYNCFAIL", mode, arm, sum(row["sync_failed"] for row in selected), "of", len(selected), flush=True)
