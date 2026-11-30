@@ -390,7 +390,7 @@ func TestFinishPastFoldBatch(t *testing.T) {
 
 // TestFinishWhileStageWriterHeld: with another stage writer blocking the
 // post-fold delete, finishing a request staged past the first foldBatch rows
-// still succeeds (or reports a retryable busy), never not-found.
+// succeeds, and the next fold deletes the folded rows once the writer lets go.
 func TestFinishWhileStageWriterHeld(t *testing.T) {
 	ctx := t.Context()
 	path, _ := stagedStore(t)
@@ -426,9 +426,21 @@ func TestFinishWhileStageWriterHeld(t *testing.T) {
 	if _, err := writer.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		t.Fatal(err)
 	}
-	defer writer.ExecContext(ctx, "ROLLBACK")
-	if err := s.FinishRequest(ctx, terminal, mousa.RequestStateCanceled, mousa.RequestErrorCanceled); err != nil && !IsCode(err, CodeBusy) {
-		t.Fatalf("finish with stage writer held = %v, want success or retryable busy", err)
+	if err := s.FinishRequest(ctx, terminal, mousa.RequestStateCanceled, mousa.RequestErrorCanceled); err != nil {
+		t.Fatalf("finish with stage writer held: %v", err)
+	}
+	if _, err := writer.ExecContext(ctx, "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.foldPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int
+	if err := s.stage.db.QueryRowContext(ctx, `SELECT count(*) FROM staged`).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("stage retained %d already canonical rows after contention cleared and folder reran; want 0", remaining)
 	}
 }
 

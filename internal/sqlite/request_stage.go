@@ -371,12 +371,13 @@ func (store *Store) foldPending(ctx context.Context) error {
 	if store.stage == nil || store.readOnly {
 		return nil
 	}
+	// Retry a delete that failed after an earlier fold committed.
+	store.pruneFolded()
 	var backlog int
-	if err := store.stage.db.QueryRowContext(ctx, `SELECT count(*) FROM staged`).Scan(&backlog); err != nil {
+	if err := store.stage.db.QueryRowContext(ctx, `SELECT count(*) FROM staged WHERE seq > ?`, store.stage.folded.Load()).Scan(&backlog); err != nil {
 		return classify("read request stage", err)
 	}
-	// Bounded by the backlog seen now: rows staged meanwhile fold later, and
-	// a stage whose folded rows cannot be deleted does not spin.
+	// Bounded by the backlog seen now: rows staged meanwhile fold later.
 	if backlog == 0 {
 		return nil
 	}
@@ -399,7 +400,7 @@ func (store *Store) drainStage(ctx context.Context, op string) error {
 		return nil
 	}
 	var past int
-	if err := store.stage.db.QueryRowContext(ctx, `SELECT 1 FROM staged LIMIT 1 OFFSET ?`, foldBatch).Scan(&past); err != nil {
+	if err := store.stage.db.QueryRowContext(ctx, `SELECT 1 FROM staged WHERE seq > ? LIMIT 1 OFFSET ?`, store.stage.folded.Load(), foldBatch).Scan(&past); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -524,8 +525,16 @@ func (store *Store) dropFolded(last int64) {
 	for cur := store.stage.folded.Load(); cur < last && !store.stage.folded.CompareAndSwap(cur, last); cur = store.stage.folded.Load() {
 	}
 	crashPoint("fold-after-commit")
-	_, _ = store.stage.db.ExecContext(context.Background(), `DELETE FROM staged WHERE seq <= ?`, store.stage.folded.Load())
+	store.pruneFolded()
 	crashPoint("fold-after-delete")
+}
+
+// pruneFolded deletes the rows this store has committed to the log. A failure
+// is retried by the next fold or foldPending.
+func (store *Store) pruneFolded() {
+	if last := store.stage.folded.Load(); last > 0 {
+		_, _ = store.stage.db.ExecContext(context.Background(), `DELETE FROM staged WHERE seq <= ?`, last)
+	}
 }
 
 func (store *Store) isStaged(ctx context.Context, kind string, recordID []byte) bool {
