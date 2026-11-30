@@ -52,7 +52,7 @@ Mousa prepares your material, finds matching evidence, and assembles passages wi
 
 ## Install
 
-```sh
+```bash
 curl -fsSL https://raw.githubusercontent.com/graydeon/mousa/main/install.sh | sh
 ```
 
