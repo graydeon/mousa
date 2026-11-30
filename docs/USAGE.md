@@ -35,14 +35,21 @@ the store. Use repeatable `--include`/`--exclude` globs to constrain scope and
 invocations; successful scope changes remove old items outside the selected set.
 See [directory selection and limits](CAPABILITIES.md#directory-selection-and-input-limits).
 
-The default ingestion policy, `fixed-v1`, uses segments of at most 4,096 UTF-8 bytes.
-To opt into bounded passage boundaries, use
-`./mousa -store local.sqlite sync --segment-policy passage-v1 --allow ./documents`.
-This policy groups document blocks into at most 1,024-byte source slices, with
-explicit fallback for oversized blocks. Repeat the flag on resync; a policy change
-replaces current evidence even when source bytes are unchanged. Smaller passages
-can fit smaller evidence budgets but change lexical ranking and increase segment
-count. See [policy identity, boundaries and limitations](CAPABILITIES.md#ingestion-segment-policies).
+The default, `fixed-v1`, uses segments of at most 4,096 UTF-8 bytes. Opt in to
+`passage-v1` for a source when typical queries can find and use a self-contained
+paragraph or turn within 1,024 bytes. Keep `fixed-v1` when queries need a whole
+long message, depend on titles or headings elsewhere in the item, or mix both
+kinds of evidence. Smaller units can fit more evidence in a tight budget but
+may increase index size and slow sync and queries. On public LongMemEval-S,
+summed sync time rose from 1,373 to 2,129 s; a separate retrieval probe's median
+query time rose from 8.3 to 16.1 ms. Neither measures served latency.
+
+```sh
+./mousa -store local.sqlite sync --segment-policy passage-v1 --allow ./documents
+```
+
+Repeat the flag on every sync of that source. A policy change replaces current
+evidence even when source bytes are unchanged. See [policy identity, boundaries and limitations](CAPABILITIES.md#ingestion-segment-policies).
 
 The source-built BEIR evaluator exposes the same choice with
 `-segment-policy fixed-v1|passage-v1`; its default remains `fixed-v1`.
