@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/graydeon/mousa/internal/mousa"
 )
 
 // legacyActivationBackfillSQL projects only schema-9 activations proven by a
@@ -31,12 +33,13 @@ WHERE li.source_id = head.source_id AND li.item_id = head.item_id AND li.active 
   AND json_extract(CAST(a.record_json AS TEXT), '$.operation') = 'document'
   AND json_extract(CAST(o.record_json AS TEXT), '$.finished_at_usec') > json_extract(CAST(a.record_json AS TEXT), '$.received_at_usec')`
 
-// Migrate upgrades a schema-7, schema-8, or schema-9 store to the current schema in
+// Migrate upgrades a schema-7 through schema-10 store to the current schema in
 // place. The whole migration is one immediate transaction: the header still
 // names its old version on any failure, so a partial upgrade is impossible. A
 // store at the current version is a no-op; any older Mousa store keeps the
-// re-sync refusal; a missing file is never created.
-func Migrate(ctx context.Context, path string) error {
+// re-sync refusal; a missing file is never created. An upgrade requires
+// non-nil grants, which may be empty for a store without principals.
+func Migrate(ctx context.Context, path string, grants []mousa.GrantEvent) error {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return wrap(CodeInternal, "resolve database path", err)
@@ -46,7 +49,7 @@ func Migrate(ctx context.Context, path string) error {
 	} else if err != nil {
 		return wrap(CodeInternal, "stat database", err)
 	}
-	// Read-only preflight: exact application ID and the one migratable version
+	// Read-only preflight: check application ID, version and grant import
 	// before the file is opened writable at all.
 	preflight, err := connect(ctx, absolute, true)
 	if err != nil {
@@ -65,6 +68,9 @@ func Migrate(ctx context.Context, path string) error {
 	if version == schemaVersion {
 		return nil
 	}
+	if grants == nil {
+		return wrap(CodeInvalidRecord, "migrate store", errors.New("migration requires --principals FILE, or --offline for a store without principals"))
+	}
 	db, err := connect(ctx, absolute, false)
 	if err != nil {
 		return err
@@ -75,6 +81,11 @@ func Migrate(ctx context.Context, path string) error {
 		return startupError("acquire migration connection", err)
 	}
 	defer conn.Close()
+	// Keep local_items.activation_seq referencing log while replacing that
+	// table. Validate all foreign keys before committing the rebuilt schema.
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON`); err != nil {
+		return startupError("prepare log migration", err)
+	}
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return startupError("begin migration", err)
 	}
@@ -99,8 +110,7 @@ func Migrate(ctx context.Context, path string) error {
 	if version == schemaVersion {
 		return nil
 	}
-	// Nothing references log by name, and no triggers or views may exist;
-	// refuse before rebuilding rather than after.
+	// No unknown triggers or views may follow the rebuilt log.
 	var extras int
 	if err := conn.QueryRowContext(ctx,
 		`SELECT count(*) FROM sqlite_schema WHERE type IN ('trigger','view')`).Scan(&extras); err != nil {
@@ -109,9 +119,7 @@ func Migrate(ctx context.Context, path string) error {
 	if extras != 0 {
 		return integrity("migrate store", "store contains triggers or views")
 	}
-	// Schema 8 already carries paths; schema 7 still needs its path column
-	// and backfill before the shared log rebuild. Schema 9 keeps both its log
-	// and history tables byte for byte.
+	// Schema 8 already carries paths; schema 7 needs its path backfill.
 	statements := []string{}
 	if version < 9 {
 		if version == 7 {
@@ -122,27 +130,52 @@ func Migrate(ctx context.Context, path string) error {
 						WHERE n.source_id = local_items.source_id AND n.item_id = local_items.item_id)
 					THEN 'unsorted' ELSE item_id END`)
 		}
-		statements = append(statements,
-			`ALTER TABLE log RENAME TO log_old`,
-			`DROP INDEX log_source_kind_seq_idx`,
-			`DROP INDEX log_source_seq_idx`,
-			logSQL)
 		if version == 7 {
 			statements = append(statements, pathsSQL)
 		}
-		statements = append(statements,
-			historySQL,
-			`INSERT INTO log SELECT * FROM log_old ORDER BY seq`,
-			`DROP TABLE log_old`)
+		statements = append(statements, historySQL)
 	}
 	statements = append(statements,
-		`ALTER TABLE local_items ADD COLUMN activation_seq INTEGER REFERENCES log(seq) CHECK (activation_seq IS NULL OR (activation_seq > 0 AND active = 1))`,
-		legacyActivationBackfillSQL,
-		fmt.Sprintf("PRAGMA user_version = %d", schemaVersion))
+		`ALTER TABLE log RENAME TO log_old`,
+		`DROP INDEX log_source_kind_seq_idx`,
+		`DROP INDEX log_source_seq_idx`,
+		logSQL,
+		`INSERT INTO log SELECT * FROM log_old ORDER BY seq`,
+		`DROP TABLE log_old`,
+		grantsSQL)
+	if version < 10 {
+		statements = append(statements,
+			`ALTER TABLE local_items ADD COLUMN activation_seq INTEGER REFERENCES log(seq) CHECK (activation_seq IS NULL OR (activation_seq > 0 AND active = 1))`,
+			legacyActivationBackfillSQL)
+	}
 	for _, statement := range statements {
 		if _, err := conn.ExecContext(ctx, statement); err != nil {
 			return startupError("migrate store", err)
 		}
+	}
+	sets, err := readCollections(ctx, conn, "")
+	if err != nil {
+		return err
+	}
+	for _, set := range sets {
+		for _, id := range set.Sources {
+			if err := appendCollectionMember(ctx, conn, set.Name, id, mousa.EventOn, "migration"); err != nil {
+				return err
+			}
+		}
+	}
+	if err := appendGrants(ctx, conn, grants, "migration"); err != nil {
+		return err
+	}
+	var invalid int
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)`).Scan(&invalid); err != nil {
+		return startupError("check migration foreign keys", err)
+	}
+	if invalid != 0 {
+		return integrity("migrate store", "foreign key check failed")
+	}
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		return startupError("stamp migration", err)
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return startupError("commit migration", err)

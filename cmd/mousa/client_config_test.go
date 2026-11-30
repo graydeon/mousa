@@ -30,7 +30,10 @@ func TestAgentAddAndClientConfig(t *testing.T) {
 	// agent add creates the configuration, writes the token to a private
 	// file, and never prints it.
 	tokenFile := filepath.Join(dir, "codex.token")
-	out, err := cli(nil, "agent", "add", "codex", "--config", serveConfig, "--source", "memory", "--token-file", tokenFile)
+	agent := func(args ...string) (string, error) {
+		return cli(nil, append([]string{"-store", run.store, "agent"}, args...)...)
+	}
+	out, err := agent("add", "codex", "--config", serveConfig, "--source", "memory", "--token-file", tokenFile)
 	if err != nil {
 		t.Fatalf("agent add failed: %s", out)
 	}
@@ -45,7 +48,7 @@ func TestAgentAddAndClientConfig(t *testing.T) {
 		t.Fatalf("agent add --token-file printed the wrong thing: %s", out)
 	}
 	// Without --token-file the token is printed once.
-	out, err = cli(nil, "agent", "add", "devin", "--config", serveConfig, "--read", "memory")
+	out, err = agent("add", "devin", "--config", serveConfig, "--read", "source:memory")
 	var printed struct{ Token string }
 	if err != nil || json.Unmarshal([]byte(out), &printed) != nil || printed.Token == "" {
 		t.Fatalf("agent add did not print a token: %v %s", err, out)
@@ -54,12 +57,11 @@ func TestAgentAddAndClientConfig(t *testing.T) {
 	// leave the configuration as it was.
 	before, _ := os.ReadFile(serveConfig)
 	for _, args := range [][]string{
-		{"agent", "add", "codex", "--config", serveConfig, "--source", "memory"},
-		{"agent", "add", "../x", "--config", serveConfig, "--source", "memory"},
-		{"agent", "add", "grok", "--config", serveConfig, "--source", "memory", "--token-file", tokenFile},
-		{"agent", "add", "grok", "--config", serveConfig},
+		{"add", "codex", "--config", serveConfig, "--source", "memory"},
+		{"add", "../x", "--config", serveConfig, "--source", "memory"},
+		{"add", "reader", "--config", serveConfig, "--source", "memory", "--token-file", tokenFile},
 	} {
-		if out, err := cli(nil, args...); err == nil {
+		if out, err := agent(args...); err == nil {
 			t.Fatalf("%v should fail: %s", args, out)
 		}
 	}

@@ -51,34 +51,37 @@ type nativeConfig struct {
 }
 
 type nativePrincipalConfig struct {
-	ID           string   `json:"id"`
-	TokenSHA256  string   `json:"token_sha256"`
-	ReadSources  []string `json:"read_sources"`
-	WriteSources []string `json:"write_sources"`
-	Operator     bool     `json:"operator,omitzero"`
+	ID           string          `json:"id"`
+	TokenSHA256  string          `json:"token_sha256"`
+	ReadSources  json.RawMessage `json:"read_sources,omitempty"`
+	WriteSources json.RawMessage `json:"write_sources,omitempty"`
+	Operator     bool            `json:"operator,omitzero"`
 }
 
 type nativePrincipal struct {
-	id       string
-	verifier [32]byte
-	read     map[mousa.SourceID]bool
-	write    map[mousa.SourceID]bool
-	operator bool
+	id           string
+	verifier     [32]byte
+	operator     bool
+	legacyGrants bool
 }
 
 // loadNativeConfig reads the bounded daemon configuration and validates every
 // principal. Configuration problems are reported without echoing values.
 func loadNativeConfig(path string) ([]nativePrincipal, error) {
+	data, err := readNativeConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	return parseNativeConfig(data)
+}
+
+func readNativeConfig(path string) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, errors.New("cannot open serve configuration")
 	}
 	defer file.Close()
-	data, err := readBoundedInput(file, nativeMaxConfigBytes, "serve configuration")
-	if err != nil {
-		return nil, err
-	}
-	return parseNativeConfig(data)
+	return readBoundedInput(file, nativeMaxConfigBytes, "serve configuration")
 }
 
 // parseNativeConfig validates serve configuration bytes; agent add runs the
@@ -112,29 +115,10 @@ func parseNativeConfig(data []byte) ([]nativePrincipal, error) {
 			return nil, errors.New("serve configuration repeats a credential verifier")
 		}
 		verifiers[verifier] = true
-		principal := nativePrincipal{
+		principals = append(principals, nativePrincipal{
 			id: entry.ID, verifier: verifier, operator: entry.Operator,
-			read:  make(map[mousa.SourceID]bool, len(entry.ReadSources)),
-			write: make(map[mousa.SourceID]bool, len(entry.WriteSources)),
-		}
-		if len(entry.ReadSources)+len(entry.WriteSources) > nativeMaxGrantEntries {
-			return nil, errors.New("principal source grants exceed their bound")
-		}
-		for _, external := range entry.ReadSources {
-			source, err := streamSource(external)
-			if err != nil {
-				return nil, errors.New("principal read grant is not a valid source identifier")
-			}
-			principal.read[source.ID] = true
-		}
-		for _, external := range entry.WriteSources {
-			source, err := streamSource(external)
-			if err != nil {
-				return nil, errors.New("principal write grant is not a valid source identifier")
-			}
-			principal.write[source.ID] = true
-		}
-		principals = append(principals, principal)
+			legacyGrants: entry.ReadSources != nil || entry.WriteSources != nil,
+		})
 	}
 	return principals, nil
 }
@@ -283,7 +267,7 @@ type nativeRequest interface {
 // a bounded detached context so a client disconnect still persists the
 // attempt; when either cannot be recorded the service reports
 // coverage_unavailable until restart.
-func serveOperation[T nativeRequest](s *nativeService, operation mousa.RequestOperation, bodyLimit int64, handle func(context.Context, *nativePrincipal, mousa.RequestAdmission, *sqlite.Store, T) (any, mousa.RequestState, error)) http.HandlerFunc {
+func serveOperation[T nativeRequest](s *nativeService, operation mousa.RequestOperation, bodyLimit int64, handle func(context.Context, mousa.RequestAdmission, *sqlite.Store, T) (any, mousa.RequestState, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		received := time.Now().UnixMicro()
 		requestID := w.Header().Get("X-Mousa-Request-ID")
@@ -454,7 +438,7 @@ func serveOperation[T nativeRequest](s *nativeService, operation mousa.RequestOp
 				AtUsec: observation.AtUsec, DurationUsec: observation.DurationUsec, Attempt: observation.Attempt,
 			})
 		})
-		result, state, err := handle(ctx, principal, admission, observed, request)
+		result, state, err := handle(ctx, admission, observed, request)
 		if err != nil {
 			outcomeState, code, status, public := classifyServeError(err)
 			if !finish(outcomeState, code) {
@@ -676,7 +660,12 @@ func (s *nativeService) recheckTrail(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), nativeHandlerBound)
 	defer cancel()
-	result, err := s.store.RecheckTrailText(ctx, mousa.SourceTrailID(id), principal.read)
+	grants, err := s.store.CurrentGrants(ctx, principal.id)
+	if err != nil {
+		fail(http.StatusInternalServerError, "internal")
+		return
+	}
+	result, err := s.store.RecheckTrailText(ctx, mousa.SourceTrailID(id), grants.Read)
 	if err != nil {
 		if sqlite.IsCode(err, sqlite.CodeNotFound) {
 			fail(http.StatusNotFound, "not_found")
@@ -803,7 +792,7 @@ type nativeQueryResult struct {
 	Passages []mousa.Passage   `json:"passages"`
 }
 
-func (s *nativeService) handleQuery(ctx context.Context, principal *nativePrincipal, admission mousa.RequestAdmission, store *sqlite.Store, request nativeQuery) (any, mousa.RequestState, error) {
+func (s *nativeService) handleQuery(ctx context.Context, admission mousa.RequestAdmission, store *sqlite.Store, request nativeQuery) (any, mousa.RequestState, error) {
 	scope, err := scopeIDs(request.Scope)
 	if err != nil {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
@@ -824,7 +813,6 @@ func (s *nativeService) handleQuery(ctx context.Context, principal *nativePrinci
 		Mode:              mousa.QueryLexical,
 		Budget:            mousa.Budget{Unit: mousa.BudgetBytes, Limit: budget},
 		Limit:             request.Limit,
-		PermittedSources:  principal.read,
 		IncludeSuperseded: request.IncludeSuperseded,
 	}, admission)
 	if err != nil {
@@ -834,7 +822,7 @@ func (s *nativeService) handleQuery(ctx context.Context, principal *nativePrinci
 	return nativeQueryResult{Trail: queried.Trail.CallerView(), Passages: queried.Passages}, state, nil
 }
 
-func (s *nativeService) handleNote(ctx context.Context, principal *nativePrincipal, admission mousa.RequestAdmission, store *sqlite.Store, request nativeNote) (any, mousa.RequestState, error) {
+func (s *nativeService) handleNote(ctx context.Context, admission mousa.RequestAdmission, store *sqlite.Store, request nativeNote) (any, mousa.RequestState, error) {
 	if request.Scope.Source == "" || len(request.Scope.Sources) != 0 || request.Scope.Collection != "" {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
@@ -848,14 +836,15 @@ func (s *nativeService) handleNote(ctx context.Context, principal *nativePrincip
 	if err != nil {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
-	if !principal.write[source.ID] {
-		return nil, "", &nativeFailure{status: http.StatusForbidden, code: "source_denied"}
+	grants, err := writableSourceGrants(ctx, store, admission.Principal, source.ID)
+	if err != nil {
+		return nil, "", err
 	}
 	if request.Path != nil && !mousa.ValidPath(*request.Path) {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
 	text := []byte(request.Text)
-	note, created, err := store.RememberAdmitted(ctx, source.ID, text, request.Citations, request.Supersedes, principal.read, admission,
+	note, created, err := store.RememberAdmitted(ctx, source.ID, text, request.Citations, request.Supersedes, grants.Read, admission,
 		func(scoped *sqlite.Store, itemID string, createdAtUsec int64) error {
 			_, err := applyItem(ctx, scoped, source, itemInput{ID: itemID, Content: text, Captured: createdAtUsec, Path: request.Path, Actor: admission.Principal}, nil, mousa.TextSegmentNoteV1)
 			return err
@@ -870,7 +859,15 @@ func (s *nativeService) handleNote(ctx context.Context, principal *nativePrincip
 	return note, state, nil
 }
 
-func (s *nativeService) handleDocument(ctx context.Context, principal *nativePrincipal, admission mousa.RequestAdmission, store *sqlite.Store, request nativeDocument) (any, mousa.RequestState, error) {
+func writableSourceGrants(ctx context.Context, store *sqlite.Store, principal string, source mousa.SourceID) (sqlite.SourceGrants, error) {
+	grants, err := store.CurrentGrants(ctx, principal)
+	if err == nil && !grants.Write[source] {
+		err = &nativeFailure{status: http.StatusForbidden, code: "source_denied"}
+	}
+	return grants, err
+}
+
+func (s *nativeService) handleDocument(ctx context.Context, admission mousa.RequestAdmission, store *sqlite.Store, request nativeDocument) (any, mousa.RequestState, error) {
 	if request.Source == "" || len(request.Record) == 0 || len(request.Record) > maxItemRecordBytes {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
@@ -885,8 +882,8 @@ func (s *nativeService) handleDocument(ctx context.Context, principal *nativePri
 	if err != nil {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
-	if !principal.write[source.ID] {
-		return nil, "", &nativeFailure{status: http.StatusForbidden, code: "source_denied"}
+	if _, err := writableSourceGrants(ctx, store, admission.Principal, source.ID); err != nil {
+		return nil, "", err
 	}
 	record, err := decodeItemRecord(request.Record)
 	if err != nil {
@@ -927,7 +924,7 @@ func (s *nativeService) handleDocument(ctx context.Context, principal *nativePri
 // handleMove relocates one note, one document item, or a whole path prefix.
 // The move commits inside the same transaction as its outcome, like every
 // other served write.
-func (s *nativeService) handleMove(ctx context.Context, principal *nativePrincipal, admission mousa.RequestAdmission, store *sqlite.Store, request nativeMove) (any, mousa.RequestState, error) {
+func (s *nativeService) handleMove(ctx context.Context, admission mousa.RequestAdmission, store *sqlite.Store, request nativeMove) (any, mousa.RequestState, error) {
 	if request.Source == "" {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
@@ -935,8 +932,8 @@ func (s *nativeService) handleMove(ctx context.Context, principal *nativePrincip
 	if err != nil {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
-	if !principal.write[source.ID] {
-		return nil, "", &nativeFailure{status: http.StatusForbidden, code: "source_denied"}
+	if _, err := writableSourceGrants(ctx, store, admission.Principal, source.ID); err != nil {
+		return nil, "", err
 	}
 	selector := mousa.MoveSelector{ItemID: request.Item, Prefix: request.Prefix, To: request.To}
 	if request.Note != "" {
@@ -990,6 +987,12 @@ func serveCommand(ctx context.Context, storePath string, args []string) error {
 	store, err := sqlite.Open(ctx, canonical)
 	if err != nil {
 		return err
+	}
+	for _, principal := range principals {
+		if principal.legacyGrants {
+			fmt.Fprintln(os.Stderr, "mousa: read_sources and write_sources in the principal file are ignored")
+			break
+		}
 	}
 	// Resolve admissions an interrupted run left behind before announcing
 	// the listener; a parity disagreement refuses, never heals.

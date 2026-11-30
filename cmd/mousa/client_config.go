@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
+	"github.com/graydeon/mousa/internal/sqlite"
 )
 
 // The client configuration lets an agent run plain `mousa query` against a
@@ -139,37 +140,81 @@ func expandHarness(value string) (string, error) {
 }
 
 // agentCommand edits the serve configuration offline. It needs no store.
-func agentCommand(args []string) error {
-	if len(args) < 2 || args[0] != "add" {
-		return usageError{"agent takes: add <name> --config <file> --source <id>"}
+func agentCommand(ctx context.Context, storePath string, args []string) error {
+	if storePath == "" || len(args) < 2 || (args[0] != "add" && args[0] != "grant" && args[0] != "revoke") {
+		return usageError{"agent requires -store STORE and add, grant or revoke NAME"}
 	}
-	name := args[1]
-	flags := newCommandFlags("agent add")
-	configPath := flags.String("config", "", "serve configuration file (required); created if absent")
-	tokenFile := flags.String("token-file", "", "write the token to a new 0600 file instead of printing it")
-	operator := flags.Bool("operator", false, "let the principal read request history and the stage stream")
-	var read, write []string
-	flags.Func("source", "source the agent may read and write; repeatable", func(value string) error {
-		read, write = append(read, value), append(write, value)
+	op, name := args[0], args[1]
+	if !mousa.ValidPrincipalID(name) {
+		return usageError{nativePrincipalIDShape}
+	}
+	flags := newCommandFlags("agent " + op)
+	var configPath, tokenFile string
+	var operator bool
+	if op == "add" {
+		flags.StringVar(&configPath, "config", "", "serve configuration file (required); created if absent")
+		flags.StringVar(&tokenFile, "token-file", "", "write the token to a new 0600 file instead of printing it")
+		flags.BoolVar(&operator, "operator", false, "let the principal read request history and the stage stream")
+	}
+	state := mousa.EventOn
+	if op == "revoke" {
+		state = mousa.EventOff
+	}
+	var events []mousa.GrantEvent
+	seen := make(map[mousa.GrantEvent]bool)
+	add := func(target string, directions ...mousa.GrantDirection) error {
+		if _, _, err := mousa.ParseGrantTarget(target); err != nil {
+			return err
+		}
+		for _, direction := range directions {
+			event := mousa.GrantEvent{Principal: name, Direction: direction, Target: target, State: state}
+			if !seen[event] {
+				seen[event] = true
+				events = append(events, event)
+			}
+		}
 		return nil
+	}
+	all := flags.Bool("all", false, "read and write every source")
+	flags.Func("source", "read and write this source; repeatable", func(s string) error {
+		return add("source:"+s, mousa.GrantRead, mousa.GrantWrite)
 	})
-	flags.Func("read", "source the agent may only read; repeatable", func(value string) error {
-		read = append(read, value)
-		return nil
-	})
-	flags.Func("write", "source the agent may only write; repeatable", func(value string) error {
-		write = append(write, value)
-		return nil
-	})
+	flags.Func("read", "read grant target; repeatable", func(target string) error { return add(target, mousa.GrantRead) })
+	flags.Func("write", "write grant target; repeatable", func(target string) error { return add(target, mousa.GrantWrite) })
 	if err := flags.Parse(args[2:]); err != nil {
 		return usageError{err.Error()}
 	}
-	if *configPath == "" || len(flags.Args()) != 0 || len(read)+len(write) == 0 {
-		return usageError{"agent add requires <name> --config <file> and at least one --source, --read or --write"}
+	if *all {
+		if err := add("all", mousa.GrantRead, mousa.GrantWrite); err != nil {
+			return err
+		}
 	}
+	if flags.NArg() != 0 || (op == "add" && configPath == "") || (op != "add" && len(events) == 0) {
+		return usageError{"agent add requires --config FILE; grant and revoke require grant targets"}
+	}
+	if len(events) > nativeMaxGrantEntries {
+		return usageError{"too many grant targets"}
+	}
+	if op == "add" {
+		return addAgent(ctx, storePath, name, configPath, tokenFile, operator, events)
+	}
+	store, err := sqlite.Open(ctx, storePath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if err := store.SetGrants(ctx, events); err != nil {
+		return err
+	}
+	return emit(struct {
+		ID     string `json:"id"`
+		Events int    `json:"events"`
+	}{ID: name, Events: len(events)})
+}
 
+func addAgent(ctx context.Context, storePath, name, configPath, tokenFile string, operator bool, events []mousa.GrantEvent) error {
 	var config nativeConfig
-	existing, err := os.ReadFile(*configPath)
+	existing, err := os.ReadFile(configPath)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -185,44 +230,57 @@ func agentCommand(args []string) error {
 	sum := sha256.Sum256([]byte(token))
 	config.Principals = append(config.Principals, nativePrincipalConfig{
 		ID: name, TokenSHA256: hex.EncodeToString(sum[:]),
-		ReadSources: read, WriteSources: write, Operator: *operator,
+		Operator: operator,
 	})
 	updated, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return err
 	}
 	updated = append(updated, '\n')
-	// The same validation serve runs: a bad name, a repeated ID or a bad
-	// source fails here, before anything is written.
+	// A repeated ID or invalid credential fails before anything is written.
 	if _, err := parseNativeConfig(updated); err != nil {
 		return err
 	}
 
-	result := map[string]any{"id": name, "read_sources": read, "write_sources": write, "restart_serve": true}
-	if *tokenFile == "" {
+	store, err := sqlite.Open(ctx, storePath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	result := map[string]any{"id": name, "restart_serve": true}
+	wroteToken := false
+	defer func() {
+		if wroteToken {
+			_ = os.Remove(tokenFile)
+		}
+	}()
+	if tokenFile == "" {
 		result["token"] = token
 	} else {
 		// O_EXCL: never replace an existing credential file.
-		file, err := os.OpenFile(*tokenFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		file, err := os.OpenFile(tokenFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
 			return fmt.Errorf("cannot create token file: %w", err)
 		}
+		wroteToken = true
 		_, writeErr := file.WriteString(token + "\n")
 		if closeErr := file.Close(); writeErr != nil || closeErr != nil {
-			os.Remove(*tokenFile)
 			return errors.New("cannot write token file")
 		}
-		result["token_file"] = *tokenFile
+		result["token_file"] = tokenFile
 	}
-	if err := replaceFile(*configPath, updated); err != nil {
-		if *tokenFile != "" {
-			os.Remove(*tokenFile)
-		}
+	if err := store.AddAgentGrants(ctx, name, events); err != nil {
 		return err
 	}
-	encoder := json.NewEncoder(os.Stdout)
-	encoder.SetIndent("", "  ")
-	return encoder.Encode(result)
+	if err := replaceFile(configPath, updated); err != nil {
+		return err
+	}
+	wroteToken = false
+	if len(events) == 0 {
+		fmt.Fprintln(os.Stderr, "Agent has no grants.")
+	}
+	return emit(result)
 }
 
 // replaceFile swaps in new contents by rename so serve never reads half a file.

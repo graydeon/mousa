@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/graydeon/mousa/internal/sqlite"
 )
 
 // The serve tests run the real built daemon and the real CLI against a real
@@ -29,6 +31,22 @@ type daemonHandle struct {
 	cmd    *exec.Cmd
 	url    string
 	stderr *bytes.Buffer
+}
+
+func seedTestGrants(t *testing.T, storePath, configPath string) {
+	t.Helper()
+	events, err := legacyGrants(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := sqlite.Open(t.Context(), storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.SetGrants(t.Context(), events); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // startDaemon runs `mousa serve` on an ephemeral loopback port and reads the
@@ -229,6 +247,7 @@ func TestServeCLIAndSourceGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	seedTestGrants(t, run.store, configPath)
 	daemon := startDaemon(t, run.store, configPath)
 	endpoint := daemon.url
 

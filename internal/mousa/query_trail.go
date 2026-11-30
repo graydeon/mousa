@@ -238,6 +238,7 @@ type CallerTrail struct {
 	Abstention   *Abstention          `json:"abstention,omitempty"`
 	Candidates   *[]Candidate         `json:"candidates,omitempty"`
 	ID           SourceTrailID        `json:"id"`
+	NotGranted   int                  `json:"not_granted,omitzero"`
 	Packing      *Packing             `json:"packing,omitempty"`
 	Request      TrailRequest         `json:"request"`
 	ResultSHA256 SHA256               `json:"result_sha256"`
@@ -293,6 +294,10 @@ func (trail Trail) CallerView() CallerTrail {
 		}
 	}
 	for _, source := range trail.Sources {
+		if source.NotGranted() {
+			view.NotGranted++
+			continue
+		}
 		decision := CallerSource{Outcome: source.Outcome, SourceID: source.SourceID}
 		if source.Outcome == "allow" {
 			decision.Access = source.Access
@@ -301,6 +306,12 @@ func (trail Trail) CallerView() CallerTrail {
 			decision.Reasons = source.Reasons
 		}
 		view.Sources = append(view.Sources, decision)
+	}
+	if view.NotGranted != 0 {
+		view.Request.Scope.Sources = make([]SourceID, 0, len(view.Sources))
+		for _, source := range view.Sources {
+			view.Request.Scope.Sources = append(view.Request.Scope.Sources, source.SourceID)
+		}
 	}
 	return view
 }
@@ -362,22 +373,35 @@ func canonicalTrailJSON(value any) ([]byte, error) {
 func (trail Trail) resultDigest() (SHA256, error) {
 	request := trail.Request
 	request.Caller, request.Purpose, request.RequestID, request.RequestedAtUsec = "", "", "", 0
-	sources := slices.Clone(trail.Sources)
-	for i, source := range sources {
+	sources := make([]SourceDecision, 0, len(trail.Sources))
+	notGranted := 0
+	for _, source := range trail.Sources {
+		if source.NotGranted() {
+			notGranted++
+			continue
+		}
 		if source.Outcome == "deny" {
-			sources[i] = SourceDecision{Outcome: source.Outcome, SourceID: source.SourceID}
+			source = SourceDecision{Outcome: source.Outcome, SourceID: source.SourceID}
+		}
+		sources = append(sources, source)
+	}
+	if notGranted != 0 {
+		request.Scope.Sources = make([]SourceID, 0, len(sources))
+		for _, source := range sources {
+			request.Scope.Sources = append(request.Scope.Sources, source.SourceID)
 		}
 	}
 	data, err := canonicalTrailJSON(struct {
 		Abstention   *Abstention          `json:"abstention,omitempty"`
 		Candidates   []Candidate          `json:"candidates,omitzero"`
+		NotGranted   int                  `json:"not_granted,omitzero"`
 		Packing      *Packing             `json:"packing,omitempty"`
 		Request      TrailRequest         `json:"request"`
 		Retrieval    *Retrieval           `json:"retrieval,omitempty"`
 		Schema       string               `json:"schema"`
 		Sources      []SourceDecision     `json:"sources"`
 		Supersession []SupersessionEffect `json:"supersession,omitempty"`
-	}{trail.Abstention, trail.Candidates, trail.Packing, request, trail.Retrieval, trail.Schema, sources, trail.Supersession})
+	}{trail.Abstention, trail.Candidates, notGranted, trail.Packing, request, trail.Retrieval, trail.Schema, sources, trail.Supersession})
 	return SHA256(sha256.Sum256(data)), err
 }
 
@@ -462,6 +486,9 @@ func (trail Trail) validate() error {
 		if source.SourceID != trail.Request.Scope.Sources[i] {
 			return errors.New("trail decision is out of scope or order")
 		}
+		if source.NotGranted() && trail.Request.Scope.Kind != "collection" {
+			return errors.New("not_granted requires a collection scope")
+		}
 		if err := source.validate(trail.AsOf); err != nil {
 			return fmt.Errorf("trail decision %s: %w", source.SourceID, err)
 		}
@@ -482,7 +509,19 @@ func (trail Trail) validate() error {
 	return trail.validateRetrieval(allowed)
 }
 
+const ReasonNotGranted = "not_granted"
+
+func (source SourceDecision) NotGranted() bool {
+	return len(source.Reasons) == 1 && source.Reasons[0] == ReasonNotGranted
+}
+
 func (source SourceDecision) validate(asOf uint64) error {
+	if source.NotGranted() {
+		if source.Outcome != "deny" || source.Access != "" || source.AccessEventID != nil || source.WithdrawalID != nil || source.Head != nil {
+			return errors.New("ungranted source cannot disclose access or a head")
+		}
+		return nil
+	}
 	lifecycle := ""
 	switch {
 	case slices.Contains(source.Reasons, "unknown_source"):

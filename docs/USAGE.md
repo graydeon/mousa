@@ -134,8 +134,9 @@ without writing. This is an owner interface, not a way to retrieve historical te
 Use `recheck --trail TRAIL_ID` to check whether its evidence is still current;
 a served store requires `--text`.
 The caller view carried by a served query reply omits `as_of`,
-head sequence numbers, branch drop counts, and denied-source details other than
-`source_id` and `outcome`.
+head sequence numbers and branch drop counts. For collection members outside
+the caller's grants it shows only a `not_granted` count, not their IDs.
+Other denied source decisions show only `source_id` and `outcome`.
 
 Use `./mousa -store STORE trail list [--source ID] [--segment ID] [--since SEQ]`
 to stream owner-visible trail metadata as JSONL without writing. Each line
@@ -156,7 +157,7 @@ excludes log entries at or before the supplied sequence. Filters combine.
 ./mousa -store local.sqlite collection remove --source dispatch fleet
 ```
 
-Add and remove are idempotent. Add requires an existing source and accepts a
+Add and remove are idempotent and log each membership change. Add requires an existing source and accepts a
 directory argument in place of `--source`. Collection names are lowercase,
 start with a letter or digit, and may include digits, dots, hyphens, and
 underscores (up to 64 characters). Collections and explicit lists hold at
@@ -164,8 +165,9 @@ most 128 sources. Empty collections return an empty audited result.
 
 The trail records the resolved source IDs and each access decision. BM25
 uses only the statistics of the candidate's source ancestry, and a shard
-is searched only when every source in it allows retrieval. A collection
-does not grant access.
+is searched only when every source in it allows retrieval. A collection grants
+no access by itself. A served collection query searches only members the
+caller may read, and reports the number excluded by its grants.
 
 When a query's eligible ancestry spans more than one shard, each shard
 still proposes its top hits by its own BM25, and every proposal is
@@ -194,13 +196,14 @@ open the source read-only, return JSON `record_counts` on success, and fail
 with a non-zero exit on damage. Whole-store verification checks an isolated
 SQLite page copy because the FTS5 integrity command requires write permission.
 
-A store written by a schema-7, schema-8, or schema-9 binary is refused on
-open with a hint to run `./mousa -store STORE migrate`. Migration rewrites the
-store in place to schema 10; stop any daemon holding it first and keep a
-verified backup. It preserves every note, citation, trail and request record,
-and prints `{"schema": 10}`; run `verify` afterwards. Stores older than schema 7
-are still refused without modification and must be rebuilt by re-syncing
-from their sources.
+A store written by a schema-7 through schema-10 binary must be migrated
+before use. Stop any daemon using the store and keep a verified backup.
+For a served store, run `./mousa -store STORE migrate --principals PRINCIPALS.json`
+to preserve existing grants. For a store without principals, use
+`./mousa -store STORE migrate --offline`. Migration logs existing collection
+membership and imported grants, preserves notes, citations, trails and request
+history, and prints `{"schema": 11}`. Run `verify` afterwards. Stores older
+than schema 7 must be rebuilt by re-syncing.
 
 For signed log prefixes, see [signed checkpoints](CHECKPOINTS.md).
 
@@ -480,10 +483,9 @@ embedded dashboard over loopback HTTP only. It is a separate opt-in surface
 for local automation: the offline CLI keeps working unchanged on stores
 that are not served.
 
-A served store must be created by this binary's current schema. Every command
-refuses a store written by an earlier Mousa schema **without modifying it** —
-there is no migration. To roll back, keep using the prior binary against the
-prior store; to serve, create a fresh store and re-sync it from its sources.
+A served store must use the current schema. To upgrade an older supported
+store, migrate it with its principal file before starting `serve`. To roll
+back across a schema change, use the prior binary with a pre-migration backup.
 
 ### Sources and credentials
 
@@ -501,15 +503,31 @@ writes the token to a new private file:
 
 ```sh
 mkdir -p ~/.config/mousa/tokens
-./mousa agent add codex --config PRINCIPALS.json --source memory --source inspection-notes --token-file ~/.config/mousa/tokens/codex
-./mousa agent add reader --config PRINCIPALS.json --read inspection-notes --token-file ~/.config/mousa/tokens/reader
-./mousa agent add monitor --config PRINCIPALS.json --read memory --operator --token-file ~/.config/mousa/tokens/monitor
+./mousa -store STORE agent add writer --config PRINCIPALS.json --source memory --token-file ~/.config/mousa/tokens/writer
+./mousa -store STORE agent add reader --config PRINCIPALS.json --read source:inspection-notes --token-file ~/.config/mousa/tokens/reader
+./mousa -store STORE agent add monitor --config PRINCIPALS.json --operator --token-file ~/.config/mousa/tokens/monitor
 ```
 
-`--source` grants read and write; `--read` and `--write` grant one direction.
+New agents have no grants unless requested. `--source ID` grants read and write.
+`--read TARGET` and `--write TARGET` accept `source:ID`, `collection:NAME` or
+`all`. `--all` grants both directions on every current and future source.
+Collection grants follow membership changes. All grants still require the
+source's own access decision to allow retrieval.
+
+Change grants directly on the store. They take effect on the next request
+without restarting `serve`. Revoking one grant does not remove access supplied
+by another grant.
+
+```sh
+./mousa -store STORE agent grant reader --read collection:fleet
+./mousa -store STORE agent revoke reader --read source:inspection-notes
+```
+
 Without `--token-file` the token is printed once in the JSON result, for a
 secret manager. Raw tokens never enter the config, the store, or the log.
-`serve` reads the config at startup, so restart it after adding an agent.
+`serve` reads credentials at startup, so restart it after adding an agent.
+After migration `serve` ignores any `read_sources` and `write_sources` fields
+left in the principal file and warns once at startup.
 
 `operator` grants metadata-only monitor reads and never bypasses per-source
 read or write denial. A nonoperator principal gets a denied outcome for

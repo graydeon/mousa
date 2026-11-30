@@ -29,6 +29,8 @@ const logRecordSQL = `SELECT l.seq, l.kind, l.record_id, l.source_id, l.leaf_has
   CASE l.kind
     WHEN 'request_admission' THEN (SELECT record_json FROM request_admissions WHERE id = l.record_id)
     WHEN 'request_outcome' THEN (SELECT record_json FROM request_outcomes WHERE id = l.record_id)
+    WHEN 'grant' THEN (SELECT record_json FROM grant_events WHERE id = l.record_id)
+    WHEN 'collection_member' THEN (SELECT record_json FROM collection_member_events WHERE id = l.record_id)
     ELSE coalesce(r.record_json, a.record_json, i.record_json, w.record_json, n.record_json, t.record_json, p.record_json, h.record_json)
   END,
   coalesce(r.source_id, a.source_id, i.source_id, w.source_id, n.source_id, p.source_id, h.source_id)
@@ -71,6 +73,7 @@ func verifyLog(ctx context.Context, db *sql.DB, histories pathHistories) (map[st
 	defer rows.Close()
 	counts := make(map[string]int64)
 	accessTimes := make(map[mousa.SourceID]int64)
+	members := make(map[collectionMember]bool)
 	itemHeads := make(map[localItemKey]localItemHead)
 	var lastChange mousa.ItemChange
 	var want int64 = 1
@@ -99,6 +102,23 @@ func verifyLog(ctx context.Context, db *sql.DB, histories pathHistories) (map[st
 				return nil, integrity("verify log", fmt.Sprintf("seq %d: access event times do not increase", seq))
 			}
 			accessTimes[event.SourceID] = event.OccurredAtUsec
+		}
+		switch kind {
+		case mousa.LogKindGrant:
+			if _, err := mousa.DecodePermissionEvent[mousa.GrantEvent](record); err != nil || !validPermissionEventID(recordID, record) {
+				return nil, integrity("verify log", fmt.Sprintf("seq %d: invalid grant event", seq))
+			}
+		case mousa.LogKindCollectionMember:
+			event, err := mousa.DecodePermissionEvent[mousa.CollectionMemberEvent](record)
+			if err != nil || !validPermissionEventID(recordID, record) {
+				return nil, integrity("verify log", fmt.Sprintf("seq %d: invalid collection member event", seq))
+			}
+			key := collectionMember{event.Collection, event.SourceID}
+			if event.State == mousa.EventOn {
+				members[key] = true
+			} else {
+				delete(members, key)
+			}
 		}
 		if kind == mousa.LogKindItemChange {
 			change, err := readItemChange(uint64(seq), recordID, sourceID, record)
@@ -177,6 +197,9 @@ func verifyLog(ctx context.Context, db *sql.DB, histories pathHistories) (map[st
 		}
 	}
 	if err := verifyNoteRows(ctx, tx); err != nil {
+		return nil, err
+	}
+	if err := verifyCollectionMembers(ctx, tx, members); err != nil {
 		return nil, err
 	}
 	if err := verifyItemChangeHeads(ctx, tx, itemHeads); err != nil {

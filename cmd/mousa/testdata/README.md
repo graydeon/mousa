@@ -111,3 +111,12 @@ gzip using a zero modification time:
 
 No token, client configuration, host-specific path, or live endpoint is part
 of the fixture.
+
+## Schema-10 fixture
+
+`schema10_fixture.sqlite.gz` is the synthetic schema-9 fixture upgraded by
+the schema-10 binary at `79a33b6`. It retains its note with a citation,
+query trails, request history, and restored document activation. The same
+binary also ran `access --source second --create allow`, `collection create
+sample`, and `collection add --source second sample` before compression
+with `gzip -n`. No principal or token is stored in the fixture.

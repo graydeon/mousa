@@ -108,7 +108,11 @@ func EncodeAccessEvent(event AccessEvent) ([]byte, error) {
 	if err := event.Validate(); err != nil {
 		return nil, err
 	}
-	data, err := encodeJSONContract(accessEventWire{event.Access, event.Actor, event.ID, event.OccurredAtUsec, event.Schema, event.SourceID}, "access event")
+	return encodeEvent(accessEventWire{event.Access, event.Actor, event.ID, event.OccurredAtUsec, event.Schema, event.SourceID})
+}
+
+func encodeEvent(wire any) ([]byte, error) {
+	data, err := encodeJSONContract(wire, "log event")
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +169,8 @@ const (
 	LogKindIngestReceipt    = "ingest_receipt"
 	LogKindAccessEvent      = "access_event"
 	LogKindSourceWithdrawal = "source_withdrawal"
+	LogKindGrant            = "grant"
+	LogKindCollectionMember = "collection_member"
 )
 
 // LogLeafHash is the RFC 6962 leaf hash of one record: SHA-256 over 0x00 then the record's

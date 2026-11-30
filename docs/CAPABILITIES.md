@@ -39,7 +39,8 @@ binary, until the scale probe passes at both sizes.
 | Item paths and moves | Yes | `remember --path`, JSONL record `path`, `move --note|--item|--prefix --to`; `POST /v1/moves` on a served store | Validated lowercase paths, `unsorted` default for notes, literal legacy item IDs preserved, atomic `path_move` log leaves, no-op and denied enforcement, monitor move detail |
 | Note supersession | Yes | `remember --supersedes NOTE` (repeatable), `query --include-superseded`; native `supersedes`, `include_superseded` | Immutable same-source edges, default exclusion with include marking, verified trail effects, export/import in any line order |
 | Embedding inference, answer generation | No | No | Not implemented |
-| Loopback JSON request service | Yes | Opt-in `serve --config FILE`; `agent add NAME --config FILE --source ID`; client by `-endpoint`, `MOUSA_ENDPOINT` or client configuration, token by `MOUSA_TOKEN`, `token_file` or `token_command` | Durable admission/outcome per request including unauthorized and canceled attempts, typed errors with request IDs, verified operator history and detail, unknown-outcome transport failures; see [Local served store](USAGE.md#local-served-store-opt-in) |
+| Loopback JSON request service | Yes | Opt-in `serve --config FILE`; `agent add NAME --config FILE` mints a credential; no access by default | Durable admission/outcome per request, typed errors with request IDs, and operator history; see [Local served store](USAGE.md#local-served-store-opt-in) |
+| Agent grants and collection membership | Yes | `agent grant` and `agent revoke` accept read and write grants on a source, a collection, or `all`; `collection add` and `collection remove` change membership | Changes are logged and take effect on the next served request. Collection queries report ungranted members only as a count. |
 | Live stage stream and dashboard | Yes | `GET /v1/events`, `GET /` | Bounded frame ring with explicit gap on overflow/restart, `Last-Event-ID` resume without silent misses, operator-only, measured stage timings that are not archived; reconnects read verified history |
 | Public ingress, multi-tenant serving, remote automation relay | No | No | Not implemented; `serve` binds loopback only |
 | Stable SDK, general connectors, public pairing relay | No supported interface | No | Not implemented as supported interfaces |
@@ -224,10 +225,10 @@ text unchanged.
 
 A store has one schema. Mousa marks it in the SQLite header (`application_id`
 and `user_version`) and checks that header before it reads or verifies any record.
-The current schema is 10. A store written by schema 7, 8 or 9 is refused on
+The current schema is 11. A store written by schema 7 through 10 is refused on
 open with an `incompatible_schema` error that names `mousa migrate`; that
 command upgrades the store in place inside one transaction, preserving notes,
-note citations, query trails and request history, prints `{"schema": 10}`,
+note citations, query trails and request history, prints `{"schema": 11}`,
 and `verify` confirms the result. Stores older than schema 7 are refused
 without a migration path. Export notes
 with the old binary before creating a new store, then import them under the

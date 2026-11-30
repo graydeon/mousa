@@ -30,6 +30,11 @@ func stagedStore(t *testing.T) (string, mousa.SourceID) {
 	if _, _, err := s.SetSourceAccess(t.Context(), a, mousa.SourceAccessAllow, "test"); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.SetGrants(t.Context(), []mousa.GrantEvent{
+		{Principal: "audit-test", Direction: mousa.GrantRead, State: mousa.EventOn, Target: "all"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}

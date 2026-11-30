@@ -22,7 +22,7 @@ func TestServeStagesOnAnOldStore(t *testing.T) {
 	fixture := schema9Fixture(t)
 	run := testRun{t: t, binary: cliBinary, store: fixture}
 	_, oldTrail := schema9RestoredActivationProof(t, fixture)
-	run.run(false, "migrate")
+	run.run(false, "migrate", "--offline")
 	if _, err := os.Stat(fixture + ".stage"); !os.IsNotExist(err) {
 		t.Fatalf("offline commands created a stage file: %v", err)
 	}
@@ -33,6 +33,7 @@ func TestServeStagesOnAnOldStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	journal := filepath.Join(t.TempDir(), "checkpoints.jsonl")
+	seedTestGrants(t, fixture, configPath)
 	daemon := startDaemon(t, fixture, configPath)
 
 	code, out, stderr := runEndpoint(t, daemon.url, token, "", "query", "--source", "fixture-docs", "fixture document")

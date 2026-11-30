@@ -246,6 +246,7 @@ func TestRevisionHistoryTamper(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	seedTestGrants(t, run.store, configPath)
 	daemon := startDaemonFlags(t, run.store, configPath, "--open-monitor")
 	status, header, data := postNative(t, daemon.url+"/v1/documents", writerToken,
 		[]byte(`{"source":"docs","record":{"id":"doc","text":"Otters guard their caches."}}`))
@@ -305,6 +306,7 @@ func TestServedRevisionHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	seedTestGrants(t, run.store, configPath)
 	daemon := startDaemonFlags(t, run.store, configPath, "--open-monitor")
 	endpoint := daemon.url
 	docURL := endpoint + "/v1/documents"
@@ -625,9 +627,9 @@ func TestMigrateSchema8(t *testing.T) {
 	if !strings.Contains(stderr, "incompatible_schema") || !strings.Contains(stderr, "mousa migrate") {
 		t.Fatalf("verify on schema 8 stderr = %q", stderr)
 	}
-	_, migrated := run.run(false, "migrate")
-	if migrated["schema"] != float64(10) {
-		t.Fatalf("migrate = %v, want schema 10", migrated)
+	_, migrated := run.run(false, "migrate", "--offline")
+	if migrated["schema"] != float64(11) {
+		t.Fatalf("migrate = %v, want schema 11", migrated)
 	}
 	run.run(false, "verify")
 

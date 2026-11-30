@@ -59,7 +59,7 @@ by the schema uses `[]` when it has no elements.
 | Request | `budget` object, `caller` and `request_id` nonempty strings, `limit` integer 1 through 200, `mode` string `lexical`, `requested_at_usec` positive integer, `scope` object, `texts` array of one to four distinct strings of 1 through 4096 UTF-8 bytes each. Optional `purpose` string and `include_superseded` boolean. |
 | Budget | `limit` positive integer, `unit` string `bytes`. |
 | Scope | `kind` string `source`, `list` or `collection`, `sources` array of resolved source IDs. `source` has exactly one ID and `list` has at least one. `collection` can have zero and requires `name`; other kinds omit it. Names have 1 through 64 ASCII characters, starting with a lowercase letter or digit and then allowing those characters and `.`, `_`, and `-`. All scopes have at most 128 IDs in strictly increasing byte order with no zero ID. |
-| Source decision | `access` string `default`, `allow` or `deny`, `outcome` string `allow` or `deny`, `reasons` array of strings, `source_id` ID. Optional `access_event_id` ID, `head` object, `withdrawal_id` ID. |
+| Source decision | `outcome` string `allow` or `deny`, `reasons` array of strings, `source_id` ID. `access` string `default`, `allow` or `deny` except for `not_granted`. Optional `access_event_id` ID, `head` object, `withdrawal_id` ID. |
 | Source head | `leaf_sha256` nonzero digest, `seq` positive log sequence number at most `as_of`. |
 | Retrieval | `branches` array of branch objects, optional `fusion` and `tier` strings. |
 | Branch | `dropped_not_allowed`, `dropped_unknown` and `proposed` counts, `kind` string `lexical`, `scoring` string, `term_policy` string `original` or `dedup`, `terms` array of nonempty strings, `text` zero-based request text index. Optional `shared_bm25` object. |
@@ -81,6 +81,11 @@ recorded. Append `access_default` for `default`
 or `access_denied` for `deny`. A nonempty reason list denies access and
 omits the head. If the list would be empty, allow access with the sole
 reason `allow` and include the head.
+
+For a served collection query, a member outside the caller's read grants has
+outcome `deny` and only the reason `not_granted`. Its decision has no `access`,
+`access_event_id`, `withdrawal_id` or `head`. The caller view omits that member
+from both source lists and reports the count in `not_granted`.
 
 When no source is allowed, omit `candidates`, `packing`, `retrieval` and
 `supersession`. An empty scope still has `"sources":[]` at both the trail
@@ -106,6 +111,9 @@ rules, including retaining `"candidates":[]` for an allowed query with no
 hits. Remove `caller`, `purpose`, `request_id` and `requested_at_usec`
 from the digest's request object. Each denied source contributes only its
 `outcome` and `source_id`. Copy allowed source decisions in full.
+For `not_granted` decisions, omit their IDs from the request's scope and omit
+their decisions from `sources`. Add their positive count as `not_granted`
+on the digest object instead.
 
 Then compute `id` as SHA-256 of the canonical trail object without the
 `id` field, including the computed `result_sha256`. Both digests use the

@@ -23,13 +23,17 @@ var pathsSQL string
 //go:embed history.sql
 var historySQL string
 
+//go:embed grants.sql
+var grantsSQL string
+
 const (
 	// applicationID ("MOSA" in the SQLite header) marks a store written with schema.sql.
 	applicationID = 0x4D4F5341
 	// preReworkApplicationID ("MOUS") marks a store written by the earlier numbered migrations.
 	preReworkApplicationID = 0x4D4F5553
 	// schemaVersion is stored in user_version. A store at any other version is refused.
-	schemaVersion = 10
+	SchemaVersion = 11
+	schemaVersion = SchemaVersion
 	// migratableVersion is the oldest version `mousa migrate` upgrades in place.
 	migratableVersion = 7
 )
@@ -41,6 +45,7 @@ var errResyncRequired = errors.New("store was written by an earlier Mousa schema
 var requiredObjects = []string{
 	"index:access_events_source_id_idx",
 	"index:artifacts_observation_id_idx",
+	"index:grant_events_principal_idx",
 	"index:ingest_receipts_source_id_idx",
 	"index:lexical_scopes_first_source_idx",
 	"index:local_items_active_representation_idx",
@@ -56,8 +61,10 @@ var requiredObjects = []string{
 	"index:source_withdrawals_source_id_idx",
 	"table:access_events",
 	"table:artifacts",
+	"table:collection_member_events",
 	"table:collection_sources",
 	"table:collections",
+	"table:grant_events",
 	"table:ingest_gaps",
 	"table:ingest_receipts",
 	"table:item_changes",
@@ -153,7 +160,7 @@ func createSchema(ctx context.Context, db *sql.DB) error {
 			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
 	}()
-	statements := schemaSQL + logSQL + pathsSQL + historySQL + fmt.Sprintf("\nPRAGMA application_id = %d;\nPRAGMA user_version = %d;\n", applicationID, schemaVersion)
+	statements := schemaSQL + logSQL + pathsSQL + historySQL + grantsSQL + fmt.Sprintf("\nPRAGMA application_id = %d;\nPRAGMA user_version = %d;\n", applicationID, schemaVersion)
 	if _, err := conn.ExecContext(ctx, statements); err != nil {
 		return startupError("apply schema", err)
 	}

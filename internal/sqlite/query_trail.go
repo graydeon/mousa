@@ -454,6 +454,11 @@ func checkTrailLookups(ctx context.Context, q queryer, trail mousa.Trail) error 
 }
 
 func checkTrailSource(ctx context.Context, q queryer, asOf uint64, source mousa.SourceDecision) error {
+	if source.NotGranted() {
+		// Grant authorization evidence belongs to the future principal
+		// section, not to the source access history.
+		return nil
+	}
 	id := source.SourceID
 	var eventID, leaf []byte
 	err := q.QueryRowContext(ctx, `SELECT record_id, leaf_hash FROM log

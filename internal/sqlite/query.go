@@ -83,14 +83,8 @@ func (store *Store) query(ctx context.Context, request mousa.QueryRequest, admis
 	if err := req.Validate(); err != nil {
 		return mousa.QueryResult{}, wrap(CodeInvalidQuery, "query", err)
 	}
-	// Served callers see only the note lineage their own read grants could
-	// resolve; direct reads keep the full durable citation record.
-	var noteGrants map[mousa.SourceID]bool
-	if admission != nil {
-		noteGrants = request.PermittedSources
-	}
 	for attempt := 1; attempt <= 2; attempt++ {
-		result, err := store.queryReadThenWrite(ctx, req, request.PermittedSources, noteGrants, admission)
+		result, err := store.queryReadThenWrite(ctx, req, request.PermittedSources, admission)
 		if !errors.Is(err, errQueryHeadMoved) {
 			return result, err
 		}
@@ -101,7 +95,7 @@ func (store *Store) query(ctx context.Context, request mousa.QueryRequest, admis
 	var result mousa.QueryResult
 	err := store.writeImmediate(ctx, "query and append trail", func(conn *sql.Conn) error {
 		var err error
-		result, err = store.querySnapshot(ctx, conn, req, request.PermittedSources, noteGrants)
+		result, err = store.querySnapshot(ctx, conn, req, request.PermittedSources, admission)
 		if err != nil {
 			return err
 		}
@@ -116,8 +110,8 @@ func (store *Store) query(ctx context.Context, request mousa.QueryRequest, admis
 	return result, nil
 }
 
-func (store *Store) queryReadThenWrite(ctx context.Context, req mousa.TrailRequest, grants, noteGrants map[mousa.SourceID]bool, admission *mousa.RequestAdmission) (mousa.QueryResult, error) {
-	result, err := store.readQuerySnapshot(ctx, req, grants, noteGrants)
+func (store *Store) queryReadThenWrite(ctx context.Context, req mousa.TrailRequest, grants map[mousa.SourceID]bool, admission *mousa.RequestAdmission) (mousa.QueryResult, error) {
+	result, err := store.readQuerySnapshot(ctx, req, grants, admission)
 	if err != nil {
 		return mousa.QueryResult{}, err
 	}
@@ -150,7 +144,7 @@ func finishTrailOutcome(ctx context.Context, conn *sql.Conn, admission *mousa.Re
 	return finishRequest(ctx, conn, *admission, state, code, mousa.RequestEvidence{TrailID: &trail.ID})
 }
 
-func (store *Store) readQuerySnapshot(ctx context.Context, req mousa.TrailRequest, grants, noteGrants map[mousa.SourceID]bool) (mousa.QueryResult, error) {
+func (store *Store) readQuerySnapshot(ctx context.Context, req mousa.TrailRequest, grants map[mousa.SourceID]bool, admission *mousa.RequestAdmission) (mousa.QueryResult, error) {
 	finishQueue := store.StartStage(mousa.StageQueue)
 	// Snapshots read on the read-only pool, so concurrent queries do not
 	// wait for the single write connection or for each other.
@@ -160,7 +154,7 @@ func (store *Store) readQuerySnapshot(ctx context.Context, req mousa.TrailReques
 		return mousa.QueryResult{}, classify("begin query snapshot", err)
 	}
 	defer tx.Rollback()
-	result, err := store.querySnapshot(ctx, tx, req, grants, noteGrants)
+	result, err := store.querySnapshot(ctx, tx, req, grants, admission)
 	if err != nil {
 		return mousa.QueryResult{}, err
 	}
@@ -170,10 +164,19 @@ func (store *Store) readQuerySnapshot(ctx context.Context, req mousa.TrailReques
 	return result, nil
 }
 
-func (store *Store) querySnapshot(ctx context.Context, q queryer, req mousa.TrailRequest, grants, noteGrants map[mousa.SourceID]bool) (mousa.QueryResult, error) {
+func (store *Store) querySnapshot(ctx context.Context, q queryer, req mousa.TrailRequest, grants map[mousa.SourceID]bool, admission *mousa.RequestAdmission) (mousa.QueryResult, error) {
 	// The access stage covers scope resolution, grant checks, and each
 	// source's verified access decision — the reads that gate evidence.
 	finishAccess := store.StartStage(mousa.StageAccess)
+	var noteGrants map[mousa.SourceID]bool
+	if admission != nil {
+		effective, err := currentGrants(ctx, q, admission.Principal)
+		if err != nil {
+			finishAccess(err)
+			return mousa.QueryResult{}, err
+		}
+		grants, noteGrants = effective.Read, effective.Read
+	}
 	if req.Scope.Kind == "collection" {
 		sources, err := collectionSources(ctx, q, req.Scope.Name)
 		if err != nil {
@@ -181,8 +184,7 @@ func (store *Store) querySnapshot(ctx context.Context, q queryer, req mousa.Trai
 			return mousa.QueryResult{}, err
 		}
 		req.Scope.Sources = sources
-	}
-	if err := requireSourceGrants(req.Scope.Sources, grants); err != nil {
+	} else if err := requireSourceGrants(req.Scope.Sources, grants); err != nil {
 		finishAccess(err)
 		return mousa.QueryResult{}, err
 	}
@@ -200,6 +202,12 @@ func (store *Store) querySnapshot(ctx context.Context, q queryer, req mousa.Trai
 	var allowed []mousa.SourceID
 	allowedSet := make(map[mousa.SourceID]bool, len(req.Scope.Sources))
 	for _, id := range req.Scope.Sources {
+		if grants != nil && !grants[id] {
+			trail.Sources = append(trail.Sources, mousa.SourceDecision{
+				Outcome: "deny", Reasons: []string{mousa.ReasonNotGranted}, SourceID: id,
+			})
+			continue
+		}
 		decision, err := currentSourceDecision(ctx, q, id)
 		if err != nil {
 			finishAccess(err)

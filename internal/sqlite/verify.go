@@ -15,6 +15,8 @@ import (
 
 const logCountsSQL = `
 	SELECT 'access_event', count(*) FROM access_events
+	UNION ALL SELECT 'grant', count(*) FROM grant_events
+	UNION ALL SELECT 'collection_member', count(*) FROM collection_member_events
 	UNION ALL SELECT 'ingest_receipt', count(*) FROM ingest_receipts
 	UNION ALL SELECT 'item_change', count(*) FROM item_changes
 	UNION ALL SELECT 'note', count(*) FROM notes

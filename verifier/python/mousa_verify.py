@@ -569,6 +569,13 @@ def _validate_trail_schema(trail):
         if not isinstance(source.get("outcome"), str):
             _fail("trail source outcome is not a string")
         _hex_hash(source.get("source_id"), "trail source_id")
+        reasons = source.get("reasons")
+        if isinstance(reasons, list) and "not_granted" in reasons:
+            scope = trail["request"].get("scope")
+            if (not isinstance(scope, dict) or scope.get("kind") != "collection"
+                or source["outcome"] != "deny" or reasons != ["not_granted"]
+                or set(source) != {"outcome", "reasons", "source_id"}):
+                _fail("invalid not_granted source decision")
     if "candidates" in trail and not isinstance(trail["candidates"], list):
         _fail("trail candidates is not an array")
     _validate_abstention(trail)
@@ -585,14 +592,20 @@ def _result_digest_object(trail):
         request.pop(key, None)
     result["request"] = request
     sources = []
+    not_granted = 0
     for source in trail["sources"]:
         if not isinstance(source, dict):
             _fail("trail source is not an object")
-        if source.get("outcome") == "deny":
+        if source.get("reasons") == ["not_granted"]:
+            not_granted += 1
+        elif source.get("outcome") == "deny":
             sources.append({"outcome": source.get("outcome"), "source_id": source.get("source_id")})
         else:
             sources.append(copy.deepcopy(source))
     result["sources"] = sources
+    if not_granted:
+        result["not_granted"] = not_granted
+        request["scope"]["sources"] = [source["source_id"] for source in sources]
     return result
 
 

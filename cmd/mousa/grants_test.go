@@ -1,0 +1,238 @@
+package main
+
+import (
+	"compress/gzip"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func addTestAgent(t *testing.T, run testRun, config, name string, grants ...string) string {
+	t.Helper()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	run.run(false, append([]string{"agent", "add", name, "--config", config, "--token-file", tokenFile}, grants...)...)
+	token, err := os.ReadFile(tokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(token))
+}
+
+func TestLoggedGrants(t *testing.T) {
+	run, _ := setup(t)
+	for _, source := range []string{"public", "private"} {
+		run.run(false, "access", "--create", "--source", source, "allow")
+		run.runInput(record("entry", "Walruses in the "+source+" annex.")+"\n", false, "sync", "--source", source)
+	}
+	run.run(false, "collection", "create", "sample")
+	run.run(false, "collection", "add", "--source", "public", "sample")
+	run.run(false, "collection", "add", "--source", "private", "sample")
+	config := filepath.Join(t.TempDir(), "principals.json")
+	scoped := addTestAgent(t, run, config, "scoped", "--read", "source:public")
+	member := addTestAgent(t, run, config, "member", "--read", "collection:sample")
+	empty := addTestAgent(t, run, config, "empty")
+	all := addTestAgent(t, run, config, "all", "--all")
+	stderr, _ := run.run(true, "agent", "grant", "scoped", "--read", "path:public:docs/")
+	if !strings.Contains(stderr, "not yet supported") {
+		t.Fatalf("missing path grant error: %s", stderr)
+	}
+	d := startDaemon(t, run.store, config)
+	call := func(t *testing.T, token, input string, fail bool, args ...string) string {
+		t.Helper()
+		code, out, stderr := runEndpoint(t, d.url, token, input, args...)
+		if (code != 0) != fail || fail && !strings.Contains(out+stderr, "source_denied") {
+			t.Fatalf("%v: code %d, stdout %s, stderr %s", args, code, out, stderr)
+		}
+		return out
+	}
+	query := func(t *testing.T, token, source string, fail bool) {
+		t.Helper()
+		call(t, token, "", fail, "query", "--source", source, "walruses")
+	}
+	t.Run("partial collection", func(t *testing.T) {
+		out := call(t, scoped, "", false, "query", "--full", "--collection", "sample", "walruses")
+		var full struct {
+			Trail struct {
+				ID         string `json:"id"`
+				NotGranted int    `json:"not_granted"`
+			} `json:"trail"`
+		}
+		if err := json.Unmarshal([]byte(out), &full); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			code, _, stderr := run.runExit("trail", full.Trail.ID)
+			if code == 0 {
+				break
+			}
+			if time.Now().After(deadline) || !strings.Contains(stderr, "busy") {
+				t.Fatalf("read stored trail: %d %s", code, stderr)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		var stored string
+		db := openRawStore(t, run.store)
+		if err := db.QueryRow(`SELECT CAST(record_json AS TEXT) FROM trails WHERE lower(hex(id)) = ?`, full.Trail.ID).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(stored, `"not_granted"`) || full.Trail.NotGranted != 1 ||
+			!strings.Contains(out, "public annex") || strings.Contains(out, "private annex") {
+			t.Fatalf("unexpected partial collection result: %s", out)
+		}
+		var deniedID string
+		if err := db.QueryRow(`SELECT json_extract(value, '$.source_id')
+			FROM json_each(?, '$.sources') WHERE json_extract(value, '$.reasons[0]') = 'not_granted'`, stored).Scan(&deniedID); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, deniedID) {
+			t.Fatal("caller saw the ungranted source ID")
+		}
+		compact := call(t, scoped, "", false, "query", "--collection", "sample", "walruses")
+		if !strings.Contains(compact, `"not_granted":1`) {
+			t.Fatalf("compact response omitted the count: %s", compact)
+		}
+	})
+	t.Run("live revoke", func(t *testing.T) {
+		query(t, scoped, "public", false)
+		run.run(false, "agent", "revoke", "scoped", "--read", "source:public")
+		query(t, scoped, "public", true)
+	})
+	t.Run("live membership", func(t *testing.T) {
+		query(t, member, "private", false)
+		run.run(false, "collection", "remove", "--source", "private", "sample")
+		query(t, member, "private", true)
+		run.run(false, "collection", "add", "--source", "private", "sample")
+		query(t, member, "private", false)
+	})
+	t.Run("no grants", func(t *testing.T) {
+		run.run(false, "access", "--create", "--source", "notes", "allow")
+		call(t, empty, "", true, "remember", "--source", "notes", "Denied note.")
+		for _, source := range []string{"public", "private"} {
+			query(t, empty, source, true)
+			call(t, empty, record("denied", "Denied document.")+"\n", true, "sync", "--source", source)
+			call(t, empty, "", true, "move", "--source", source, "--item", "entry", "--to", "elsewhere")
+		}
+		out := call(t, empty, "", false, "query", "--full", "--collection", "sample", "walruses")
+		if strings.Contains(out, "annex") || !strings.Contains(out, `"not_granted": 2`) {
+			t.Fatalf("empty grants released a collection member or missed its count: %s", out)
+		}
+	})
+	t.Run("all covers future sources", func(t *testing.T) {
+		run.run(false, "access", "--create", "--source", "later", "allow")
+		run.runInput(record("entry", "Walruses reach the new annex.")+"\n", false, "sync", "--source", "later")
+		if out := call(t, all, "", false, "query", "--source", "later", "walruses"); !strings.Contains(out, "new annex") {
+			t.Fatalf("future source did not release its passage: %s", out)
+		}
+	})
+	d.stop(t)
+	t.Run("audit", func(t *testing.T) {
+		_, report := run.run(false, "verify")
+		counts := report["record_counts"].(map[string]any)
+		if counts["collection_member"] != float64(4) || counts["grant"] != float64(5) {
+			t.Fatalf("event counts: %v", counts)
+		}
+	})
+}
+
+func TestVerifyGrantAndMembershipTampering(t *testing.T) {
+	for _, table := range []string{"grant_events", "collection_member_events", "collection_sources"} {
+		t.Run(table, func(t *testing.T) {
+			run, _ := setup(t)
+			run.run(false, "access", "--create", "--source", "public", "allow")
+			run.run(false, "collection", "create", "sample")
+			run.run(false, "collection", "add", "--source", "public", "sample")
+			run.run(false, "agent", "grant", "reader", "--read", "collection:sample")
+			run.run(false, "verify")
+			stmt := `UPDATE ` + table + ` SET record_json = CAST(replace(CAST(record_json AS TEXT), '"on"', '"off"') AS BLOB)`
+			if table == "collection_sources" {
+				stmt = `DELETE FROM collection_sources`
+			}
+			rawExec(t, run.store, stmt)
+			stderr, _ := run.run(true, "verify")
+			if !strings.Contains(stderr, "leaf hash disagrees") && !strings.Contains(stderr, "membership disagrees") {
+				t.Fatalf("verify failed on the wrong check: %s", stderr)
+			}
+		})
+	}
+}
+
+func TestMigrateSchema10Grants(t *testing.T) {
+	run, root := setup(t)
+	file, err := os.Open(filepath.Join("testdata", "schema10_fixture.sqlite.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	reader, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(run.store, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tables := []string{"notes", "note_citations", "trails", "request_admissions", "request_outcomes"}
+	digests := make(map[string]string)
+	for _, table := range tables {
+		_, digests[table] = tableDigest(t, run.store, table)
+	}
+	run.run(true, "migrate")
+	config := filepath.Join(root, "principals.json")
+	writeFile(t, root, "principals.json", fmt.Sprintf(`{"principals":[
+		{"id":"reader","token_sha256":%q,"read_sources":["fixture-docs"]},
+		{"id":"writer","token_sha256":%q,"read_sources":["second"],"write_sources":["second"]}
+	]}`, tokenHash("reader-token"), tokenHash("writer-token")))
+	_, migration := run.run(false, "migrate", "--principals", config)
+	if migration["schema"] != float64(11) {
+		t.Fatalf("unexpected schema: %v", migration)
+	}
+	run.run(false, "migrate", "--principals", config)
+	_, verified := run.run(false, "verify")
+	counts := verified["record_counts"].(map[string]any)
+	if counts["grant"] != float64(3) || counts["collection_member"] != float64(1) {
+		t.Fatalf("migration event counts: %v", counts)
+	}
+	for _, table := range tables {
+		if _, digest := tableDigest(t, run.store, table); digest != digests[table] {
+			t.Fatalf("migration changed %s", table)
+		}
+	}
+	d := startDaemon(t, run.store, config)
+	for _, test := range []struct {
+		token, source string
+		read, write   bool
+	}{
+		{"reader-token", "fixture-docs", true, false},
+		{"reader-token", "second", false, false},
+		{"reader-token", "fixture-notes", false, false},
+		{"writer-token", "fixture-docs", false, false},
+		{"writer-token", "second", true, true},
+		{"writer-token", "fixture-notes", false, false},
+	} {
+		code, out, stderr := runEndpoint(t, d.url, test.token, "", "query", "--source", test.source, "restored")
+		if (code == 0) != test.read {
+			t.Errorf("%s read %s: %d %s %s", test.token, test.source, code, out, stderr)
+		}
+		code, out, stderr = runEndpoint(t, d.url, test.token, "", "remember", "--source", test.source, "A migrated writer can write.")
+		if (code == 0) != test.write {
+			t.Errorf("%s write %s: %d %s %s", test.token, test.source, code, out, stderr)
+		}
+	}
+	run.run(false, "agent", "revoke", "reader", "--read", "source:fixture-docs")
+	if code, _, stderr := runEndpoint(t, d.url, "reader-token", "", "query", "--source", "fixture-docs", "restored"); code == 0 || !strings.Contains(stderr, "source_denied") {
+		t.Fatalf("legacy file grant survived revocation: %d %s", code, stderr)
+	}
+	d.stop(t)
+	if strings.Count(d.stderr.String(), "in the principal file are ignored") != 1 {
+		t.Fatalf("expected one legacy config warning, got %s", d.stderr)
+	}
+}

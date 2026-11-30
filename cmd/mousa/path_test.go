@@ -309,9 +309,9 @@ func TestMigrateSchema7(t *testing.T) {
 	if !strings.Contains(stderr, "incompatible_schema") || !strings.Contains(stderr, "mousa migrate") {
 		t.Fatalf("verify on schema 7 stderr = %q", stderr)
 	}
-	_, migrated := run.run(false, "migrate")
-	if migrated["schema"] != float64(10) {
-		t.Fatalf("migrate = %v, want schema 10", migrated)
+	_, migrated := run.run(false, "migrate", "--offline")
+	if migrated["schema"] != float64(11) {
+		t.Fatalf("migrate = %v, want schema 11", migrated)
 	}
 	run.run(false, "verify")
 
@@ -387,7 +387,7 @@ func TestMigrateSchema7(t *testing.T) {
 	broken := schema7Fixture(t)
 	rawExec(t, broken, `DROP INDEX log_source_seq_idx`)
 	brokenRun := testRun{t: t, binary: cliBinary, store: broken}
-	if stderr, _ := brokenRun.run(true, "migrate"); stderr == "" {
+	if stderr, _ := brokenRun.run(true, "migrate", "--offline"); stderr == "" {
 		t.Fatal("broken migrate unexpectedly succeeded")
 	}
 	brokenDB := openRawStore(t, broken)
@@ -406,7 +406,7 @@ func TestMigrateSchema7(t *testing.T) {
 	fresh, _ := setup(t)
 	fresh.run(false, "access", "--source", "docs", "--create", "allow")
 	_, again := fresh.run(false, "migrate")
-	if again["schema"] != float64(10) {
+	if again["schema"] != float64(11) {
 		t.Fatalf("current-store migrate = %v", again)
 	}
 }
@@ -466,6 +466,7 @@ func TestServedPathsAndMoves(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	seedTestGrants(t, run.store, configPath)
 	daemon := startDaemon(t, run.store, configPath)
 	endpoint := daemon.url
 

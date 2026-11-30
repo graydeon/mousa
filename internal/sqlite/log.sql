@@ -11,7 +11,7 @@ CREATE TABLE log (
     leaf_hash BLOB NOT NULL CHECK (typeof(leaf_hash) = 'blob' AND length(leaf_hash) = 32),
     UNIQUE (kind, record_id),
     CHECK (CASE WHEN source_id IS NULL
-        THEN kind IN ('trail', 'request_admission', 'request_outcome')
+        THEN kind IN ('trail', 'request_admission', 'request_outcome', 'grant', 'collection_member')
         ELSE kind IN ('ingest_receipt', 'access_event', 'item_change', 'source_withdrawal', 'note', 'path_move', 'source_history')
     END)
 ) STRICT;

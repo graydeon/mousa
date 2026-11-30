@@ -100,11 +100,7 @@ func main() {
 	case "verify":
 		err = verifyCommand(ctx, *storePath, rest)
 	case "migrate":
-		if len(rest) != 0 {
-			err = usageError{"migrate takes no arguments"}
-		} else {
-			err = migrateCommand(ctx, *storePath)
-		}
+		err = migrateCommand(ctx, *storePath, rest)
 	case "move":
 		err = moveCommand(ctx, *storePath, client, rest)
 	case "collection":
@@ -126,7 +122,7 @@ func main() {
 	case "version":
 		err = versionCommand(rest)
 	case "agent":
-		err = agentCommand(rest)
+		err = agentCommand(ctx, *storePath, rest)
 	default:
 		fmt.Fprintf(os.Stderr, "mousa: unknown command %q\n", command)
 		usage()
@@ -147,7 +143,7 @@ func usage() {
        mousa version
        mousa [-endpoint <url>] query|remember|sync|move --source <id>
        mousa [-endpoint <url>] recheck --trail TRAIL_ID --text
-       mousa agent add <name> --config <file> --source <id>
+       mousa -store <path> agent add <name> --config <file>
        mousa verify --receipt FILE (--key PUBKEY [--store-id ID] | --against FILE)
 
 commands:
@@ -178,9 +174,9 @@ commands:
                             export an offline-verifiable trail receipt
   verify [--log | --trail <trail-id> | --stdin | --against FILE]
                             verify the store, log, or named trails locally, without an endpoint (JSON)
-  migrate                   upgrade a schema-7 through schema-9 store to the current
-                            schema in place; takes no arguments, prints
-                            {"schema":10}
+  migrate [--principals FILE | --offline]
+                            upgrade a schema-7 through schema-10 store in place;
+                            pass the principal file to preserve served grants
   version                   print this binary's source commit (JSON)
   move <dir> | --source <id> --note ID|--item ID|--prefix P --to DEST
                             relocate one note, one document item, or every
@@ -210,10 +206,13 @@ commands:
                             query, remember and sync --source also run against
                             a served store named by -endpoint, MOUSA_ENDPOINT
                             or the client configuration
-  agent add <name> --config <file> --source <id> [--token-file <path>]
-                            add a principal to the serve configuration and mint
-                            its token; --read/--write grant one direction only;
+  agent add NAME --config FILE [--token-file PATH]
+                            mint a credential; no grants unless requested
                             --operator permits metadata-only monitor reads
+  agent grant|revoke NAME   change grants without restarting serve
+                            all three forms take --all, --source ID,
+                            --read TARGET and --write TARGET
+                            targets: source:ID, collection:NAME or all
 
 client configuration ($MOUSA_CONFIG, else <user config dir>/mousa/client.json):
   {"endpoint": "http://127.0.0.1:8787", "token_file": "PATH"}

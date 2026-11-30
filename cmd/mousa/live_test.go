@@ -272,6 +272,7 @@ func TestServeLiveStagesAndResume(t *testing.T) {
 	run.run(false, "access", "--source", "memory", "--create", "allow")
 	run.runInput(record("seed.md", "Walruses stage live request evidence.")+"\n", false, "sync", "--source", "docs")
 	configPath, operatorToken, memberToken := liveConfig(t)
+	seedTestGrants(t, run.store, configPath)
 	principals, err := loadNativeConfig(configPath)
 	if err != nil {
 		t.Fatalf("load config: %v", err)

@@ -53,7 +53,7 @@ func TestOpenCreatesCanonicalSchema(t *testing.T) {
 		t.Fatalf("list tables: %v", err)
 	}
 	want := []string{
-		"access_events", "artifacts", "collection_sources", "collections", "ingest_gaps", "ingest_receipts", "item_changes", "lexical_scopes", "local_items", "log", "note_citations",
+		"access_events", "artifacts", "collection_member_events", "collection_sources", "collections", "grant_events", "ingest_gaps", "ingest_receipts", "item_changes", "lexical_scopes", "local_items", "log", "note_citations",
 		"note_supersessions", "notes", "observations", "path_moves", "representation_inputs", "representations", "request_admissions", "request_outcomes", "segment_history", "segment_lexical_fts",
 		"segment_lexical_fts_config", "segment_lexical_fts_content", "segment_lexical_fts_data",
 		"segment_lexical_fts_docsize", "segment_lexical_fts_idx", "segment_lexical_rows", "segments",

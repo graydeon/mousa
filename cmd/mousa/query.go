@@ -94,7 +94,7 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 		return emit(result)
 	}
 	state, _ := mousa.RequestTrailState(result.Trail)
-	return emitCompactQuery(result.Trail.ID, result.Trail.Abstention, result.Passages, state == mousa.RequestStateDenied)
+	return emitCompactQuery(result.Trail.ID, result.Trail.Abstention, result.Passages, state == mousa.RequestStateDenied, 0)
 }
 
 // runEndpointQuery sends the query to the served store. Directory scopes have
@@ -130,10 +130,10 @@ func runEndpointQuery(ctx context.Context, client *nativeClient, externalSources
 	if err := json.Unmarshal(result, &reply); err != nil {
 		return fmt.Errorf("decode endpoint query result: %w", err)
 	}
-	denied := len(reply.Trail.Sources) != 0 && !slices.ContainsFunc(reply.Trail.Sources, func(source mousa.CallerSource) bool {
+	denied := len(reply.Trail.Sources)+reply.Trail.NotGranted != 0 && !slices.ContainsFunc(reply.Trail.Sources, func(source mousa.CallerSource) bool {
 		return source.Outcome != "deny"
 	})
-	return emitCompactQuery(reply.Trail.ID, reply.Trail.Abstention, reply.Passages, denied)
+	return emitCompactQuery(reply.Trail.ID, reply.Trail.Abstention, reply.Passages, denied, reply.Trail.NotGranted)
 }
 
 type compactPassage struct {
@@ -148,13 +148,14 @@ type compactPassage struct {
 	Superseded bool   `json:"superseded,omitzero"`
 }
 
-func emitCompactQuery(id mousa.SourceTrailID, abstention *mousa.Abstention, passages []mousa.Passage, denied bool) error {
+func emitCompactQuery(id mousa.SourceTrailID, abstention *mousa.Abstention, passages []mousa.Passage, denied bool, notGranted int) error {
 	reply := struct {
-		Trail    mousa.SourceTrailID `json:"trail"`
-		NoMatch  []string            `json:"no_match,omitempty"`
-		Passages []compactPassage    `json:"passages"`
-		Access   mousa.SourceAccess  `json:"access,omitempty"`
-	}{Trail: id, Passages: make([]compactPassage, 0, len(passages))}
+		Trail      mousa.SourceTrailID `json:"trail"`
+		NoMatch    []string            `json:"no_match,omitempty"`
+		Passages   []compactPassage    `json:"passages"`
+		Access     mousa.SourceAccess  `json:"access,omitempty"`
+		NotGranted int                 `json:"not_granted,omitzero"`
+	}{Trail: id, Passages: make([]compactPassage, 0, len(passages)), NotGranted: notGranted}
 	if abstention != nil {
 		reply.NoMatch = abstention.Missing
 	}

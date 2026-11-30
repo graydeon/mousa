@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"compress/gzip"
 	"crypto/rand"
 	"encoding/hex"
@@ -13,6 +14,26 @@ import (
 	"testing"
 	"time"
 )
+
+func TestMigrateSchema9RequiresPrincipalDecision(t *testing.T) {
+	path := schema9Fixture(t)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := testRun{t: t, binary: cliBinary, store: path}
+	code, _, stderr := run.runExit("migrate")
+	if code == 0 || !strings.Contains(stderr, "--principals FILE") || !strings.Contains(stderr, "--offline") {
+		t.Errorf("unqualified schema-9 migration: exit %d, stderr %q; want refusal naming both flags", code, stderr)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("unqualified migration changed the database bytes")
+	}
+}
 
 func documentPassage(t *testing.T, report map[string]any) map[string]any {
 	t.Helper()
@@ -152,6 +173,7 @@ func TestServedDocumentActivationDate(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	seedTestGrants(t, run.store, configPath)
 	daemon := startDaemon(t, run.store, configPath)
 
 	before := time.Now().UnixMicro()
@@ -254,9 +276,9 @@ func TestMigrateSchema9DocumentDates(t *testing.T) {
 		}{count, digest}
 	}
 
-	_, migrated := run.run(false, "migrate")
-	if migrated["schema"] != float64(10) {
-		t.Fatalf("migrate = %v, want schema 10", migrated)
+	_, migrated := run.run(false, "migrate", "--offline")
+	if migrated["schema"] != float64(11) {
+		t.Fatalf("migrate = %v, want schema 11", migrated)
 	}
 	run.run(false, "verify")
 	run.run(false, "verify", "--trail", trailID)
