@@ -53,6 +53,7 @@ func main() {
 	tail := flag.Duration("tail", 10*time.Second, "window after the sync ends")
 	out := flag.String("out", "", "JSON report path")
 	shared := flag.Bool("shared", false, "all queriers share one Store, as mousa serve does")
+	stage := flag.Bool("stage", false, "enable the request stage on each Store, as mousa serve does")
 	flag.Parse()
 	if *storePath == "" || *source == "" || *queriesFile == "" || *queriers < 1 {
 		fail(fmt.Errorf("need -store, -source, -queries and -queriers >= 1"))
@@ -75,6 +76,11 @@ func main() {
 		}
 		if stores[i], err = sqlite.Open(ctx, *storePath); err != nil {
 			fail(err)
+		}
+		if *stage {
+			if err := stores[i].EnableRequestStage(ctx); err != nil {
+				fail(err)
+			}
 		}
 	}
 	openTime := time.Since(openStart)

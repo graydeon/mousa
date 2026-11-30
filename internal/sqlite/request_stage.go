@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
@@ -50,7 +51,9 @@ type requestStage struct {
 	kick       chan struct{}
 	stop       chan struct{}
 	done       chan struct{}
-	closed     bool
+	// mu orders stageRows against Close closing jobs.
+	mu     sync.RWMutex
+	closed bool
 }
 
 type stagedRow struct {
@@ -91,6 +94,22 @@ func openStage(ctx context.Context, store *Store) error {
 	db, err := openPool(ctx, stagePath(store), extra, 2)
 	if err != nil {
 		return err
+	}
+	// A crash while creating the file can leave it without its schema, and
+	// so without any staged row.
+	var tables int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name = 'stage_identity'`).Scan(&tables); err != nil {
+		_ = db.Close()
+		return startupError("read request stage", err)
+	}
+	if tables == 0 && store.readOnly {
+		return db.Close()
+	}
+	if tables == 0 {
+		if err := createStage(ctx, store, db); err != nil {
+			_ = db.Close()
+			return err
+		}
 	}
 	if err := checkStageIdentity(ctx, store, db); err != nil {
 		_ = db.Close()
@@ -203,9 +222,19 @@ func (store *Store) staging() bool { return store.stage != nil && store.stage.jo
 func (store *Store) stageRows(ctx context.Context, rows ...stagedRow) error {
 	job := stageJob{rows: rows, done: make(chan error, 1)}
 	finishCommit := store.StartStage(mousa.StageCommit)
+	stage := store.stage
+	stage.mu.RLock()
+	if stage.closed {
+		stage.mu.RUnlock()
+		err := wrap(CodeBusy, "stage request", errors.New("store is closing"))
+		finishCommit(err)
+		return err
+	}
 	select {
-	case store.stage.jobs <- job:
+	case stage.jobs <- job:
+		stage.mu.RUnlock()
 	case <-ctx.Done():
+		stage.mu.RUnlock()
 		finishCommit(ctx.Err())
 		return classify("stage request", ctx.Err())
 	}
@@ -340,19 +369,21 @@ func (store *Store) foldPending(ctx context.Context) error {
 	if store.stage == nil || store.readOnly {
 		return nil
 	}
-	for {
-		var one int
-		err := store.stage.db.QueryRowContext(ctx, `SELECT 1 FROM staged LIMIT 1`).Scan(&one)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return classify("read request stage", err)
-		}
+	var backlog int
+	if err := store.stage.db.QueryRowContext(ctx, `SELECT count(*) FROM staged`).Scan(&backlog); err != nil {
+		return classify("read request stage", err)
+	}
+	// Bounded by the backlog seen now: rows staged meanwhile fold later, and
+	// a stage whose folded rows cannot be deleted does not spin.
+	if backlog == 0 {
+		return nil
+	}
+	for range (backlog + foldBatch - 1) / foldBatch {
 		if err := store.writeImmediateAttempts(ctx, "fold request stage", syncWriteAttempts, func(*sql.Conn) error { return nil }); err != nil {
 			return err
 		}
 	}
+	return nil
 }
 
 // foldStage appends the next staged prefix to the log inside the caller's
@@ -497,10 +528,16 @@ func stagedRead[T any](ctx context.Context, store *Store, kind string, recordID 
 // closeStage stops staging, folds what is left and closes the stage file.
 func (store *Store) closeStage() error {
 	stage := store.stage
-	if stage == nil || stage.closed {
+	if stage == nil {
+		return nil
+	}
+	stage.mu.Lock()
+	if stage.closed {
+		stage.mu.Unlock()
 		return nil
 	}
 	stage.closed = true
+	stage.mu.Unlock()
 	var err error
 	if stage.jobs != nil {
 		close(stage.jobs)

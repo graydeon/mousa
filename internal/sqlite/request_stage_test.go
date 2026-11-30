@@ -265,3 +265,47 @@ func TestStagedTrailReads(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A stage file left without its schema (a crash while creating it) holds
+// nothing: a read-only store ignores it and a writable one completes it.
+func TestEmptyStageFileOpens(t *testing.T) {
+	path, _ := stagedStore(t)
+	if err := os.WriteFile(path+".stage", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := OpenReadOnly(t.Context(), path)
+	if err != nil {
+		t.Fatalf("read-only open with an empty stage: %v", err)
+	}
+	if reader.stage != nil {
+		t.Fatal("read-only store attached an empty stage")
+	}
+	_ = reader.Close()
+	s, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatalf("writable open with an empty stage: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Staging after Close is refused, never a panic.
+func TestStageAfterCloseIsBusy(t *testing.T) {
+	path, source := stagedStore(t)
+	s, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnableRequestStage(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.closeStage(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Query(t.Context(), auditRequest(source)); !IsCode(err, CodeBusy) {
+		t.Fatalf("query after stage close = %v, want busy", err)
+	}
+	_ = s.reads.Close()
+	_ = s.db.Close()
+}
