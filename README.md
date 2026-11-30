@@ -22,7 +22,8 @@ Plain search returns ranked matches. Mousa adds three checkable outputs:
 
 [Public quickstart](docs/QUICKSTART.md) · [Trail contract](docs/TRAILS.md) ·
 [Checkpoint and receipt contract](docs/CHECKPOINTS.md) ·
-[Independent Python verifier](verifier/python/) · [Usage guide](docs/USAGE.md)
+[Independent Python verifier](verifier/python/) · [Usage guide](docs/USAGE.md) ·
+[Benchmarks](docs/BENCHMARKS.md)
 
 Limits: retrieval is lexical only today. There is no model in the query path;
 Mousa does not generate an answer or judge factual truth. This README quotes no
