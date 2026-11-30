@@ -125,26 +125,8 @@ func (store *Store) queryReadThenWrite(ctx context.Context, req mousa.TrailReque
 		return result, store.stageQuery(ctx, req, result, admission)
 	}
 	err = store.writeImmediate(ctx, "append query trail", func(conn *sql.Conn) error {
-		if req.Scope.Kind == "collection" {
-			current, err := collectionSources(ctx, conn, req.Scope.Name)
-			if err != nil {
-				return err
-			}
-			if !slices.Equal(current, result.Trail.Request.Scope.Sources) {
-				return errQueryHeadMoved
-			}
-		}
-		for _, source := range result.Trail.Sources {
-			if source.Head == nil {
-				continue
-			}
-			head, err := sourceHeadAt(ctx, conn, source.SourceID, math.MaxInt64)
-			if err != nil {
-				return err
-			}
-			if head != *source.Head {
-				return errQueryHeadMoved
-			}
+		if err := checkSnapshotCurrent(ctx, conn, req, result); err != nil {
+			return err
 		}
 		if err := putTrail(ctx, conn, result.Trail); err != nil {
 			return err
@@ -766,8 +748,14 @@ func (store *Store) recheckSnapshotHeads(ctx context.Context, req mousa.TrailReq
 		return classify("recheck query snapshot", err)
 	}
 	defer tx.Rollback()
+	return checkSnapshotCurrent(ctx, tx, req, result)
+}
+
+// checkSnapshotCurrent reports errQueryHeadMoved when the scope's members or
+// any allowed source's head changed since the query snapshot.
+func checkSnapshotCurrent(ctx context.Context, q queryer, req mousa.TrailRequest, result mousa.QueryResult) error {
 	if req.Scope.Kind == "collection" {
-		current, err := collectionSources(ctx, tx, req.Scope.Name)
+		current, err := collectionSources(ctx, q, req.Scope.Name)
 		if err != nil {
 			return err
 		}
@@ -779,7 +767,7 @@ func (store *Store) recheckSnapshotHeads(ctx context.Context, req mousa.TrailReq
 		if source.Head == nil {
 			continue
 		}
-		head, err := sourceHeadAt(ctx, tx, source.SourceID, math.MaxInt64)
+		head, err := sourceHeadAt(ctx, q, source.SourceID, math.MaxInt64)
 		if err != nil {
 			return err
 		}
