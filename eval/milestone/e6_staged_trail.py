@@ -70,7 +70,7 @@ def probe_once(cli, probe, arm, mode, trial, out):
     store = out / f"{arm}-{mode}-{trial}.sqlite"
     shutil.copyfile(out / "seed.sqlite", store)
     args = [probe, "-bin", cli, "-store", store, "-source", "reader",
-            "-queriers", "16", "-queries", out / "terms",
+            "-queriers", os.environ.get("E6_QUERIERS", "16") if arm == "e6" else "16", "-queries", out / "terms",
             "-sync-source", "writer", "-sync-file", out / "write.jsonl",
             "-warmup", "3s", "-tail", "2s"]
     if mode == "shared":
