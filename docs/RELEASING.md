@@ -95,33 +95,44 @@ users at it. The uploaded assets must be exactly the four files listed above.
 
 ## Installing a release
 
-Once a pre-release exists, the one-line installer is:
+Once a pre-release exists, download the installer to a temporary file and run
+it only after `curl` completes successfully. This checks the installer
+transport before the shell reads it:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/graydeon/mousa/main/install.sh | sh
+installer=$(mktemp)
+if curl -fsSL https://raw.githubusercontent.com/graydeon/mousa/main/install.sh -o "$installer"; then
+  sh "$installer"
+fi
+rm -f "$installer"
 ```
 
-To install a chosen release instead of the newest release:
+To install a chosen release instead of the newest release, pass its tag:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/graydeon/mousa/main/install.sh | sh -s v0.1.0-alpha.1
+installer=$(mktemp)
+if curl -fsSL https://raw.githubusercontent.com/graydeon/mousa/main/install.sh -o "$installer"; then
+  sh "$installer" v0.1.0-alpha.1
+fi
+rm -f "$installer"
 ```
 
 `install.sh` supports linux/amd64, linux/arm64, and darwin/arm64. It downloads
 only the matching binary and `SHA256SUMS` for a named release. When no release
 is named, it first makes one GitHub release-list API call because GitHub's
 `/releases/latest` download redirect does not select pre-releases. It verifies
-the binary checksum before installing, installs `mousa` in `~/.local/bin`
-without sudo, prints the installed path, and runs `mousa version`. It has no
-telemetry and makes no network calls outside GitHub release resolution and
-those two downloads.
+the binary checksum, stages the executable beside the destination, runs
+`mousa version` on that staged executable, and only then renames it to
+`~/.local/bin/mousa` without sudo. It prints the installed path and version.
+It has no telemetry and makes no network calls outside GitHub release
+resolution and those two downloads.
 
 ## How a stranger rebuilds and compares
 
 A stranger can check that the published checksums correspond to the source at
-the tagged commit. They need the published `SHA256SUMS`, the artifact they plan
-to run, Git, Python 3 with `venv` and `pip`, `curl`, `sha256sum`, and the same
-Go toolchain recorded for the release.
+the tagged commit on a Linux amd64 host. They need the published `SHA256SUMS`,
+the artifact they plan to run, Git, Python 3 with `venv` and `pip`, `curl`,
+`sha256sum`, and the same Go toolchain recorded for the release.
 
 Clone the public source and check out the tag:
 

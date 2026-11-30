@@ -11,6 +11,7 @@ permissions:
 jobs:
   prerelease:
     name: prerelease
+    if: github.repository == 'graydeon/mousa'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -49,6 +50,7 @@ jobs:
           WORKSPACE: ${{ steps.dryrun.outputs.workspace }}
         run: |
           gh release create "$RELEASE_TAG" \
+            --verify-tag \
             --prerelease \
             --title "$RELEASE_TAG" \
             --notes "Mousa alpha pre-release. Binaries are reproducible from the tagged source; see docs/RELEASING.md." \

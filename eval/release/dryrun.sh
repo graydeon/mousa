@@ -174,3 +174,4 @@ PY
 )
 
 python3 eval/release/test_install.py install.sh "$out/first" "$release_version"
+python3 eval/release/test_review_contract.py .
