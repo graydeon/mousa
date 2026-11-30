@@ -660,12 +660,7 @@ func (s *nativeService) recheckTrail(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), nativeHandlerBound)
 	defer cancel()
-	grants, err := s.store.CurrentGrants(ctx, principal.id)
-	if err != nil {
-		fail(http.StatusInternalServerError, "internal")
-		return
-	}
-	result, err := s.store.RecheckTrailText(ctx, mousa.SourceTrailID(id), grants.Read)
+	result, err := s.store.RecheckTrailText(ctx, mousa.SourceTrailID(id), principal.id)
 	if err != nil {
 		if sqlite.IsCode(err, sqlite.CodeNotFound) {
 			fail(http.StatusNotFound, "not_found")
@@ -836,15 +831,11 @@ func (s *nativeService) handleNote(ctx context.Context, admission mousa.RequestA
 	if err != nil {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
-	grants, err := writableSourceGrants(ctx, store, admission.Principal, source.ID)
-	if err != nil {
-		return nil, "", err
-	}
 	if request.Path != nil && !mousa.ValidPath(*request.Path) {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
 	text := []byte(request.Text)
-	note, created, err := store.RememberAdmitted(ctx, source.ID, text, request.Citations, request.Supersedes, grants.Read, admission,
+	note, created, err := store.RememberAdmitted(ctx, source.ID, text, request.Citations, request.Supersedes, request.Path, admission,
 		func(scoped *sqlite.Store, itemID string, createdAtUsec int64) error {
 			_, err := applyItem(ctx, scoped, source, itemInput{ID: itemID, Content: text, Captured: createdAtUsec, Path: request.Path, Actor: admission.Principal}, nil, mousa.TextSegmentNoteV1)
 			return err
@@ -857,14 +848,6 @@ func (s *nativeService) handleNote(ctx context.Context, admission mousa.RequestA
 		state = mousa.RequestStateCommitted
 	}
 	return note, state, nil
-}
-
-func writableSourceGrants(ctx context.Context, store *sqlite.Store, principal string, source mousa.SourceID) (sqlite.SourceGrants, error) {
-	grants, err := store.CurrentGrants(ctx, principal)
-	if err == nil && !grants.Write[source] {
-		err = &nativeFailure{status: http.StatusForbidden, code: "source_denied"}
-	}
-	return grants, err
 }
 
 func (s *nativeService) handleDocument(ctx context.Context, admission mousa.RequestAdmission, store *sqlite.Store, request nativeDocument) (any, mousa.RequestState, error) {
@@ -882,9 +865,6 @@ func (s *nativeService) handleDocument(ctx context.Context, admission mousa.Requ
 	if err != nil {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
-	if _, err := writableSourceGrants(ctx, store, admission.Principal, source.ID); err != nil {
-		return nil, "", err
-	}
 	record, err := decodeItemRecord(request.Record)
 	if err != nil {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
@@ -894,7 +874,7 @@ func (s *nativeService) handleDocument(ctx context.Context, admission mousa.Requ
 		item.Content = []byte(*record.Text)
 	}
 	result := nativeDocumentResult{SourceID: source.ID, ItemID: record.ID}
-	committed, err := store.ApplyRequestDocument(ctx, admission, source.ID, record.ID, func(scoped *sqlite.Store) (string, error) {
+	committed, err := store.ApplyRequestDocument(ctx, admission, source.ID, record.ID, record.Path, func(scoped *sqlite.Store) (string, error) {
 		action, err := applyItem(ctx, scoped, source, item, nil, policy)
 		if err != nil {
 			return "", err
@@ -931,9 +911,6 @@ func (s *nativeService) handleMove(ctx context.Context, admission mousa.RequestA
 	source, err := streamSource(request.Source)
 	if err != nil {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
-	}
-	if _, err := writableSourceGrants(ctx, store, admission.Principal, source.ID); err != nil {
-		return nil, "", err
 	}
 	selector := mousa.MoveSelector{ItemID: request.Item, Prefix: request.Prefix, To: request.To}
 	if request.Note != "" {

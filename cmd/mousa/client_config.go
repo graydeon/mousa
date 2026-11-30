@@ -163,7 +163,7 @@ func agentCommand(ctx context.Context, storePath string, args []string) error {
 	var events []mousa.GrantEvent
 	seen := make(map[mousa.GrantEvent]bool)
 	add := func(target string, directions ...mousa.GrantDirection) error {
-		if _, _, err := mousa.ParseGrantTarget(target); err != nil {
+		if _, _, _, err := mousa.ParseGrantTarget(target); err != nil {
 			return err
 		}
 		for _, direction := range directions {

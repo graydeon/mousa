@@ -225,7 +225,7 @@ func TestQueryRetriesWhenAllowIsRevokedBeforeTrailWrite(t *testing.T) {
 		if _, changed, err := writer.SetSourceAccess(ctx, a, mousa.SourceAccessDeny, "test"); err != nil || !changed {
 			t.Fatalf("revoke during read snapshot: changed=%t err=%v", changed, err)
 		}
-		return proposeLexical(ctx, q, quoted, sources, limit)
+		return proposeLexical(ctx, q, quoted, sources, limit, nil)
 	}
 	result, err := s.Query(ctx, auditRequest(a))
 	if err != nil || len(result.Passages) != 0 || result.Trail.Sources[0].Outcome != "deny" {
@@ -424,7 +424,7 @@ func TestCollectionOmitsMetaPath(t *testing.T) {
 	if _, err := s.Verify(ctx); err != nil {
 		t.Fatalf("verify after path move: %v", err)
 	}
-	recheck, err := s.RecheckTrailText(ctx, collectionResult.Trail.ID, nil)
+	recheck, err := s.RecheckTrailText(ctx, collectionResult.Trail.ID, "")
 	if err != nil {
 		t.Fatalf("recheck historical collection trail: %v", err)
 	}

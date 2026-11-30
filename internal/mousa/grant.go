@@ -38,19 +38,24 @@ type CollectionMemberEvent struct {
 	State          EventState `json:"state"`
 }
 
-func ParseGrantTarget(target string) (source SourceID, collection string, err error) {
+func ParseGrantTarget(target string) (source SourceID, collection, prefix string, err error) {
 	switch kind, value, _ := strings.Cut(target, ":"); {
 	case target == "all":
-		return SourceID{}, "", nil
+		return SourceID{}, "", "", nil
 	case kind == "source":
 		source, err = NewSourceID("mousa-jsonl", value)
-		return source, "", err
+		return source, "", "", err
 	case kind == "collection" && ValidCollectionName(value):
-		return SourceID{}, value, nil
+		return SourceID{}, value, "", nil
 	case kind == "path":
-		return SourceID{}, "", fmt.Errorf("path grants are not yet supported")
+		separator := strings.LastIndexByte(value, ':')
+		if separator < 0 || !ValidPath(strings.TrimSuffix(value[separator+1:], "/")) {
+			return SourceID{}, "", "", fmt.Errorf("invalid path grant prefix")
+		}
+		source, err = NewSourceID("mousa-jsonl", value[:separator])
+		return source, "", value[separator+1:], err
 	default:
-		return SourceID{}, "", fmt.Errorf("grant target must be source:ID, collection:NAME or all")
+		return SourceID{}, "", "", fmt.Errorf("grant target must be source:ID, collection:NAME, path:SOURCE:PREFIX or all")
 	}
 }
 
@@ -65,7 +70,7 @@ func (event GrantEvent) Validate() error {
 	if !ValidPrincipalID(event.Principal) || (event.Direction != GrantRead && event.Direction != GrantWrite) {
 		return fmt.Errorf("invalid grant principal or direction")
 	}
-	if _, _, err := ParseGrantTarget(event.Target); err != nil {
+	if _, _, _, err := ParseGrantTarget(event.Target); err != nil {
 		return err
 	}
 	return validateEvent(event.Actor, event.OccurredAtUsec, event.State)

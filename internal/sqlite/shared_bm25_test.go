@@ -144,11 +144,11 @@ func TestSharedBM25FTS5Parity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := scopedProposals(ctx, s.db, scopes[0], strings.Join(quoted, " OR "), 50, false)
+	raw, err := scopedProposals(ctx, s.db, scopes[0], strings.Join(quoted, " OR "), 50, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	shared, stats, err := sharedProposals(ctx, s.db, scopes, quoted, 50)
+	shared, stats, err := sharedProposals(ctx, s.db, scopes, quoted, 50, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,14 +346,14 @@ func TestSharedBM25Recheck(t *testing.T) {
 	if stats == nil || stats.Documents != 3 {
 		t.Fatalf("shared stats = %+v, want the no-hit shard counted (3 documents)", stats)
 	}
-	recheck, err := s.RecheckTrailText(ctx, result.Trail.ID, nil)
+	recheck, err := s.RecheckTrailText(ctx, result.Trail.ID, "")
 	if err != nil || recheck.Status != "fresh" || recheck.Stale == nil || len(recheck.Stale) != 0 {
 		t.Fatalf("recheck = %+v, %v; want fresh with an empty stale list", recheck, err)
 	}
 	// An eligible shard that returned no hits still shapes the statistics:
 	// growing it stales the trail without touching any released passage.
 	addEnforcedDocument(t, s, observation, "supplement", "memo supplement")
-	recheck, err = s.RecheckTrailText(ctx, result.Trail.ID, nil)
+	recheck, err = s.RecheckTrailText(ctx, result.Trail.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestSharedBM25Recheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ro.Close()
-	recheck, err = ro.RecheckTrailText(ctx, result.Trail.ID, nil)
+	recheck, err = ro.RecheckTrailText(ctx, result.Trail.ID, "")
 	if err != nil || recheck.Status != "stale" {
 		t.Fatalf("read-only recheck = %+v, %v; want stale", recheck, err)
 	}
@@ -382,7 +382,7 @@ func TestSharedBM25Recheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	addEnforcedDocument(t, s, observation, "appendix", "memo appendix")
-	recheck, err = s.RecheckTrailText(ctx, empty.Trail.ID, nil)
+	recheck, err = s.RecheckTrailText(ctx, empty.Trail.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +489,7 @@ func TestScopeFusionSingleScopeDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proposals, stats, err := sharedProposals(ctx, s.db, scopes, quoted, 50)
+	proposals, stats, err := sharedProposals(ctx, s.db, scopes, quoted, 50, nil)
 	if err != nil || len(proposals) == 0 {
 		t.Fatalf("shared proposals = %v, %v; want the note", proposals, err)
 	}
@@ -559,7 +559,7 @@ func TestScopeFusionLegacyTrail(t *testing.T) {
 	if _, err := s.GetTrail(ctx, result.Trail.ID, nil); err != nil {
 		t.Fatalf("legacy trail unreadable: %v", err)
 	}
-	recheck, err := s.RecheckTrailText(ctx, result.Trail.ID, nil)
+	recheck, err := s.RecheckTrailText(ctx, result.Trail.ID, "")
 	if err != nil || recheck.Status != "fresh" || recheck.Stale == nil || len(recheck.Stale) != 0 {
 		t.Fatalf("legacy trail recheck = %+v, %v; want fresh with an empty stale list", recheck, err)
 	}

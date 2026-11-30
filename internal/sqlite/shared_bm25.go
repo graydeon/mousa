@@ -109,7 +109,7 @@ const maxBM25JSONSafe = 1<<53 - 1
 // for a mixed query, even when no shard returns a hit. The store reader can
 // prefetch the next shard while the independent scratch index rescores;
 // memory stays bounded by a fixed number of shortlists.
-func sharedProposals(ctx context.Context, q queryer, scopes []lexicalScope, quoted []string, limit int) ([]proposal, *mousa.BM25Stats, error) {
+func sharedProposals(ctx context.Context, q queryer, scopes []lexicalScope, quoted []string, limit int, grants grantSet) ([]proposal, *mousa.BM25Stats, error) {
 	stats, err := readBM25Stats(ctx, q, scopes, quoted)
 	if err != nil {
 		return nil, nil, err
@@ -130,7 +130,7 @@ func sharedProposals(ctx context.Context, q queryer, scopes []lexicalScope, quot
 		defer close(done)
 		defer close(batches)
 		for _, scope := range scopes {
-			rows, err := scopedProposals(ctx, q, scope, expression, limit, true)
+			rows, err := scopedProposals(ctx, q, scope, expression, limit, true, grants)
 			select {
 			case batches <- shardBatch{rows, err}:
 			case <-ctx.Done():

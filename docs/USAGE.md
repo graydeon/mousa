@@ -509,10 +509,18 @@ mkdir -p ~/.config/mousa/tokens
 ```
 
 New agents have no grants unless requested. `--source ID` grants read and write.
-`--read TARGET` and `--write TARGET` accept `source:ID`, `collection:NAME` or
-`all`. `--all` grants both directions on every current and future source.
+`--read TARGET` and `--write TARGET` accept `source:ID`, `collection:NAME`,
+`path:SOURCE:PREFIX`, or `all`. `--all` grants both directions on every
+current and future source.
 Collection grants follow membership changes. All grants still require the
 source's own access decision to allow retrieval.
+
+A path ending in `/` covers that directory's descendants, not similarly
+named directories. A path without `/` at the end grants one exact path.
+Path grants in the same direction combine. A full-source grant in that
+direction removes the path limit. Notes without a path go to `unsorted`.
+Path grants do not hide word statistics within a source. Put data that must
+stay private from an agent in its own source.
 
 Change grants directly on the store. They take effect on the next request
 without restarting `serve`. Revoking one grant does not remove access supplied
@@ -521,6 +529,7 @@ by another grant.
 ```sh
 ./mousa -store STORE agent grant reader --read collection:fleet
 ./mousa -store STORE agent revoke reader --read source:inspection-notes
+./mousa -store STORE agent grant writer --write path:inspection-notes:region/north/
 ```
 
 Without `--token-file` the token is printed once in the JSON result, for a
@@ -545,15 +554,15 @@ Use a caller token, not the monitor token, for the smoke commands.
 
 ### Write authority
 
-A write grant covers the whole source. A principal with the grant can move
-or supersede any eligible note in that source, including another writer's
-notes. Mousa records the authenticated principal as the author of each new
-note. Write authorization uses the source grant independently of authorship.
+A write grant covers the whole source or the named paths. Moving a record
+requires access to its old and new paths. Superseding a note requires access
+to that note's current path. These checks do not depend on the note's author.
+Mousa records the authenticated principal as the author of each new note.
 
 Give independent writers one source each and group their sources in a
 collection for readers with the corresponding read grants. For a curated
-`_index`, give only its publisher a served write grant on the source that
-contains it. The leading underscore controls which paths collection queries
+`_index`, grant write access to that path only to its publisher.
+The leading underscore controls which paths collection queries
 omit.
 
 ### Requests and replies

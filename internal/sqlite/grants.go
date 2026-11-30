@@ -72,25 +72,46 @@ func appendCollectionMember(ctx context.Context, conn *sql.Conn, name string, id
 	return appendPermissionEvent(ctx, conn, "collection_member_events", mousa.LogKindCollectionMember, data)
 }
 
-type SourceGrants struct {
-	Read  map[mousa.SourceID]bool
-	Write map[mousa.SourceID]bool
+// A missing key denies the source; a present key with no prefixes grants
+// the whole source. A nil set is used only for direct, unscoped reads.
+type grantSet map[mousa.SourceID][]string
+
+func (g grantSet) allowsSource(source mousa.SourceID) bool {
+	_, granted := g[source]
+	return g == nil || granted
 }
 
-func (store *Store) CurrentGrants(ctx context.Context, principal string) (SourceGrants, error) {
-	tx, err := store.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return SourceGrants{}, classify("begin grant snapshot", err)
+func (g grantSet) allowsPath(source mousa.SourceID, path string) bool {
+	prefixes := g[source]
+	if len(prefixes) == 0 {
+		return g.allowsSource(source)
 	}
-	defer tx.Rollback()
-	grants, err := currentGrants(ctx, tx, principal)
-	if err != nil {
-		return SourceGrants{}, err
+	for _, prefix := range prefixes {
+		if path == prefix || (strings.HasSuffix(prefix, "/") && strings.HasPrefix(path, prefix)) {
+			return true
+		}
 	}
-	return grants, classify("finish grant snapshot", tx.Commit())
+	return false
 }
 
-func currentGrants(ctx context.Context, q queryer, principal string) (SourceGrants, error) {
+func fullSourceGrants(sources map[mousa.SourceID]bool) grantSet {
+	if sources == nil {
+		return nil
+	}
+	grants := make(grantSet, len(sources))
+	for source, granted := range sources {
+		if granted {
+			grants[source] = nil
+		}
+	}
+	return grants
+}
+
+type sourceGrants struct {
+	Read, Write grantSet
+}
+
+func currentGrants(ctx context.Context, q queryer, principal string) (sourceGrants, error) {
 	// Log order, not wall-clock order, determines the latest state.
 	rows, err := q.QueryContext(ctx, `
 		WITH heads AS (
@@ -101,21 +122,21 @@ func currentGrants(ctx context.Context, q queryer, principal string) (SourceGran
 		SELECT g.record_json, l.record_id, l.leaf_hash
 		FROM heads h JOIN log l ON l.seq = h.seq JOIN grant_events g ON g.id = l.record_id`, principal)
 	if err != nil {
-		return SourceGrants{}, classify("read grant events", err)
+		return sourceGrants{}, classify("read grant events", err)
 	}
 	defer rows.Close()
-	grants := SourceGrants{Read: make(map[mousa.SourceID]bool), Write: make(map[mousa.SourceID]bool)}
+	grants := sourceGrants{Read: make(grantSet), Write: make(grantSet)}
 	for rows.Next() {
 		var record, id, leaf []byte
 		if err := rows.Scan(&record, &id, &leaf); err != nil {
-			return SourceGrants{}, classify("scan grant event", err)
+			return sourceGrants{}, classify("scan grant event", err)
 		}
 		if err := checkLeaf(mousa.LogKindGrant, nil, leaf, record, nil); err != nil {
-			return SourceGrants{}, wrap(CodeIntegrity, "read grant event", err)
+			return sourceGrants{}, wrap(CodeIntegrity, "read grant event", err)
 		}
 		event, err := mousa.DecodePermissionEvent[mousa.GrantEvent](record)
 		if err != nil || event.Principal != principal || !validPermissionEventID(id, record) {
-			return SourceGrants{}, integrity("read grant event", "invalid canonical grant event")
+			return sourceGrants{}, integrity("read grant event", "invalid canonical grant event")
 		}
 		if event.State != mousa.EventOn {
 			continue
@@ -124,31 +145,47 @@ func currentGrants(ctx context.Context, q queryer, principal string) (SourceGran
 		if event.Direction == mousa.GrantWrite {
 			dst = grants.Write
 		}
-		source, collection, err := mousa.ParseGrantTarget(event.Target)
+		source, collection, prefix, err := mousa.ParseGrantTarget(event.Target)
 		if err != nil {
-			return SourceGrants{}, wrap(CodeIntegrity, "read grant target", err)
+			return sourceGrants{}, wrap(CodeIntegrity, "read grant target", err)
 		}
 		switch {
+		case prefix != "":
+			if prefixes, ok := dst[source]; !ok || len(prefixes) != 0 {
+				dst[source] = append(prefixes, prefix)
+			}
 		case source != (mousa.SourceID{}):
-			dst[source] = true
+			dst[source] = nil
 		case collection != "":
 			sources, err := collectionSources(ctx, q, collection)
 			if err != nil {
-				return SourceGrants{}, err
+				return sourceGrants{}, err
 			}
 			for _, source := range sources {
-				dst[source] = true
+				dst[source] = nil
 			}
 		default:
 			if err := grantAllSources(ctx, q, dst); err != nil {
-				return SourceGrants{}, err
+				return sourceGrants{}, err
 			}
 		}
 	}
 	return grants, classify("finish reading grants", rows.Err())
 }
 
-func grantAllSources(ctx context.Context, q queryer, dst map[mousa.SourceID]bool) error {
+func writableSourceGrants(ctx context.Context, conn *sql.Conn, principal string, source mousa.SourceID) (sourceGrants, error) {
+	grants, err := currentGrants(ctx, conn, principal)
+	if err == nil && !grants.Write.allowsSource(source) {
+		err = deniedWritePath()
+	}
+	return grants, err
+}
+
+func deniedWritePath() error {
+	return wrap(CodeAccessDenied, "write grant", errors.New("destination or record is outside the write grant"))
+}
+
+func grantAllSources(ctx context.Context, q queryer, dst grantSet) error {
 	rows, err := q.QueryContext(ctx, `SELECT id FROM sources`)
 	if err != nil {
 		return classify("read all grant sources", err)
@@ -162,7 +199,7 @@ func grantAllSources(ctx context.Context, q queryer, dst map[mousa.SourceID]bool
 		if len(raw) != len(mousa.SourceID{}) {
 			return integrity("read all grant sources", "invalid source ID")
 		}
-		dst[mousa.SourceID(raw)] = true
+		dst[mousa.SourceID(raw)] = nil
 	}
 	return classify("finish reading grant sources", rows.Err())
 }

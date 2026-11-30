@@ -43,7 +43,7 @@ func localItemPath(ctx context.Context, q queryer, sourceID mousa.SourceID, item
 // comparison, active and inactive rows alike. A single selector on a missing
 // item is not found; a prefix that moves nothing and a single item already
 // at the destination are both an empty result.
-func moveEntries(ctx context.Context, q queryer, sourceID mousa.SourceID, selector mousa.MoveSelector) ([]mousa.PathMoveEntry, error) {
+func moveEntries(ctx context.Context, q queryer, sourceID mousa.SourceID, selector mousa.MoveSelector, grants grantSet) ([]mousa.PathMoveEntry, error) {
 	entries := []mousa.PathMoveEntry{}
 	add := func(itemID, old string) error {
 		to := selector.To
@@ -53,6 +53,9 @@ func moveEntries(ctx context.Context, q queryer, sourceID mousa.SourceID, select
 				return integrity("move", "item path disagrees with prefix selection")
 			}
 			to = strings.TrimSuffix(selector.To, "/") + "/" + rest
+		}
+		if !grants.allowsPath(sourceID, old) || !grants.allowsPath(sourceID, to) {
+			return deniedWritePath()
 		}
 		if !mousa.ValidPath(to) {
 			return wrap(CodeInvalidRecord, "move", fmt.Errorf("destination %q is not a valid path", to))
@@ -65,9 +68,7 @@ func moveEntries(ctx context.Context, q queryer, sourceID mousa.SourceID, select
 	switch {
 	case selector.NoteID != (mousa.SHA256{}):
 		var itemID, old string
-		err := q.QueryRowContext(ctx, `SELECT li.item_id, li.path FROM notes n
-			JOIN local_items li ON li.source_id = n.source_id AND li.item_id = n.item_id
-			WHERE n.id = ? AND n.source_id = ?`, selector.NoteID[:], sourceID[:]).Scan(&itemID, &old)
+		err := resolveNoteLocation(ctx, q, sourceID, selector.NoteID).Scan(&itemID, &old)
 		if err != nil {
 			return nil, readError("resolve move note", err)
 		}
@@ -108,6 +109,12 @@ func moveEntries(ctx context.Context, q queryer, sourceID mousa.SourceID, select
 		}
 	}
 	return entries, nil
+}
+
+func resolveNoteLocation(ctx context.Context, q queryer, source mousa.SourceID, note mousa.SHA256) *sql.Row {
+	return q.QueryRowContext(ctx, `SELECT li.item_id, li.path FROM notes n
+		JOIN local_items li ON li.source_id = n.source_id AND li.item_id = n.item_id
+		WHERE n.id = ? AND n.source_id = ?`, note[:], source[:])
 }
 
 // appendPathMove writes one move's record and log leaf inside an existing
@@ -436,13 +443,20 @@ func (store *Store) Move(ctx context.Context, sourceID mousa.SourceID, selector 
 		// The destination source must allow access and stay live; the check
 		// reruns inside the write transaction on every call.
 		finishAccess := store.StartStage(mousa.StageAccess)
-		accessErr := requireAllowedSource(ctx, conn, sourceID)
+		var grants sourceGrants
+		var accessErr error
+		if admission != nil {
+			grants, accessErr = writableSourceGrants(ctx, conn, admission.Principal, sourceID)
+		}
+		if accessErr == nil {
+			accessErr = requireAllowedSource(ctx, conn, sourceID)
+		}
 		finishAccess(accessErr)
 		if accessErr != nil {
 			return accessErr
 		}
 		var err error
-		entries, err = moveEntries(ctx, conn, sourceID, selector)
+		entries, err = moveEntries(ctx, conn, sourceID, selector, grants.Write)
 		if err != nil {
 			return err
 		}

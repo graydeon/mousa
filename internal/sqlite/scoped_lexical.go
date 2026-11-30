@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"math"
 	"slices"
@@ -115,7 +116,7 @@ func lexicalScopes(ctx context.Context, q queryer, filter []mousa.SourceID) ([]l
 	return scopes, classify("finish lexical scopes", rows.Err())
 }
 
-func proposeLexical(ctx context.Context, q queryer, quoted []string, sources []mousa.SourceID, limit int) ([]proposal, *mousa.BM25Stats, error) {
+func proposeLexical(ctx context.Context, q queryer, quoted []string, sources []mousa.SourceID, limit int, grants grantSet) ([]proposal, *mousa.BM25Stats, error) {
 	expression := strings.Join(quoted, " OR ")
 	if err := validateLexicalQuery(expression, limit); err != nil {
 		return nil, nil, err
@@ -125,11 +126,11 @@ func proposeLexical(ctx context.Context, q queryer, quoted []string, sources []m
 		return nil, nil, err
 	}
 	if len(scopes) > 1 {
-		return sharedProposals(ctx, q, scopes, quoted, limit)
+		return sharedProposals(ctx, q, scopes, quoted, limit, grants)
 	}
 	var proposals []proposal
 	for _, scope := range scopes {
-		rows, err := scopedProposals(ctx, q, scope, expression, limit, false)
+		rows, err := scopedProposals(ctx, q, scope, expression, limit, false, grants)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -142,19 +143,60 @@ func proposeLexical(ctx context.Context, q queryer, quoted []string, sources []m
 	return proposals, nil, nil
 }
 
-func scopedProposals(ctx context.Context, q queryer, scope lexicalScope, expression string, limit int, mixed bool) ([]proposal, error) {
+func scopedProposals(ctx context.Context, q queryer, scope lexicalScope, expression string, limit int, mixed bool, grants grantSet) ([]proposal, error) {
 	table := scope.table()
 	// Final bounded join does not load shared text or segment identities for
 	// every FTS match. A single shard keeps the historical rowid cutoff; in a
 	// mixed query the cutoff ties by segment ID and the rescore needs the text
 	// and token length of each local hit.
-	inner := `SELECT rowid, rank FROM ` + table + ` WHERE ` + table + ` MATCH ? AND rank MATCH 'bm25()'
+	where := table + ` MATCH ? AND rank MATCH 'bm25()'`
+	args := []any{expression}
+	var restricted []string
+	for _, source := range scope.sources {
+		prefixes := grants[source]
+		if len(prefixes) == 0 {
+			continue
+		}
+		encoded, err := json.Marshal(prefixes)
+		if err != nil {
+			return nil, wrap(CodeInternal, "encode path grants", err)
+		}
+		restricted = append(restricted, `(o.source_id = ? AND NOT EXISTS (
+			SELECT 1 FROM json_each(?) AS p
+			WHERE coalesce(li.path, ?) GLOB
+				CASE WHEN substr(p.value, -1) = '/' THEN p.value || '*' ELSE p.value END))`)
+		args = append(args, source[:], string(encoded), mousa.DefaultNotePath)
+	}
+	if len(restricted) != 0 {
+		// Follow the candidate's ancestry to its current item paths before
+		// applying the shard cutoff. The FTS table and BM25 stats stay intact.
+		wrapperBytes := strconv.Itoa(len("item/") + len(localRevisionSuffix(mousa.SHA256{})))
+		where += ` AND NOT EXISTS (
+			WITH RECURSIVE ancestry(id) AS (
+				SELECT s.representation_id FROM segment_lexical_rows r
+				JOIN segments s ON s.id = r.segment_id WHERE r.rowid = ` + table + `.rowid
+				UNION
+				SELECT i.input_representation_id FROM representation_inputs i
+				JOIN ancestry a ON a.id = i.representation_id WHERE i.input_representation_id IS NOT NULL
+			)
+			SELECT 1 FROM ancestry a
+			JOIN representation_inputs i ON i.representation_id = a.id
+			JOIN artifacts ar ON ar.id = i.artifact_id
+			JOIN observations o ON o.id = ar.observation_id
+			LEFT JOIN local_items li ON li.source_id = o.source_id AND li.item_id =
+				CASE WHEN substr(o.record_json ->> 'external_observation_id', 1, 5) = 'item/'
+				THEN substr(o.record_json ->> 'external_observation_id', 6,
+					length(o.record_json ->> 'external_observation_id') - ` + wrapperBytes + `) END
+			WHERE ` + strings.Join(restricted, ` OR `) + `)`
+	}
+	args = append(args, limit)
+	inner := `SELECT rowid, rank FROM ` + table + ` WHERE ` + where + `
 		ORDER BY rank, rowid LIMIT ?`
 	extra, docsize := "", ""
 	if mixed {
 		inner = `SELECT ` + table + `.rowid, rank FROM ` + table + `
 			LEFT JOIN segment_lexical_rows selected ON selected.rowid = ` + table + `.rowid
-			WHERE ` + table + ` MATCH ? AND rank MATCH 'bm25()' ORDER BY rank, selected.segment_id LIMIT ?`
+			WHERE ` + where + ` ORDER BY rank, selected.segment_id LIMIT ?`
 		extra = `, shard.text, sz.sz`
 		docsize = ` LEFT JOIN ` + table + `_docsize sz ON sz.id = hits.rowid`
 	}
@@ -166,7 +208,7 @@ func scopedProposals(ctx context.Context, q queryer, scope lexicalScope, express
 		FROM hits
 		LEFT JOIN segment_lexical_rows r ON r.rowid = hits.rowid
 		LEFT JOIN segment_lexical_fts f ON f.rowid = hits.rowid
-		JOIN `+table+` shard ON shard.rowid = hits.rowid`+docsize, expression, limit)
+		JOIN `+table+` shard ON shard.rowid = hits.rowid`+docsize, args...)
 	if err != nil {
 		return nil, lexicalQueryError(ctx, err)
 	}

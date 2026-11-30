@@ -231,12 +231,13 @@ func verifyNoteRows(ctx context.Context, tx *sql.Tx) error {
 // and expands an omitted segment list to the trail's selected segments, in
 // trail order. Every cited trail must have allowed retrieval and its source
 // must currently allow access and not be withdrawn.
-func resolveNoteCitations(ctx context.Context, conn *sql.Conn, citations []mousa.NoteCitation, permittedSources map[mousa.SourceID]bool) ([]mousa.NoteCitation, error) {
+func resolveNoteCitations(ctx context.Context, conn *sql.Conn, citations []mousa.NoteCitation, grants grantSet) ([]mousa.NoteCitation, error) {
 	if len(citations) == 0 {
 		return []mousa.NoteCitation{}, nil
 	}
 	resolved := make([]mousa.NoteCitation, 0, len(citations))
 	trails := make(map[mousa.SourceTrailID]bool, len(citations))
+	histories := pathHistories{}
 	for _, citation := range citations {
 		// Citations are (trail, segment) pairs: a segment may repeat across
 		// distinct trails, but never inside one citation.
@@ -248,11 +249,8 @@ func resolveNoteCitations(ctx context.Context, conn *sql.Conn, citations []mousa
 			return nil, wrap(CodeInvalidRecord, "remember note", errors.New("citation repeats a trail"))
 		}
 		trails[citation.TrailID] = true
-		trail, _, err := readTrailRecord(ctx, conn, citation.TrailID)
+		trail, err := readCitedTrail(ctx, conn, citation, grants, histories)
 		if err != nil {
-			return nil, err
-		}
-		if err := checkTrailAccess(ctx, conn, trail, permittedSources); err != nil {
 			return nil, err
 		}
 		if err := checkTrailReferences(ctx, conn, trail); err != nil {
@@ -294,6 +292,21 @@ func resolveNoteCitations(ctx context.Context, conn *sql.Conn, citations []mousa
 	return resolved, nil
 }
 
+func readCitedTrail(ctx context.Context, q queryer, citation mousa.NoteCitation, grants grantSet, histories pathHistories) (mousa.Trail, error) {
+	trail, _, err := readTrailRecord(ctx, q, citation.TrailID)
+	if err != nil {
+		return mousa.Trail{}, err
+	}
+	return trail, checkCitationAccess(ctx, q, trail, grants, citation.SegmentIDs, histories)
+}
+
+func checkCitationAccess(ctx context.Context, q queryer, trail mousa.Trail, grants grantSet, selected []mousa.SegmentID, histories pathHistories) error {
+	if err := checkTrailAccess(ctx, q, trail, grants); err != nil {
+		return err
+	}
+	return checkTrailPaths(ctx, q, trail, grants, selected, histories)
+}
+
 // Remember writes one durable note in a single transaction: the note's item,
 // canonical ancestry and indexes are applied through the caller's writer, then
 // the canonical record, its citation lookup rows, and its log leaf are written
@@ -301,7 +314,7 @@ func resolveNoteCitations(ctx context.Context, conn *sql.Conn, citations []mousa
 // supersedes names same-source notes this write replaces; the caller order is
 // canonicalized, and a retry must repeat the same set.
 func (store *Store) Remember(ctx context.Context, sourceID mousa.SourceID, author string, text []byte, citations []mousa.NoteCitation, supersedes []mousa.SHA256, permittedSources map[mousa.SourceID]bool, apply func(*Store, string, int64) error) (mousa.Note, error) {
-	note, _, err := store.remember(ctx, sourceID, author, text, citations, supersedes, permittedSources, apply, nil)
+	note, _, err := store.remember(ctx, sourceID, author, text, citations, supersedes, fullSourceGrants(permittedSources), nil, apply, nil)
 	return note, err
 }
 
@@ -311,20 +324,32 @@ func (store *Store) Remember(ctx context.Context, sourceID mousa.SourceID, autho
 // same transaction. An identical existing note records a no-op that links the
 // original record while its author stays untouched; the returned flag reports
 // whether the note was created by this request.
-func (store *Store) RememberAdmitted(ctx context.Context, sourceID mousa.SourceID, text []byte, citations []mousa.NoteCitation, supersedes []mousa.SHA256, permittedSources map[mousa.SourceID]bool, admission mousa.RequestAdmission, apply func(*Store, string, int64) error) (mousa.Note, bool, error) {
-	return store.remember(ctx, sourceID, admission.Principal, text, citations, supersedes, permittedSources, apply, &admission)
+func (store *Store) RememberAdmitted(ctx context.Context, sourceID mousa.SourceID, text []byte, citations []mousa.NoteCitation, supersedes []mousa.SHA256, path *string, admission mousa.RequestAdmission, apply func(*Store, string, int64) error) (mousa.Note, bool, error) {
+	return store.remember(ctx, sourceID, admission.Principal, text, citations, supersedes, nil, path, apply, &admission)
 }
 
-func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, author string, text []byte, citations []mousa.NoteCitation, supersedes []mousa.SHA256, permittedSources map[mousa.SourceID]bool, apply func(*Store, string, int64) error, admission *mousa.RequestAdmission) (mousa.Note, bool, error) {
+func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, author string, text []byte, citations []mousa.NoteCitation, supersedes []mousa.SHA256, read grantSet, path *string, apply func(*Store, string, int64) error, admission *mousa.RequestAdmission) (mousa.Note, bool, error) {
 	if err := store.requireWritable("remember note"); err != nil {
 		return mousa.Note{}, false, err
 	}
 	var result mousa.Note
 	created := false
 	err := store.writeImmediate(ctx, "remember note", func(conn *sql.Conn) error {
+		var write grantSet
 		if admission != nil {
 			finishAccess := store.StartStage(mousa.StageAccess)
-			accessErr := requireAllowedSource(ctx, conn, sourceID)
+			grants, accessErr := writableSourceGrants(ctx, conn, admission.Principal, sourceID)
+			read, write = grants.Read, grants.Write
+			destination := mousa.DefaultNotePath
+			if path != nil {
+				destination = *path
+			}
+			if accessErr == nil && !write.allowsPath(sourceID, destination) {
+				accessErr = deniedWritePath()
+			}
+			if accessErr == nil {
+				accessErr = requireAllowedSource(ctx, conn, sourceID)
+			}
 			if accessErr == nil {
 				accessErr = requireNoteItems(ctx, conn, sourceID)
 			}
@@ -342,7 +367,7 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 		} else {
 			finishCitations = store.StartStage(mousa.StageCitations)
 		}
-		resolved, err := resolveNoteCitations(ctx, conn, citations, permittedSources)
+		resolved, err := resolveNoteCitations(ctx, conn, citations, read)
 		finishCitations(err)
 		if err != nil {
 			return err
@@ -357,6 +382,10 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 		existing, _, err := getNote(ctx, conn, sourceID, itemID)
 		switch {
 		case err == nil:
+			if err := checkNoteWritePaths(ctx, conn, write, sourceID, existing.ID, existing.Supersedes); err != nil {
+				finishNote(err)
+				return err
+			}
 			// A replay that omits the flag keeps the stored edges; only an
 			// explicitly different set conflicts.
 			if len(targets) != 0 && !slices.Equal(existing.Supersedes, targets) {
@@ -370,13 +399,9 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 				// caller's read grants so the reply cannot reveal
 				// lineage the caller cannot resolve. The denial carries
 				// no note record or identifiers.
+				histories := pathHistories{}
 				for _, citation := range existing.DerivedFrom {
-					trail, _, err := readTrailRecord(ctx, conn, citation.TrailID)
-					if err != nil {
-						finishNote(err)
-						return err
-					}
-					if err := checkTrailAccess(ctx, conn, trail, permittedSources); err != nil {
+					if _, err := readCitedTrail(ctx, conn, citation, read, histories); err != nil {
 						finishNote(err)
 						return err
 					}
@@ -391,6 +416,10 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 			return nil
 		case IsCode(err, CodeNotFound):
 		default:
+			finishNote(err)
+			return err
+		}
+		if err := checkNoteWritePaths(ctx, conn, write, sourceID, mousa.SHA256{}, targets); err != nil {
 			finishNote(err)
 			return err
 		}
@@ -435,6 +464,31 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 		return mousa.Note{}, false, err
 	}
 	return result, created, nil
+}
+
+func checkNoteWritePaths(ctx context.Context, q queryer, grants grantSet, source mousa.SourceID, existing mousa.SHA256, targets []mousa.SHA256) error {
+	if len(grants[source]) == 0 {
+		return nil
+	}
+	check := func(id mousa.SHA256) error {
+		var item, path string
+		err := resolveNoteLocation(ctx, q, source, id).Scan(&item, &path)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !grants.allowsPath(source, path) {
+			return deniedWritePath()
+		}
+		return classify("read note path for write", err)
+	}
+	if existing != (mousa.SHA256{}) {
+		if err := check(existing); err != nil {
+			return err
+		}
+	}
+	for _, target := range targets {
+		if err := check(target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func requireNoteDestination(ctx context.Context, q queryer, sourceID mousa.SourceID) error {
@@ -629,9 +683,10 @@ func noteStaleness(ctx context.Context, q queryer, note mousa.Note) ([]NoteStale
 // served caller sees only what its own read grants could resolve: a missing
 // or unauthorized cited trail drops the citation and its stale details
 // together, so the response never names lineage the caller could not reach.
-func noteLineage(ctx context.Context, q queryer, note mousa.Note, grants map[mousa.SourceID]bool) ([]mousa.NoteCitation, []NoteStale, error) {
+func noteLineage(ctx context.Context, q queryer, note mousa.Note, grants grantSet) ([]mousa.NoteCitation, []NoteStale, error) {
 	citations := note.DerivedFrom
 	stale := []NoteStale{}
+	histories := pathHistories{}
 	if grants != nil {
 		citations = []mousa.NoteCitation{}
 	}
@@ -647,7 +702,7 @@ func noteLineage(ctx context.Context, q queryer, note mousa.Note, grants map[mou
 			return nil, nil, err
 		}
 		if grants != nil {
-			if err := checkTrailAccess(ctx, q, trail, grants); err != nil {
+			if err := checkCitationAccess(ctx, q, trail, grants, citation.SegmentIDs, histories); err != nil {
 				if IsCode(err, CodeNotFound) {
 					continue
 				}
@@ -716,7 +771,7 @@ func citationStaleness(ctx context.Context, q queryer, trail mousa.Trail, segmen
 	return stale, nil
 }
 
-func queryNoteEvidence(ctx context.Context, q queryer, source mousa.SourceID, item string, grants map[mousa.SourceID]bool) (*mousa.NoteEvidence, error) {
+func queryNoteEvidence(ctx context.Context, q queryer, source mousa.SourceID, item string, grants grantSet) (*mousa.NoteEvidence, error) {
 	note, _, err := getNote(ctx, q, source, item)
 	if err != nil {
 		return nil, lexicalStructuralError("read note passage", err)

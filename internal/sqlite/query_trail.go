@@ -217,7 +217,7 @@ func (store *Store) getTrail(ctx context.Context, id mousa.SourceTrailID, grants
 		return mousa.Trail{}, err
 	}
 	if grants != nil {
-		if err := checkTrailAccess(ctx, tx, trail, grants); err != nil {
+		if err := checkTrailAccess(ctx, tx, trail, fullSourceGrants(grants)); err != nil {
 			if IsCode(err, CodeIntegrity) {
 				return mousa.Trail{}, missingTrail()
 			}
@@ -233,12 +233,12 @@ func (store *Store) getTrail(ctx context.Context, id mousa.SourceTrailID, grants
 	return trail, nil
 }
 
-func checkTrailAccess(ctx context.Context, q queryer, trail mousa.Trail, grants map[mousa.SourceID]bool) error {
+func checkTrailAccess(ctx context.Context, q queryer, trail mousa.Trail, grants grantSet) error {
 	for _, source := range trail.Sources {
 		if source.Outcome != "allow" {
 			continue
 		}
-		if grants != nil && !grants[source.SourceID] {
+		if !grants.allowsSource(source.SourceID) {
 			return missingTrail()
 		}
 		current, err := currentSourceDecision(ctx, q, source.SourceID)

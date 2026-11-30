@@ -22,6 +22,59 @@ func stageTestAdmission() mousa.RequestAdmission {
 		Principal: "audit-test", ReceivedAtUsec: 1, RequestID: stageTestRequestID}
 }
 
+func TestWriteGrantRevokedAfterAdmission(t *testing.T) {
+	for _, op := range []mousa.RequestOperation{mousa.RequestOperationMove, mousa.RequestOperationDocument, mousa.RequestOperationNote} {
+		t.Run(string(op), func(t *testing.T) {
+			ctx := t.Context()
+			s := openLexicalStore(t)
+			var sourceID mousa.SourceID
+			if op == mousa.RequestOperationNote {
+				source := testSourceNamed(t, "notes")
+				if err := s.PutSource(ctx, source); err != nil {
+					t.Fatal(err)
+				}
+				sourceID = source.ID
+			} else {
+				sourceID, _ = seedAuditItem(t, s, "the-item", "harbor evidence")
+			}
+			if _, _, err := s.SetSourceAccess(ctx, sourceID, mousa.SourceAccessAllow, "test"); err != nil {
+				t.Fatal(err)
+			}
+			admission := stageTestAdmission()
+			admission.Operation = op
+			grant := mousa.GrantEvent{Principal: admission.Principal, Direction: mousa.GrantWrite, State: mousa.EventOn, Target: "all"}
+			if err := s.SetGrants(ctx, []mousa.GrantEvent{grant}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.AdmitRequest(ctx, admission); err != nil {
+				t.Fatal(err)
+			}
+			grant.State = mousa.EventOff
+			if err := s.SetGrants(ctx, []mousa.GrantEvent{grant}); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			switch op {
+			case mousa.RequestOperationMove:
+				_, err = s.Move(ctx, sourceID, mousa.MoveSelector{ItemID: "the-item", To: "moved"}, admission.Principal, &admission)
+			case mousa.RequestOperationDocument:
+				_, err = s.ApplyRequestDocument(ctx, admission, sourceID, "the-item", nil, func(*Store) (string, error) {
+					t.Fatal("revoked document reached the write")
+					return "", nil
+				})
+			case mousa.RequestOperationNote:
+				_, _, err = s.RememberAdmitted(ctx, sourceID, []byte("new note"), nil, nil, nil, admission, func(*Store, string, int64) error {
+					t.Fatal("revoked note reached the write")
+					return nil
+				})
+			}
+			if !IsCode(err, CodeAccessDenied) {
+				t.Fatalf("write after revoke: %v", err)
+			}
+		})
+	}
+}
+
 // stagedStore seeds an allowed source in a closed store and returns its path.
 func stagedStore(t *testing.T) (string, mousa.SourceID) {
 	t.Helper()

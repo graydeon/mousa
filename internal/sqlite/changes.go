@@ -114,7 +114,7 @@ func changeScope(ctx context.Context, q queryer, scope mousa.Scope, grants map[m
 		}
 		return sources, classify("finish listing change sources", rows.Err())
 	}
-	return sources, requireSourceGrants(sources, grants)
+	return sources, requireSourceGrants(sources, fullSourceGrants(grants))
 }
 
 func readChangePage(ctx context.Context, q queryer, since uint64, allowed, withdrawn []mousa.SourceID, page *ChangePage) error {

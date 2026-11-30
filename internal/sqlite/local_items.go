@@ -489,7 +489,7 @@ func (store *Store) LocalSourceCounts(ctx context.Context, sourceID mousa.Source
 // leaf written after the admission's snapshot, and every other action is a
 // no-op. An outcome write error rolls the item change back with it.
 // The result reports whether the request committed evidence.
-func (store *Store) ApplyRequestDocument(ctx context.Context, admission mousa.RequestAdmission, source mousa.SourceID, item string, apply func(*Store) (string, error)) (bool, error) {
+func (store *Store) ApplyRequestDocument(ctx context.Context, admission mousa.RequestAdmission, source mousa.SourceID, item string, path *string, apply func(*Store) (string, error)) (bool, error) {
 	committed := false
 	err := store.writeImmediateAttempts(ctx, "apply request document", syncWriteAttempts, func(conn *sql.Conn) error {
 		var tail uint64
@@ -499,9 +499,15 @@ func (store *Store) ApplyRequestDocument(ctx context.Context, admission mousa.Re
 		scoped := *store
 		scoped.writeConn = conn
 		finishAccess := store.StartStage(mousa.StageAccess)
-		accessErr := requireAllowedSource(ctx, conn, source)
+		grants, accessErr := writableSourceGrants(ctx, conn, admission.Principal, source)
+		if accessErr == nil {
+			accessErr = requireAllowedSource(ctx, conn, source)
+		}
 		if accessErr == nil {
 			accessErr = requireDocumentSource(ctx, conn, source)
+		}
+		if accessErr == nil && len(grants.Write[source]) != 0 {
+			accessErr = checkDocumentWritePaths(ctx, conn, grants.Write, source, item, path)
 		}
 		finishAccess(accessErr)
 		if accessErr != nil {
@@ -533,6 +539,25 @@ func (store *Store) ApplyRequestDocument(ctx context.Context, admission mousa.Re
 		}
 	})
 	return committed, err
+}
+
+func checkDocumentWritePaths(ctx context.Context, q queryer, grants grantSet, source mousa.SourceID, item string, path *string) error {
+	current, err := localItemPath(ctx, q, source, item)
+	switch {
+	case IsCode(err, CodeNotFound):
+		current = item
+	case err != nil:
+		return err
+	case !grants.allowsPath(source, current):
+		return deniedWritePath()
+	}
+	if path != nil {
+		current = *path
+	}
+	if !grants.allowsPath(source, current) {
+		return deniedWritePath()
+	}
+	return nil
 }
 
 // itemChangeAfter verifies the item-change leaves appended after a sequence

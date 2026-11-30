@@ -78,7 +78,7 @@ func recheckCommand(ctx context.Context, path string, client *nativeClient, args
 	var result sqlite.RecheckResult
 	switch {
 	case *trail && *text:
-		result, err = store.RecheckTrailText(ctx, mousa.SourceTrailID(id), nil)
+		result, err = store.RecheckTrailText(ctx, mousa.SourceTrailID(id), "")
 	case *trail:
 		result, err = store.RecheckTrail(ctx, mousa.SourceTrailID(id))
 	default:

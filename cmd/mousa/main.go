@@ -212,7 +212,7 @@ commands:
   agent grant|revoke NAME   change grants without restarting serve
                             all three forms take --all, --source ID,
                             --read TARGET and --write TARGET
-                            targets: source:ID, collection:NAME or all
+                            targets: source:ID, collection:NAME, path:SOURCE:PREFIX or all
 
 client configuration ($MOUSA_CONFIG, else <user config dir>/mousa/client.json):
   {"endpoint": "http://127.0.0.1:8787", "token_file": "PATH"}

@@ -61,23 +61,31 @@ func (store *Store) RecheckNote(ctx context.Context, source mousa.SourceID, id m
 }
 
 func (store *Store) RecheckTrail(ctx context.Context, id mousa.SourceTrailID) (RecheckResult, error) {
-	return store.recheckTrail(ctx, id, nil, false)
+	return store.recheckTrail(ctx, id, "", false)
 }
 
 // RecheckTrailText is RecheckTrail plus each released passage's current text
 // availability. All reads require current source access. Served reads also
 // require caller grants. Both report the same not-found a missing trail
 // reports.
-func (store *Store) RecheckTrailText(ctx context.Context, id mousa.SourceTrailID, grants map[mousa.SourceID]bool) (RecheckResult, error) {
-	return store.recheckTrail(ctx, id, grants, true)
+func (store *Store) RecheckTrailText(ctx context.Context, id mousa.SourceTrailID, principal string) (RecheckResult, error) {
+	return store.recheckTrail(ctx, id, principal, true)
 }
 
-func (store *Store) recheckTrail(ctx context.Context, id mousa.SourceTrailID, grants map[mousa.SourceID]bool, text bool) (RecheckResult, error) {
-	return stagedRead(ctx, store, queryTrailKind, id[:], func() (RecheckResult, error) { return store.recheckTrailOnce(ctx, id, grants, text) })
+func (store *Store) recheckTrail(ctx context.Context, id mousa.SourceTrailID, principal string, text bool) (RecheckResult, error) {
+	return stagedRead(ctx, store, queryTrailKind, id[:], func() (RecheckResult, error) { return store.recheckTrailOnce(ctx, id, principal, text) })
 }
 
-func (store *Store) recheckTrailOnce(ctx context.Context, id mousa.SourceTrailID, grants map[mousa.SourceID]bool, text bool) (RecheckResult, error) {
+func (store *Store) recheckTrailOnce(ctx context.Context, id mousa.SourceTrailID, principal string, text bool) (RecheckResult, error) {
 	return store.recheck(ctx, mousa.SHA256(id), func(q queryer, result *RecheckResult) (string, []NoteStale, error) {
+		var grants grantSet
+		if principal != "" {
+			effective, err := currentGrants(ctx, q, principal)
+			if err != nil {
+				return "", nil, err
+			}
+			grants = effective.Read
+		}
 		trail, _, err := readTrailRecord(ctx, q, id)
 		if err != nil {
 			if grants != nil && IsCode(err, CodeIntegrity) {
@@ -89,6 +97,7 @@ func (store *Store) recheckTrailOnce(ctx context.Context, id mousa.SourceTrailID
 			// The served read reports the trail, not the store's log index.
 			result.AsOf = 0
 		}
+		histories := pathHistories{}
 		if text {
 			// Nil grants skip the caller grant check, not source access.
 			// Access is checked before references so an unauthorized caller
@@ -99,8 +108,13 @@ func (store *Store) recheckTrailOnce(ctx context.Context, id mousa.SourceTrailID
 				}
 				return "", nil, err
 			}
+			if err := checkTrailPaths(ctx, q, trail, grants, nil, histories); err != nil {
+				if grants != nil && IsCode(err, CodeIntegrity) {
+					return "", nil, missingTrail()
+				}
+				return "", nil, err
+			}
 		}
-		histories := pathHistories{}
 		limits, err := verifyTrailReferences(ctx, q, trail, histories)
 		if err != nil {
 			return "", nil, err
@@ -164,6 +178,54 @@ func (store *Store) recheckTrailOnce(ctx context.Context, id mousa.SourceTrailID
 		cited, err := citationStaleness(ctx, q, trail, segments)
 		return "fresh", append(stale, cited...), err
 	})
+}
+
+// A nil or empty selection checks every released segment. Citations with an
+// explicit selection only need that evidence's paths.
+func checkTrailPaths(ctx context.Context, q queryer, trail mousa.Trail, grants grantSet, selected []mousa.SegmentID, histories pathHistories) error {
+	reader := lexicalEvidenceReader{q: q}
+	for _, candidate := range trail.Candidates {
+		if candidate.Packed == "none" || len(selected) != 0 && !slices.Contains(selected, candidate.SegmentID) {
+			continue
+		}
+		if !slices.ContainsFunc(candidate.SourceIDs, func(source mousa.SourceID) bool { return len(grants[source]) != 0 }) {
+			continue
+		}
+		segment, err := getSegment(ctx, q, candidate.SegmentID)
+		if err != nil {
+			return err
+		}
+		paths, err := reader.queryEvidencePaths(ctx, segment)
+		if err != nil {
+			return err
+		}
+		for _, evidence := range paths {
+			source := evidence.SourceID
+			if len(grants[source]) == 0 {
+				continue
+			}
+			item, isItem, err := reader.evidenceItem(ctx, evidence)
+			if err != nil {
+				return err
+			}
+			path := mousa.DefaultNotePath
+			if isItem {
+				if err := histories.loadSource(ctx, q, source); err != nil {
+					return err
+				}
+				history, found := histories[source][item]
+				at, known := history.pathAtSeq(trail.AsOf)
+				if !found || !known || trail.AsOf < history.createdAt {
+					return missingTrail()
+				}
+				path = at
+			}
+			if !grants.allowsPath(source, path) {
+				return missingTrail()
+			}
+		}
+	}
+	return nil
 }
 
 func (store *Store) recheck(ctx context.Context, id mousa.SHA256, check func(queryer, *RecheckResult) (string, []NoteStale, error)) (RecheckResult, error) {

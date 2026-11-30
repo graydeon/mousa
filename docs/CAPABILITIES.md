@@ -40,7 +40,7 @@ binary, until the scale probe passes at both sizes.
 | Note supersession | Yes | `remember --supersedes NOTE` (repeatable), `query --include-superseded`; native `supersedes`, `include_superseded` | Immutable same-source edges, default exclusion with include marking, verified trail effects, export/import in any line order |
 | Embedding inference, answer generation | No | No | Not implemented |
 | Loopback JSON request service | Yes | Opt-in `serve --config FILE`; `agent add NAME --config FILE` mints a credential; no access by default | Durable admission/outcome per request, typed errors with request IDs, and operator history; see [Local served store](USAGE.md#local-served-store-opt-in) |
-| Agent grants and collection membership | Yes | `agent grant` and `agent revoke` accept read and write grants on a source, a collection, or `all`; `collection add` and `collection remove` change membership | Changes are logged and take effect on the next served request. Collection queries report ungranted members only as a count. |
+| Agent grants and collection membership | Yes | `agent grant` and `agent revoke` accept read and write grants on a source, a collection, a path, or `all`; `collection add` and `collection remove` change membership | Changes are logged and take effect on the next served request. Collection queries report ungranted members only as a count. |
 | Live stage stream and dashboard | Yes | `GET /v1/events`, `GET /` | Bounded frame ring with explicit gap on overflow/restart, `Last-Event-ID` resume without silent misses, operator-only, measured stage timings that are not archived; reconnects read verified history |
 | Public ingress, multi-tenant serving, remote automation relay | No | No | Not implemented; `serve` binds loopback only |
 | Stable SDK, general connectors, public pairing relay | No supported interface | No | Not implemented as supported interfaces |
@@ -206,12 +206,17 @@ text and path, rejects foreign sources or bad digests, is atomic, and treats
 identical imports as no-ops. If an imported citation's trail is absent, recall reports
 `citation_unverifiable`.
 
-Write grants cover the entire source, including moving and superseding notes
-created by other writers. The direct CLI records the operator identity as the
-author. A served store records the authenticated principal as the author.
-Write authorization uses the source grant independently of authorship.
+Write grants cover either the whole source or the granted paths, regardless
+of who created a record. Moving an item requires write access to both
+paths. Superseding a note requires write access to its current path. The
+direct CLI records the operator as the author. A served store records the
+authenticated principal as the author.
 See [Write authority](USAGE.md#write-authority) for separate writer sources
 and protecting a curated `_index`.
+
+Path read grants restrict returned evidence, not word statistics. Ranking
+still uses statistics for the whole source. Put private data in a separate
+source rather than relying on a path grant to hide its word statistics.
 
 A new note can declare `--supersedes NOTE_ID` edges to existing same-source
 notes; the edges are immutable, there is no un-supersede, and queries exclude

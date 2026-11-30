@@ -168,14 +168,18 @@ func (store *Store) querySnapshot(ctx context.Context, q queryer, req mousa.Trai
 	// The access stage covers scope resolution, grant checks, and each
 	// source's verified access decision — the reads that gate evidence.
 	finishAccess := store.StartStage(mousa.StageAccess)
-	var noteGrants map[mousa.SourceID]bool
+	var noteGrants grantSet
 	if admission != nil {
 		effective, err := currentGrants(ctx, q, admission.Principal)
 		if err != nil {
 			finishAccess(err)
 			return mousa.QueryResult{}, err
 		}
-		grants, noteGrants = effective.Read, effective.Read
+		noteGrants = effective.Read
+	}
+	scopeGrants := noteGrants
+	if admission == nil {
+		scopeGrants = fullSourceGrants(grants)
 	}
 	if req.Scope.Kind == "collection" {
 		sources, err := collectionSources(ctx, q, req.Scope.Name)
@@ -184,7 +188,7 @@ func (store *Store) querySnapshot(ctx context.Context, q queryer, req mousa.Trai
 			return mousa.QueryResult{}, err
 		}
 		req.Scope.Sources = sources
-	} else if err := requireSourceGrants(req.Scope.Sources, grants); err != nil {
+	} else if err := requireSourceGrants(req.Scope.Sources, scopeGrants); err != nil {
 		finishAccess(err)
 		return mousa.QueryResult{}, err
 	}
@@ -202,7 +206,7 @@ func (store *Store) querySnapshot(ctx context.Context, q queryer, req mousa.Trai
 	var allowed []mousa.SourceID
 	allowedSet := make(map[mousa.SourceID]bool, len(req.Scope.Sources))
 	for _, id := range req.Scope.Sources {
-		if grants != nil && !grants[id] {
+		if !scopeGrants.allowsSource(id) {
 			trail.Sources = append(trail.Sources, mousa.SourceDecision{
 				Outcome: "deny", Reasons: []string{mousa.ReasonNotGranted}, SourceID: id,
 			})
@@ -249,12 +253,10 @@ func (store *Store) querySnapshot(ctx context.Context, q queryer, req mousa.Trai
 	return mousa.QueryResult{Trail: sealed, Passages: passages}, nil
 }
 
-func requireSourceGrants(sources []mousa.SourceID, grants map[mousa.SourceID]bool) error {
-	if grants != nil {
-		for _, id := range sources {
-			if !grants[id] {
-				return readError("resolve scope", sql.ErrNoRows)
-			}
+func requireSourceGrants(sources []mousa.SourceID, grants grantSet) error {
+	for _, id := range sources {
+		if !grants.allowsSource(id) {
+			return readError("resolve scope", sql.ErrNoRows)
 		}
 	}
 	return nil
@@ -298,11 +300,13 @@ type queryCandidate struct {
 	location  passageLocation
 }
 
-func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mousa.Trail, allowed []mousa.SourceID, allowedSet, noteGrants map[mousa.SourceID]bool) ([]mousa.Passage, error) {
+func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mousa.Trail, allowed []mousa.SourceID, allowedSet map[mousa.SourceID]bool, noteGrants grantSet) ([]mousa.Passage, error) {
 	req := trail.Request
 	getProposals := store.propose
 	if getProposals == nil {
-		getProposals = proposeLexical
+		getProposals = func(ctx context.Context, q queryer, quoted []string, sources []mousa.SourceID, limit int) ([]proposal, *mousa.BM25Stats, error) {
+			return proposeLexical(ctx, q, quoted, sources, limit, noteGrants)
+		}
 	}
 	retrieval := &mousa.Retrieval{}
 	if len(req.Texts) > 1 {
@@ -350,7 +354,7 @@ func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mous
 		for _, proposed := range proposals {
 			row, exists := candidates[proposed.SegmentID]
 			if !exists {
-				row, err = reader.checkProposal(ctx, proposed.SegmentID, allowedSet)
+				row, err = reader.checkProposal(ctx, proposed.SegmentID, allowedSet, noteGrants)
 				switch {
 				case IsCode(err, CodeNotFound):
 					branch.DroppedUnknown++
@@ -407,13 +411,15 @@ func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mous
 		}
 		if req.Scope.Kind == "collection" {
 			row := candidates[candidate.SegmentID]
-			location, err := reader.queryPassageLocation(ctx, row)
-			if err != nil {
-				finishPack(err)
-				return nil, err
+			if row.location.item == "" {
+				location, err := reader.queryPassageLocation(ctx, row)
+				if err != nil {
+					finishPack(err)
+					return nil, err
+				}
+				row.location = location
 			}
-			row.location = location
-			if strings.HasPrefix(location.path, "_") {
+			if strings.HasPrefix(row.location.path, "_") {
 				candidate.Omitted = mousa.MetaPathV1
 			}
 		}
@@ -547,7 +553,7 @@ func noteSupersessionEffect(ctx context.Context, q queryer, sourceID mousa.Sourc
 	return &mousa.SupersessionEffect{NoteID: targetID, SegmentID: segmentID, SupersededBy: supersededBy}, nil
 }
 
-func (r lexicalEvidenceReader) checkProposal(ctx context.Context, id mousa.SegmentID, allowed map[mousa.SourceID]bool) (*queryCandidate, error) {
+func (r lexicalEvidenceReader) checkProposal(ctx context.Context, id mousa.SegmentID, allowed map[mousa.SourceID]bool, grants grantSet) (*queryCandidate, error) {
 	segment, err := getSegment(ctx, r.q, id)
 	if err != nil {
 		return nil, err
@@ -570,6 +576,23 @@ func (r lexicalEvidenceReader) checkProposal(ctx context.Context, id mousa.Segme
 		ContentSHA256: segment.ContentSHA256, SegmentID: segment.ID, RepresentationID: segment.RepresentationID,
 		SourceIDs: sources, Range: mousa.ByteRange{End: rangeInRepr.End, Start: rangeInRepr.Start},
 	}}
+	// Check canonical ancestry as well as the SQL projection. In a mixed
+	// shard every contributing path in a limited source must be covered.
+	for _, evidence := range paths {
+		if len(grants[evidence.SourceID]) == 0 {
+			continue
+		}
+		location, err := r.evidenceLocation(ctx, evidence)
+		if err != nil {
+			return nil, err
+		}
+		if !grants.allowsPath(evidence.SourceID, location.path) {
+			return nil, nil
+		}
+		if evidence.SourceID == sources[0] && row.location.item == "" {
+			row.location = location
+		}
+	}
 	text, err := indexedSegmentText(ctx, r.q, segment)
 	if IsCode(err, CodeIntegrity) || (err == nil && uint64(len(text)) != rangeInRepr.End-rangeInRepr.Start) {
 		row.candidate.Rejected = []string{"content_mismatch"}
@@ -625,6 +648,10 @@ func (r lexicalEvidenceReader) queryPassageItem(ctx context.Context, paths []mou
 			break
 		}
 	}
+	return r.evidenceItem(ctx, path)
+}
+
+func (r lexicalEvidenceReader) evidenceItem(ctx context.Context, path mousa.EvidencePath) (string, bool, error) {
 	observation, err := r.observation(ctx, path.ObservationID)
 	if err != nil {
 		return "", false, err
@@ -646,15 +673,22 @@ func (r lexicalEvidenceReader) queryPassageItem(ctx context.Context, paths []mou
 }
 
 func (r lexicalEvidenceReader) queryPassageLocation(ctx context.Context, row *queryCandidate) (passageLocation, error) {
-	candidate := row.candidate
-	id := candidate.SourceIDs[0]
-	item, isItem, err := r.queryPassageItem(ctx, row.paths, id)
+	for _, evidence := range row.paths {
+		if evidence.SourceID == row.candidate.SourceIDs[0] {
+			return r.evidenceLocation(ctx, evidence)
+		}
+	}
+	return passageLocation{}, integrity("query passage path", "missing source ancestry")
+}
+
+func (r lexicalEvidenceReader) evidenceLocation(ctx context.Context, evidence mousa.EvidencePath) (passageLocation, error) {
+	item, isItem, err := r.evidenceItem(ctx, evidence)
 	if err != nil {
 		return passageLocation{}, err
 	}
 	location := passageLocation{item: item, path: mousa.DefaultNotePath}
 	if isItem {
-		stored, seq, err := localItemLocation(ctx, r.q, id, item)
+		stored, seq, err := localItemLocation(ctx, r.q, evidence.SourceID, item)
 		switch {
 		case err == nil:
 			location.path, location.activationSeq = stored, seq
@@ -666,7 +700,7 @@ func (r lexicalEvidenceReader) queryPassageLocation(ctx context.Context, row *qu
 	return location, nil
 }
 
-func (r lexicalEvidenceReader) queryPassage(ctx context.Context, row *queryCandidate, noteGrants map[mousa.SourceID]bool) (mousa.Passage, error) {
+func (r lexicalEvidenceReader) queryPassage(ctx context.Context, row *queryCandidate, noteGrants grantSet) (mousa.Passage, error) {
 	candidate := row.candidate
 	location := row.location
 	if location.item == "" {

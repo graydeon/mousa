@@ -37,8 +37,8 @@ WHERE li.source_id = head.source_id AND li.item_id = head.item_id AND li.active 
 // place. The whole migration is one immediate transaction: the header still
 // names its old version on any failure, so a partial upgrade is impossible. A
 // store at the current version is a no-op; any older Mousa store keeps the
-// re-sync refusal; a missing file is never created. An upgrade requires
-// non-nil grants, which may be empty for a store without principals.
+// re-sync refusal; a missing file is never created. An upgrade from before
+// schema 11 requires non-nil grants, which may be empty for an offline store.
 func Migrate(ctx context.Context, path string, grants []mousa.GrantEvent) error {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
@@ -68,7 +68,7 @@ func Migrate(ctx context.Context, path string, grants []mousa.GrantEvent) error 
 	if version == schemaVersion {
 		return nil
 	}
-	if grants == nil {
+	if version < 11 && grants == nil {
 		return wrap(CodeInvalidRecord, "migrate store", errors.New("migration requires --principals FILE, or --offline for a store without principals"))
 	}
 	db, err := connect(ctx, absolute, false)
