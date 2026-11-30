@@ -134,6 +134,24 @@ func TestSyncAllowKeepsExplicitDeny(t *testing.T) {
 	}
 }
 
+func TestSyncAllowEmptyDirectory(t *testing.T) {
+	run, root := setup(t)
+	_, synced := run.run(false, "sync", "--allow", root)
+	event, ok := synced["access_event_id"].(string)
+	if synced["total_items"] != float64(0) || synced["access"] != "allow" || !ok || event == "" {
+		t.Fatalf("empty sync --allow = %v, want zero allowed items", synced)
+	}
+	_, repeat := run.run(false, "sync", "--allow", root)
+	if repeat["total_items"] != float64(0) || repeat["access_event_id"] != synced["access_event_id"] {
+		t.Fatalf("empty resync --allow = %v, want the first access event %v", repeat, synced["access_event_id"])
+	}
+	_, queried := run.run(false, "query", root, "cedar")
+	if len(hits(queried)) != 0 {
+		t.Fatalf("empty source returned evidence: %v", queried)
+	}
+	run.run(false, "verify")
+}
+
 func TestAccessSyncAllowAndPreviewUsageError(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "note.md", "Cedar directory evidence.")

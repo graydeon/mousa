@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 	for _, name := range []string{"MOUSA_CONFIG", "MOUSA_ENDPOINT", "MOUSA_TOKEN", "MOUSA_HARNESS"} {
 		os.Unsetenv(name)
 	}
-	cmd := exec.Command("go", "build", "-o", cliBinary, ".")
+	cmd := exec.Command("go", "build", "-ldflags", "-X main.sourceCommit=test-commit", "-o", cliBinary, ".")
 	cmd.Dir = "."
 	code := 1
 	if out, err := cmd.CombinedOutput(); err != nil {

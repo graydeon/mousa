@@ -66,26 +66,50 @@ It does not generate answers or determine whether a passage is factually true.
 
 ## Quick start
 
-From the repository root, build Mousa and index a directory of Markdown or text files:
+From the repository root, copy this whole block. It builds one binary, creates an
+empty workspace with two small example documents, indexes them, queries them, and
+reads the query trail. Python 3 is used only to read the trail ID from JSON.
 
 ```sh
-CGO_ENABLED=0 go build -o mousa ./cmd/mousa
+(
+set -eu
+quickstart_dir=$(mktemp -d)
+printf 'workspace: %s\n' "$quickstart_dir"
+source_commit=${MOUSA_SOURCE_COMMIT:-$(git rev-parse HEAD)}
+CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+  -ldflags "-X main.sourceCommit=$source_commit" \
+  -o "$quickstart_dir/mousa" ./cmd/mousa
+cd "$quickstart_dir"
+
+mkdir documents
+cat > documents/harbor.md <<'EOF'
+# Harbor inspection
+
+The harbor inspection uses dry dock 3.
+EOF
+cat > documents/tide.txt <<'EOF'
+The tide table for the north pier is posted at dawn.
+EOF
+
+./mousa version
 ./mousa -store local.sqlite sync --preview ./documents
 ./mousa -store local.sqlite sync --allow ./documents
-./mousa -store local.sqlite query --budget-bytes 4096 ./documents 'harbor inspection'
+./mousa -store local.sqlite query --budget-bytes 4096 ./documents 'harbor inspection' > answer.json
+cat answer.json
+trail_id=$(python3 -c 'import json; print(json.load(open("answer.json", encoding="utf-8"))["trail"])')
+./mousa -store local.sqlite trail "$trail_id" > trail.json
+cat trail.json
+)
 ```
 
-Commands return JSON. Query returns `passages` and their `trail`. Read the saved trail with:
-
-```sh
-./mousa -store local.sqlite trail TRAIL_ID
-```
-
-Replace `TRAIL_ID` with `trail.id`. The 4,096-byte budget covers
+`version` prints the source commit embedded in the binary. When building from a
+source snapshot without git metadata, set `MOUSA_SOURCE_COMMIT` to that snapshot's
+commit first. Commands return JSON. Query returns `passages` and the top-level
+`trail` string read by the extraction above. The 4,096-byte budget covers
 released passage text, not JSON overhead or model tokens. Preview shows what would
 be imported without opening the store. A source with no access event is denied to
 every caller; `--allow` records allow after the sync. Without it, the query above
-would return `trail.sources[0].outcome: deny` and no passages. See
+would return empty `passages` with `access: "deny"`. See
 [access](docs/USAGE.md#access).
 
 **Next:** [directory selection and resync](docs/USAGE.md#local-usage-cmdmousa),

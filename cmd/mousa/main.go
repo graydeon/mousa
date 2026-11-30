@@ -45,7 +45,7 @@ func main() {
 	// an agent runs plain `mousa query`. An explicit -store never reads it.
 	// Verification is local, including store-free receipt verification.
 	var config clientConfig
-	if *storePath == "" && command != "agent" && command != "verify" {
+	if *storePath == "" && command != "agent" && command != "verify" && command != "version" {
 		var configErr error
 		if config, configErr = loadClientConfig(); configErr != nil {
 			fmt.Fprintf(os.Stderr, "mousa: %v\n", configErr)
@@ -123,6 +123,8 @@ func main() {
 		err = withdrawCommand(ctx, *storePath, rest)
 	case "serve":
 		err = serveCommand(ctx, *storePath, rest)
+	case "version":
+		err = versionCommand(rest)
 	case "agent":
 		err = agentCommand(rest)
 	default:
@@ -142,6 +144,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage: mousa -store <path> <command> [args]
+       mousa version
        mousa [-endpoint <url>] query|remember|sync|move --source <id>
        mousa [-endpoint <url>] recheck --trail TRAIL_ID --text
        mousa agent add <name> --config <file> --source <id>
@@ -178,6 +181,7 @@ commands:
   migrate                   upgrade a schema-7 through schema-9 store to the current
                             schema in place; takes no arguments, prints
                             {"schema":10}
+  version                   print this binary's source commit (JSON)
   move <dir> | --source <id> --note ID|--item ID|--prefix P --to DEST
                             relocate one note, one document item, or every
                             item under a path prefix; --prefix and its --to
@@ -675,6 +679,15 @@ func runSyncDirectory(ctx context.Context, storePath, root string, options direc
 		return err
 	}
 	result.TotalItems = len(selection.Items)
+	if allow && len(selection.Items) == 0 {
+		if _, err := store.GetSource(ctx, source.ID); sqlite.IsCode(err, sqlite.CodeNotFound) {
+			if err := store.PutSource(ctx, source); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+	}
 	if allow {
 		if err := allowAfterSync(ctx, store, source.ID, &result); err != nil {
 			return err

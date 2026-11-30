@@ -21,7 +21,8 @@ CGO_ENABLED=0 go build -o mousa ./cmd/mousa
 ./mousa -store local.sqlite query --budget-bytes 4096 ./documents 'zebra habitat'
 ```
 
-Commands print JSON on stdout. Directory item identity is the
+Commands print JSON on stdout. `./mousa version` prints the source commit embedded
+in the binary and does not open a store. Directory item identity is the
 relative POSIX path. Updates and reverts atomically replace current search evidence for the same item ID;
 deletion removes current evidence without deleting canonical history. Identical
 content restored after deletion becomes searchable again. `status` reports active
