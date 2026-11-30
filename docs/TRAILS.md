@@ -5,6 +5,15 @@ its candidate ranking, and what fit in the byte budget. A receipt carries
 the exact stored record. The caller view returned by the HTTP API omits
 some of these fields.
 
+Every answer's trail is durable before the answer is returned. An offline
+query writes the trail and its log leaf in one transaction. A served query
+first writes the exact trail bytes to the request stage (`STORE.stage`) and
+the daemon appends them to the log just after, so the trail's leaf can follow
+later writes. In both cases the leaf follows the trail's snapshot (`as_of` is
+below its leaf index) and every check below is made at `as_of`. A served
+trail is no proof that its sources were unchanged between the snapshot and
+the leaf; the leaf position never was evidence of that for verification.
+
 ## Canonical JSON
 
 Encode one compact UTF-8 JSON object with no BOM, whitespace between

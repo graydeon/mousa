@@ -35,6 +35,11 @@ the existing key. After a loss, restore the sidecar to preserve signing
 continuity, or explicitly initialize a new signing identity. Verification
 uses the public checkpoint from the trusted file.
 
+A checkpoint covers what is in the log. A served query's trail can sit in the
+store's request stage for a moment before it is logged: a writable store
+(the daemon) logs staged records before checkpointing, while a read-only
+`checkpoint` run beside a daemon may not include the newest answers yet.
+
 Generating a checkpoint hashes the stored log commitments in sequence.
 Full store verification additionally checks their backing records and
 projections. Generation scans the leaves in one read transaction and

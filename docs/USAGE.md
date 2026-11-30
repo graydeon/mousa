@@ -554,6 +554,15 @@ same way — a caller authorized for the note's source sees the shared text but
 cited trails and stale reasons outside its read grants are omitted from the
 note evidence rather than revealed.
 
+A served request's admission, and a served query's trail and outcome, are
+durable in a sidecar file, `STORE.stage`, before the reply is sent. The
+daemon appends them to the store's log in order, usually within a second,
+before any other write to the store, and at shutdown; the next open finishes
+the job after a crash. Until then a read-only command (`trail`, `receipt`,
+`checkpoint`, `verify`) cannot see the trail and answers `busy` for it, so
+retry. The log, trails, receipts and checkpoints keep their formats.
+`STORE.stage` belongs to its store and is refused by any other.
+
 ### CLI over the endpoint
 
 The same binary talks to a served store without holding it open. Write a
@@ -656,7 +665,9 @@ as for an offline store.
 
 For backups use SQLite's online Backup API or the `.backup` command of the
 `sqlite3` interpreter into an entirely new path, never a raw copy of the
-database or WAL file:
+database or WAL file. A backup of a running daemon's store lacks the answers
+still in `STORE.stage`; stop the daemon first (it folds them on shutdown) or
+back up `STORE.stage` the same way and keep it beside the restored store:
 
 ```sh
 sqlite3 STORE ".backup 'STORE.snap'"
