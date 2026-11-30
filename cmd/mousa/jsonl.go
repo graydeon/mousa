@@ -279,9 +279,7 @@ func runSyncJSONL(ctx context.Context, storePath, externalSourceID string, input
 			return err
 		}
 	}
-	if info, err := os.Stat(storePath); err == nil {
-		result.StoreBytes = info.Size()
-	}
+	result.StoreBytes = store.MainFileBytes()
 	result.ElapsedSecs = time.Since(started).Seconds()
 	return emit(result)
 }
@@ -306,6 +304,7 @@ func runSyncEndpoint(ctx context.Context, client *nativeClient, externalSourceID
 			return recordError{Line: line, Err: fmt.Errorf("endpoint document reply is unreadable: %w", err)}
 		}
 		result.record(applied.Action, record.ID)
+		result.StoreBytes = applied.StoreBytes
 		committed++
 		return nil
 	})

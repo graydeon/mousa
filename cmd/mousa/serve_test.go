@@ -278,6 +278,10 @@ func TestServeCLIAndSourceGrants(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &syncReport); err != nil || lenOf(syncReport, "added") != 1 {
 		t.Fatalf("endpoint sync should report one added item: %s", stdout)
 	}
+	storeBytes, ok := syncReport["store_bytes"].(float64)
+	if !ok || storeBytes == 0 {
+		t.Fatalf("endpoint sync should report the daemon store size: %s", stdout)
+	}
 
 	// Query returns evidence only inside the writer's granted scope.
 	code, stdout, stderr = runEndpoint(t, endpoint, writerToken, "", "query", "--full", "--source", "docs", "walruses")

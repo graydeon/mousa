@@ -740,6 +740,7 @@ type nativeDocumentResult struct {
 	ItemID           string                  `json:"item_id"`
 	Action           string                  `json:"action"`
 	RepresentationID *mousa.RepresentationID `json:"representation_id,omitempty"`
+	StoreBytes       int64                   `json:"store_bytes"`
 }
 
 // scopeIDs translates external scope identifiers once at the boundary into
@@ -915,6 +916,7 @@ func (s *nativeService) handleDocument(ctx context.Context, principal *nativePri
 	if err != nil {
 		return nil, "", err
 	}
+	result.StoreBytes = store.MainFileBytes()
 	state := mousa.RequestStateNoOp
 	if committed {
 		state = mousa.RequestStateCommitted

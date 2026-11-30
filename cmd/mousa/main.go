@@ -680,9 +680,7 @@ func runSyncDirectory(ctx context.Context, storePath, root string, options direc
 			return err
 		}
 	}
-	if info, err := os.Stat(storePath); err == nil {
-		result.StoreBytes = info.Size()
-	}
+	result.StoreBytes = store.MainFileBytes()
 	result.ElapsedSecs = time.Since(started).Seconds()
 	return emit(result)
 }

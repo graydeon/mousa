@@ -173,6 +173,16 @@ func initializeReadOnly(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
+// MainFileBytes reports the size of the main database file. WAL sidecar
+// bytes are deliberately excluded, matching sync's store_bytes contract.
+func (store *Store) MainFileBytes() int64 {
+	info, err := os.Stat(store.path)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
 // Close releases the prepared statements and the store connection.
 func (store *Store) Close() error {
 	if store == nil || store.db == nil {
