@@ -48,7 +48,6 @@ type requestStage struct {
 	// Set only while this store stages (EnableRequestStage).
 	jobs       chan stageJob
 	stagerDone chan struct{}
-	kick       chan struct{}
 	stop       chan struct{}
 	done       chan struct{}
 	// mu orders stageRows against Close closing jobs.
@@ -177,7 +176,6 @@ func (store *Store) EnableRequestStage(ctx context.Context) error {
 	}
 	stage.jobs = make(chan stageJob, 256)
 	stage.stagerDone = make(chan struct{})
-	stage.kick = make(chan struct{}, 1)
 	stage.stop = make(chan struct{})
 	stage.done = make(chan struct{})
 	go store.stager()
@@ -266,10 +264,6 @@ func (store *Store) stager() {
 		for i, err := range store.commitStaged(group) {
 			group[i].done <- err
 		}
-		select {
-		case stage.kick <- struct{}{}:
-		default:
-		}
 	}
 }
 
@@ -344,18 +338,22 @@ func writeStagedRows(ctx context.Context, conn *sql.Conn, rows []stagedRow) erro
 	return nil
 }
 
-// folder folds staged rows soon after they commit, so they reach the log even
-// when no other canonical write happens.
+// foldInterval coalesces background folds: each one is a durable canonical
+// commit that competes with ingest for the writer, so it runs at most this
+// often rather than once per staged group.
+const foldInterval = 250 * time.Millisecond
+
+// folder folds staged rows shortly after they commit, so they reach the log
+// even when no other canonical write happens.
 func (store *Store) folder() {
 	stage := store.stage
 	defer close(stage.done)
-	tick := time.NewTicker(time.Second)
+	tick := time.NewTicker(foldInterval)
 	defer tick.Stop()
 	for {
 		select {
 		case <-stage.stop:
 			return
-		case <-stage.kick:
 		case <-tick.C:
 		}
 		// An error leaves rows staged; the next attempt or write retries.
