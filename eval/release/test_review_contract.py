@@ -123,6 +123,22 @@ class InstallContractTest(unittest.TestCase):
         self.assertNotEqual(self.invoke().returncode, 0)
         self.assertEqual(destination.read_bytes(), OLD)
 
+    def test_failed_rename_is_not_reported_as_install(self):
+        destination = self.seed_old_install()
+        fakebin = self.work / 'fakebin'
+        fakebin.mkdir()
+        move = fakebin / 'mv'
+        move.write_text('#!/bin/sh\necho simulated-rename-failure >&2\nexit 9\n')
+        move.chmod(0o755)
+        env = self.env()
+        env['PATH'] = f'{fakebin}:{env["PATH"]}'
+        result = self.invoke(env=env)
+        self.assertIn(b'simulated-rename-failure', result.stderr)
+        self.assertEqual(destination.read_bytes(), OLD)
+        self.assertNotEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertNotIn(b'installed:', result.stdout)
+        self.assertEqual(list(destination.parent.iterdir()), [destination])
+
     def test_verified_binary_installs(self):
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))

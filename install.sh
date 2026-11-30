@@ -113,9 +113,6 @@ main() {
 	printf '%s\n' "$version_output"
 }
 
-if main "$@"; then
-	exit 0
-else
-	status=$?
-	exit "$status"
-fi
+{
+	main "$@"
+}
