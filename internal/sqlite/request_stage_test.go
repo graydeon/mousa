@@ -1,0 +1,267 @@
+package sqlite
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/graydeon/mousa/internal/checkpoint"
+	"github.com/graydeon/mousa/internal/mousa"
+)
+
+const stageTestRequestID = "AAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+func stageTestAdmission() mousa.RequestAdmission {
+	return mousa.RequestAdmission{Authenticated: true, Operation: mousa.RequestOperationQuery,
+		Principal: "audit-test", ReceivedAtUsec: 1, RequestID: stageTestRequestID}
+}
+
+// stagedStore seeds an allowed source in a closed store and returns its path.
+func stagedStore(t *testing.T) (string, mousa.SourceID) {
+	t.Helper()
+	s := openLexicalStore(t)
+	a, _ := seedAuditItem(t, s, "the-item", "harbor evidence")
+	if _, _, err := s.SetSourceAccess(t.Context(), a, mousa.SourceAccessAllow, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return s.path, a
+}
+
+// TestStageCrashHelper is a subprocess: it serves one admitted query through
+// the stage and exits at the step named by MOUSA_STAGE_CRASH_AT ("point:n",
+// the nth time the point is reached).
+func TestStageCrashHelper(t *testing.T) {
+	target := os.Getenv("MOUSA_STAGE_CRASH_AT")
+	if target == "" {
+		t.Skip("subprocess helper")
+	}
+	foldInBackground = false
+	seen := map[string]int{}
+	crashPoint = func(point string) {
+		seen[point]++
+		if fmt.Sprintf("%s:%d", point, seen[point]) == target {
+			fmt.Println("crashed")
+			os.Exit(0)
+		}
+	}
+	ctx := context.Background()
+	source, err := hex.DecodeString(os.Getenv("MOUSA_STAGE_CRASH_SOURCE"))
+	if err != nil {
+		os.Exit(2)
+	}
+	s, err := Open(ctx, os.Getenv("MOUSA_STAGE_CRASH_PATH"))
+	if err != nil {
+		os.Exit(3)
+	}
+	if err := s.EnableRequestStage(ctx); err != nil {
+		os.Exit(4)
+	}
+	admission := stageTestAdmission()
+	if err := s.AdmitRequest(ctx, admission); err != nil {
+		os.Exit(5)
+	}
+	result, err := s.QueryAdmitted(ctx, auditRequest(mousa.SourceID(source)), admission)
+	if err != nil {
+		os.Exit(6)
+	}
+	fmt.Println("answered", hex.EncodeToString(result.Trail.ID[:]))
+	if err := s.Close(); err != nil {
+		os.Exit(7)
+	}
+	fmt.Println("closed")
+	os.Exit(0)
+}
+
+// A process stopped at any step of staging or folding loses no released
+// answer's trail and duplicates nothing: reopening folds what was staged,
+// recovery closes an admission that was never answered, and the store
+// verifies with the trail's leaf after its snapshot.
+func TestStageCrashAtEveryStep(t *testing.T) {
+	for _, tt := range []struct {
+		at       string
+		answered bool
+	}{
+		{"stage-before-commit:1", false}, // admission not durable
+		{"stage-after-commit:1", false},  // admission durable, query not run
+		{"stage-before-commit:2", false}, // trail not durable, answer not released
+		{"stage-after-commit:2", true},   // trail durable, answer about to be released
+		{"fold-mid-transaction:1", true}, // canonical fold transaction uncommitted
+		{"fold-after-commit:1", true},    // folded, stage rows not yet deleted
+		{"fold-after-delete:1", true},    // folded and deleted
+		{"none", true},                   // clean close
+	} {
+		t.Run(tt.at, func(t *testing.T) {
+			path, source := stagedStore(t)
+			command := exec.Command(os.Args[0], "-test.run=^TestStageCrashHelper$")
+			command.Env = append(os.Environ(), "MOUSA_STAGE_CRASH_AT="+tt.at,
+				"MOUSA_STAGE_CRASH_PATH="+path, "MOUSA_STAGE_CRASH_SOURCE="+hex.EncodeToString(source[:]))
+			output, err := command.Output()
+			if err != nil {
+				t.Fatalf("helper: %v\n%s", err, output)
+			}
+			crashed := strings.Contains(string(output), "crashed")
+			if crashed == (tt.at == "none") {
+				t.Fatalf("helper output %q for %s", output, tt.at)
+			}
+			if released := strings.Contains(string(output), "answered"); released && !tt.answered {
+				t.Fatalf("answer released at %s", tt.at)
+			}
+			if _, err := os.Stat(path + ".stage"); err != nil {
+				t.Fatalf("stage file: %v", err)
+			}
+
+			ctx := t.Context()
+			s, err := Open(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if err := s.RecoverRequests(ctx); err != nil {
+				t.Fatal(err)
+			}
+			count := func(q string, args ...any) int {
+				var n int
+				if err := s.db.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			var staged int
+			if err := s.stage.db.QueryRowContext(ctx, `SELECT count(*) FROM staged`).Scan(&staged); err != nil || staged != 0 {
+				t.Fatalf("staged rows after reopen = %d, %v", staged, err)
+			}
+			trails := count(`SELECT count(*) FROM log WHERE kind = 'trail'`)
+			if want := map[bool]int{false: 0, true: 1}[tt.answered]; trails != want {
+				t.Fatalf("trail leaves = %d, want %d", trails, want)
+			}
+			admitted := tt.at != "stage-before-commit:1"
+			if n := count(`SELECT count(*) FROM log WHERE kind = 'request_admission'`); n != map[bool]int{false: 0, true: 1}[admitted] {
+				t.Fatalf("admission leaves = %d", n)
+			}
+			if admitted {
+				outcome, _, err := readRequestOutcome(ctx, s.db, stageTestRequestID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := mousa.RequestStateInterrupted
+				if tt.answered {
+					want = mousa.RequestStateCommitted
+				}
+				if outcome.State != want || (tt.answered && outcome.Evidence.TrailID == nil) {
+					t.Fatalf("outcome = %+v, want %s", outcome, want)
+				}
+			}
+			if tt.answered {
+				var raw []byte
+				if err := s.db.QueryRowContext(ctx, `SELECT record_id FROM log WHERE kind = 'trail'`).Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				id := mousa.SourceTrailID(raw)
+				snapshot, err := s.CheckpointSnapshot(ctx, &id, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The receipt inputs: inclusion of the exact trail bytes and
+				// a leaf that follows the trail's snapshot.
+				proof, err := snapshot.Leaves.ProveInclusion(snapshot.TrailIndex)
+				if err != nil {
+					t.Fatal(err)
+				}
+				leaf := mousa.LogLeafHash(snapshot.TrailBytes)
+				if !bytes.Equal(proof.LeafHash[:], leaf[:]) || !checkpoint.VerifyInclusion(proof.LeafHash, proof.LeafIndex,
+					uint64(len(snapshot.Leaves)), proof.Path, snapshot.Leaves.Root()) {
+					t.Fatal("trail inclusion does not verify")
+				}
+				trail, err := mousa.DecodeTrail(snapshot.TrailBytes)
+				if err != nil || trail.AsOf > proof.LeafIndex {
+					t.Fatalf("trail as_of %d after leaf %d: %v", trail.AsOf, proof.LeafIndex, err)
+				}
+			}
+			if _, err := s.Verify(ctx); err != nil {
+				t.Fatalf("verify: %v", err)
+			}
+		})
+	}
+}
+
+// A stage file never folds into another store.
+func TestStageBelongsToItsStore(t *testing.T) {
+	path, _ := stagedStore(t)
+	other := filepath.Join(t.TempDir(), "other.sqlite")
+	fresh, err := Open(t.Context(), other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.EnableRequestStage(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path + ".stage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other+".stage", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(t.Context(), other); !IsCode(err, CodeIntegrity) {
+		t.Fatalf("open with a foreign stage = %v, want integrity", err)
+	}
+}
+
+// A read-only store reports a staged trail as busy, not missing; a writable
+// one folds it on demand. Lists and old stores without a stage are untouched.
+func TestStagedTrailReads(t *testing.T) {
+	ctx := t.Context()
+	path, source := stagedStore(t)
+	foldInBackground = false
+	t.Cleanup(func() { foldInBackground = true })
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path + ".stage"); !os.IsNotExist(err) {
+		t.Fatalf("plain open created a stage file: %v", err)
+	}
+	if err := s.EnableRequestStage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.Query(ctx, auditRequest(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := OpenReadOnly(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if _, err := reader.GetTrail(ctx, result.Trail.ID, nil); !IsCode(err, CodeBusy) {
+		t.Fatalf("read-only staged trail = %v, want busy", err)
+	}
+	if _, err := s.GetTrail(ctx, result.Trail.ID, nil); err != nil {
+		t.Fatalf("writable staged trail: %v", err)
+	}
+	if _, err := reader.GetTrail(ctx, result.Trail.ID, nil); err != nil {
+		t.Fatalf("read-only folded trail: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

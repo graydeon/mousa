@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
@@ -139,6 +140,12 @@ func (store *Store) EnableRequestStage(ctx context.Context) error {
 			_ = db.Close()
 			return err
 		}
+		// Make the new file's directory entry durable before anything is
+		// staged in it, so a power cut cannot drop the whole file.
+		if err := syncDir(filepath.Dir(stagePath(store))); err != nil {
+			_ = db.Close()
+			return err
+		}
 		if err := checkStageIdentity(ctx, store, db); err != nil {
 			_ = db.Close()
 			return err
@@ -155,7 +162,11 @@ func (store *Store) EnableRequestStage(ctx context.Context) error {
 	stage.stop = make(chan struct{})
 	stage.done = make(chan struct{})
 	go store.stager()
-	go store.folder()
+	if foldInBackground {
+		go store.folder()
+	} else {
+		close(stage.done)
+	}
 	return nil
 }
 
@@ -503,5 +514,18 @@ func (store *Store) closeStage() error {
 	return errors.Join(err, stage.db.Close())
 }
 
-// crashPoint lets the crash tests stop the process at a named step.
-var crashPoint = func(string) {}
+// Test hooks: crashPoint stops a helper process at a named step, and
+// foldInBackground lets a crash test decide when folds run.
+var (
+	crashPoint       = func(string) {}
+	foldInBackground = true
+)
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return wrap(CodeInternal, "sync stage directory", err)
+	}
+	defer d.Close()
+	return wrap(CodeInternal, "sync stage directory", d.Sync())
+}
