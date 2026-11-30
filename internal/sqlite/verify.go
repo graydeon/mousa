@@ -87,6 +87,9 @@ func (store *Store) VerifyAgainst(ctx context.Context, retained []checkpoint.Che
 }
 
 func (store *Store) verify(ctx context.Context, retained []checkpoint.Checkpoint) (Verification, error) {
+	if err := store.foldPending(ctx); err != nil {
+		return Verification{}, err
+	}
 	dir, err := os.MkdirTemp("", "mousa-verify-")
 	if err != nil {
 		return Verification{}, wrap(CodeInternal, "create verify snapshot directory", err)
@@ -153,6 +156,21 @@ func (store *Store) VerifyLog(ctx context.Context) (map[string]int64, error) {
 
 // VerifyTrails verifies the named records in one read snapshot, as the store owner.
 func (store *Store) VerifyTrails(ctx context.Context, ids []mousa.SourceTrailID) (Verification, error) {
+	if err := store.foldPending(ctx); err != nil {
+		return Verification{}, err
+	}
+	verification, err := store.verifyTrails(ctx, ids)
+	if store.stage != nil && IsCode(err, CodeNotFound) {
+		for _, id := range ids {
+			if store.isStaged(ctx, queryTrailKind, id[:]) {
+				return verification, wrap(CodeBusy, "verify trails", errors.New("a named trail is staged and not yet in the log; retry"))
+			}
+		}
+	}
+	return verification, err
+}
+
+func (store *Store) verifyTrails(ctx context.Context, ids []mousa.SourceTrailID) (Verification, error) {
 	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return Verification{}, classify("begin named trail verification", err)

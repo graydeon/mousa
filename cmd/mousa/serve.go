@@ -996,6 +996,11 @@ func serveCommand(ctx context.Context, storePath string, args []string) error {
 	if err := store.RecoverRequests(ctx); err != nil {
 		return errors.Join(err, store.Close())
 	}
+	// Served admissions, trails and query outcomes become durable in the
+	// request stage and reach the log just after, off the canonical writer.
+	if err := store.EnableRequestStage(ctx); err != nil {
+		return errors.Join(err, store.Close())
+	}
 	service := newNativeService(store, principals)
 	service.openMonitor = *openMonitor
 	listener, err := net.Listen("tcp", listenAddr)

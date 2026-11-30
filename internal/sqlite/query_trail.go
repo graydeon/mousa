@@ -200,6 +200,10 @@ func putTrail(ctx context.Context, conn *sql.Conn, trail mousa.Trail) error {
 // grant set means the owner. Ordinary callers see not-found when any formerly
 // allowed source is not configured or does not currently allow retrieval.
 func (store *Store) GetTrail(ctx context.Context, id mousa.SourceTrailID, grants map[mousa.SourceID]bool) (mousa.Trail, error) {
+	return stagedRead(ctx, store, queryTrailKind, id[:], func() (mousa.Trail, error) { return store.getTrail(ctx, id, grants) })
+}
+
+func (store *Store) getTrail(ctx context.Context, id mousa.SourceTrailID, grants map[mousa.SourceID]bool) (mousa.Trail, error) {
 	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return mousa.Trail{}, classify("begin trail read", err)

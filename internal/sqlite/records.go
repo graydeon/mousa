@@ -591,6 +591,12 @@ func (store *Store) writeImmediateAttempts(ctx context.Context, op string, attem
 	if err := ctx.Err(); err != nil {
 		return classify(op, err)
 	}
+	// Staged requests reach the log ahead of this write, so every canonical
+	// write sees the admissions and trails it may depend on.
+	folded, err := store.foldStage(ctx, conn)
+	if err != nil {
+		return err
+	}
 	if err := write(conn); err != nil {
 		return err
 	}
@@ -601,6 +607,7 @@ func (store *Store) writeImmediateAttempts(ctx context.Context, op string, attem
 	}
 	finishCommit(nil)
 	committed = true
+	store.dropFolded(folded)
 	return nil
 }
 

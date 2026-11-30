@@ -29,6 +29,8 @@ type Store struct {
 	// observe reports stage observations for one served request; nil for
 	// direct store use.
 	observe func(mousa.StageObservation)
+	// stage is the request stage file, when one exists (request_stage.go).
+	stage *requestStage
 }
 
 // Open opens or creates a writable canonical record store.
@@ -55,7 +57,12 @@ func open(ctx context.Context, path string, readOnly bool) (*Store, error) {
 			_ = db.Close()
 			return nil, err
 		}
-		return &Store{db: db, readOnly: true, path: absolute}, nil
+		store := &Store{db: db, readOnly: true, path: absolute}
+		if err := openStage(ctx, store); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		return store, nil
 	}
 	// A writable connection switches the file to WAL, so identity is checked read-only first
 	// and a store this binary refuses is never modified.
@@ -76,7 +83,13 @@ func open(ctx context.Context, path string, readOnly bool) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{db: db, reads: reads, path: absolute}, nil
+	store := &Store{db: db, reads: reads, path: absolute}
+	if err := openStage(ctx, store); err != nil {
+		_ = reads.Close()
+		_ = db.Close()
+		return nil, err
+	}
+	return store, nil
 }
 
 // reader is the pool that serves read-only query snapshots.
@@ -188,9 +201,9 @@ func (store *Store) Close() error {
 	if store == nil || store.db == nil {
 		return nil
 	}
-	var err error
+	err := store.closeStage()
 	if store.reads != nil {
-		err = store.reads.Close()
+		err = errors.Join(err, store.reads.Close())
 	}
 	return errors.Join(err, store.db.Close())
 }

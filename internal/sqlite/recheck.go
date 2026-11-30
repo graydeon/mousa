@@ -73,6 +73,10 @@ func (store *Store) RecheckTrailText(ctx context.Context, id mousa.SourceTrailID
 }
 
 func (store *Store) recheckTrail(ctx context.Context, id mousa.SourceTrailID, grants map[mousa.SourceID]bool, text bool) (RecheckResult, error) {
+	return stagedRead(ctx, store, queryTrailKind, id[:], func() (RecheckResult, error) { return store.recheckTrailOnce(ctx, id, grants, text) })
+}
+
+func (store *Store) recheckTrailOnce(ctx context.Context, id mousa.SourceTrailID, grants map[mousa.SourceID]bool, text bool) (RecheckResult, error) {
 	return store.recheck(ctx, mousa.SHA256(id), func(q queryer, result *RecheckResult) (string, []NoteStale, error) {
 		trail, _, err := readTrailRecord(ctx, q, id)
 		if err != nil {

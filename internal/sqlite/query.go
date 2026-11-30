@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -119,6 +120,9 @@ func (store *Store) queryReadThenWrite(ctx context.Context, req mousa.TrailReque
 	result, err := store.readQuerySnapshot(ctx, req, grants, noteGrants)
 	if err != nil {
 		return mousa.QueryResult{}, err
+	}
+	if store.staging() {
+		return result, store.stageQuery(ctx, req, result, admission)
 	}
 	err = store.writeImmediate(ctx, "append query trail", func(conn *sql.Conn) error {
 		if req.Scope.Kind == "collection" {
@@ -726,4 +730,62 @@ func wholeItem(ctx context.Context, representation func(context.Context, mousa.R
 func localRevisionSuffix(digest mousa.SHA256) string {
 	// Local observation IDs use fmt's %x on SHA256's Stringer, not raw bytes.
 	return fmt.Sprintf("@%x", digest)
+}
+
+// stageQuery makes a query's trail, and a served query's outcome, durable in
+// the request stage before the answer is released. The source-head recheck
+// reads a fresh snapshot instead of holding the canonical writer, so a source
+// can still change before the trail is folded; the trail stays exact at its
+// as_of, and its leaf still follows that snapshot.
+func (store *Store) stageQuery(ctx context.Context, req mousa.TrailRequest, result mousa.QueryResult, admission *mousa.RequestAdmission) error {
+	if err := store.recheckSnapshotHeads(ctx, req, result); err != nil {
+		return err
+	}
+	data, err := mousa.EncodeTrail(result.Trail)
+	if err != nil {
+		return wrap(CodeIntegrity, "encode query trail", err)
+	}
+	rows := []stagedRow{{kind: queryTrailKind, recordID: result.Trail.ID[:], record: data}}
+	if admission != nil {
+		state, code := mousa.RequestTrailState(result.Trail)
+		outcome, err := json.Marshal(stagedOutcome{
+			RequestID: admission.RequestID, State: state, ErrorCode: code,
+			TrailID: result.Trail.ID, FinishedAtUsec: time.Now().UnixMicro(),
+		})
+		if err != nil {
+			return wrap(CodeInternal, "stage query outcome", err)
+		}
+		rows = append(rows, stagedRow{kind: mousa.LogKindRequestOutcome, recordID: requestRecordID(admission.RequestID), record: outcome})
+	}
+	return store.stageRows(ctx, rows...)
+}
+
+func (store *Store) recheckSnapshotHeads(ctx context.Context, req mousa.TrailRequest, result mousa.QueryResult) error {
+	tx, err := store.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return classify("recheck query snapshot", err)
+	}
+	defer tx.Rollback()
+	if req.Scope.Kind == "collection" {
+		current, err := collectionSources(ctx, tx, req.Scope.Name)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(current, result.Trail.Request.Scope.Sources) {
+			return errQueryHeadMoved
+		}
+	}
+	for _, source := range result.Trail.Sources {
+		if source.Head == nil {
+			continue
+		}
+		head, err := sourceHeadAt(ctx, tx, source.SourceID, math.MaxInt64)
+		if err != nil {
+			return err
+		}
+		if head != *source.Head {
+			return errQueryHeadMoved
+		}
+	}
+	return nil
 }

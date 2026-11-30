@@ -123,6 +123,16 @@ func (store *Store) AdmitRequest(ctx context.Context, admission mousa.RequestAdm
 	if err := checkRecordSize(data); err != nil {
 		return err
 	}
+	if store.staging() {
+		// A request ID is admitted once; refuse one the log already holds
+		// rather than stage a row that could never fold.
+		if _, err := readRequestAdmission(ctx, store.reader(), admission.RequestID); err == nil {
+			return integrity("admit request", "request id was already admitted")
+		} else if !IsCode(err, CodeNotFound) {
+			return err
+		}
+		return store.stageRows(ctx, stagedRow{kind: mousa.LogKindRequestAdmission, recordID: requestRecordID(admission.RequestID), record: data})
+	}
 	return store.writeImmediate(ctx, "admit request", func(conn *sql.Conn) error {
 		return admitRequest(ctx, conn, admission, data)
 	})
@@ -408,6 +418,12 @@ func (store *Store) RequestHistoryTail(ctx context.Context, limit int) (uint64, 
 // RequestDetail verifies one completed request and resolves its evidence.
 // Missing and still in-flight requests read as not found.
 func (store *Store) RequestDetail(ctx context.Context, requestID string) (RequestHistoryDetail, error) {
+	return stagedRead(ctx, store, mousa.LogKindRequestOutcome, requestRecordID(requestID), func() (RequestHistoryDetail, error) {
+		return store.requestDetail(ctx, requestID)
+	})
+}
+
+func (store *Store) requestDetail(ctx context.Context, requestID string) (RequestHistoryDetail, error) {
 	if !mousa.ValidRequestID(requestID) {
 		return RequestHistoryDetail{}, readError("get request detail", sql.ErrNoRows)
 	}
@@ -455,6 +471,12 @@ type RequestContent struct {
 // monitor to all viewers serves it. A passage whose segment has since been
 // retired from the index is left out.
 func (store *Store) RequestContent(ctx context.Context, requestID string) (RequestContent, error) {
+	return stagedRead(ctx, store, mousa.LogKindRequestOutcome, requestRecordID(requestID), func() (RequestContent, error) {
+		return store.requestContent(ctx, requestID)
+	})
+}
+
+func (store *Store) requestContent(ctx context.Context, requestID string) (RequestContent, error) {
 	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return RequestContent{}, classify("begin request content", err)

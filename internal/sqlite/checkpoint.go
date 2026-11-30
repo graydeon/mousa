@@ -21,6 +21,19 @@ type CheckpointSnapshot struct {
 // from one SQLite snapshot. A supplied checkpoint bounds the leaf scan to its
 // prefix. The leaf scan trusts only the log commitments.
 func (store *Store) CheckpointSnapshot(ctx context.Context, trailID *mousa.SourceTrailID, at *checkpoint.Checkpoint) (CheckpointSnapshot, error) {
+	// A checkpoint covers every answer released so far.
+	if err := store.foldPending(ctx); err != nil {
+		return CheckpointSnapshot{}, err
+	}
+	if trailID == nil {
+		return store.checkpointSnapshot(ctx, nil, at)
+	}
+	return stagedRead(ctx, store, queryTrailKind, trailID[:], func() (CheckpointSnapshot, error) {
+		return store.checkpointSnapshot(ctx, trailID, at)
+	})
+}
+
+func (store *Store) checkpointSnapshot(ctx context.Context, trailID *mousa.SourceTrailID, at *checkpoint.Checkpoint) (CheckpointSnapshot, error) {
 	var snapshot CheckpointSnapshot
 	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {

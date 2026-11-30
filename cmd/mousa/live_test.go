@@ -281,6 +281,9 @@ func TestServeLiveStagesAndResume(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { store.Close() })
+	if err := store.EnableRequestStage(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	service := newNativeService(store, principals)
 	server, listener := startLiveService(t, service, "127.0.0.1:0")
 	defer stopLiveService(t, server, listener)
