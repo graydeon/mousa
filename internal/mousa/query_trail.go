@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -81,6 +82,7 @@ type Trail struct {
 	Candidates   []Candidate          `json:"candidates,omitzero"`
 	ID           SourceTrailID        `json:"id,omitzero"`
 	Packing      *Packing             `json:"packing,omitempty"`
+	Principal    *TrailPrincipal      `json:"principal,omitempty"`
 	Request      TrailRequest         `json:"request"`
 	ResultSHA256 SHA256               `json:"result_sha256"`
 	Retrieval    *Retrieval           `json:"retrieval,omitempty"`
@@ -88,6 +90,40 @@ type Trail struct {
 	Sources      []SourceDecision     `json:"sources"`
 	StoreID      string               `json:"store_id"`
 	Supersession []SupersessionEffect `json:"supersession,omitempty"`
+}
+
+type TrailPrincipal struct {
+	GrantSeq uint64                   `json:"grant_seq"`
+	ID       string                   `json:"id"`
+	Sources  map[string]GrantCoverage `json:"sources"`
+}
+
+// GrantCoverage is a source's nonempty sorted list of paths, or nil for full access.
+type GrantCoverage []string
+
+func (coverage GrantCoverage) MarshalJSON() ([]byte, error) {
+	if len(coverage) == 0 {
+		return []byte(`"full"`), nil
+	}
+	return json.Marshal([]string(coverage))
+}
+
+func (coverage *GrantCoverage) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(data, []byte(`"full"`)) {
+		*coverage = nil
+		return nil
+	}
+	var prefixes []string
+	if err := json.Unmarshal(data, &prefixes); err != nil || len(prefixes) == 0 {
+		return errors.New("principal source grant must be full or a nonempty prefix list")
+	}
+	for i, prefix := range prefixes {
+		if !ValidPath(strings.TrimSuffix(prefix, "/")) || i > 0 && prefixes[i-1] >= prefix {
+			return errors.New("principal grant prefixes must be valid, sorted and unique")
+		}
+	}
+	*coverage = prefixes
+	return nil
 }
 
 type TrailRequest struct {
@@ -477,6 +513,19 @@ func (trail Trail) validate() error {
 	}
 	if err := trail.Request.Validate(); err != nil {
 		return err
+	}
+	if principal := trail.Principal; principal != nil {
+		if !ValidPrincipalID(principal.ID) || principal.ID != trail.Request.Caller ||
+			principal.GrantSeq > trail.AsOf || principal.Sources == nil {
+			return errors.New("invalid trail principal identity, grant_seq or sources")
+		}
+		for source := range principal.Sources {
+			id, err := ParseSourceID(source)
+			if err != nil || id == (SourceID{}) || id.String() != source ||
+				!slices.Contains(trail.Request.Scope.Sources, id) {
+				return errors.New("principal source is invalid or out of scope")
+			}
+		}
 	}
 	if trail.Sources == nil || len(trail.Sources) != len(trail.Request.Scope.Sources) {
 		return errors.New("trail decisions disagree with scope")

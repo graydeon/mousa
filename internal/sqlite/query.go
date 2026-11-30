@@ -168,16 +168,16 @@ func (store *Store) querySnapshot(ctx context.Context, q queryer, req mousa.Trai
 	// The access stage covers scope resolution, grant checks, and each
 	// source's verified access decision — the reads that gate evidence.
 	finishAccess := store.StartStage(mousa.StageAccess)
-	var noteGrants grantSet
+	var effective sourceGrants
 	if admission != nil {
-		effective, err := currentGrants(ctx, q, admission.Principal)
+		var err error
+		effective, err = currentGrants(ctx, q, admission.Principal)
 		if err != nil {
 			finishAccess(err)
 			return mousa.QueryResult{}, err
 		}
-		noteGrants = effective.Read
 	}
-	scopeGrants := noteGrants
+	scopeGrants := effective.Read
 	if admission == nil {
 		scopeGrants = fullSourceGrants(grants)
 	}
@@ -233,10 +233,27 @@ func (store *Store) querySnapshot(ctx context.Context, q queryer, req mousa.Trai
 		}
 		trail.Sources = append(trail.Sources, decision)
 	}
+	if admission != nil {
+		audited := effective
+		if slices.Contains(effective.ReadTargets, "all") && slices.ContainsFunc(trail.Sources, func(source mousa.SourceDecision) bool {
+			return !source.NotGranted() && source.AccessEventID == nil
+		}) {
+			// A bare source row can precede its first log leaf. Do not
+			// claim that all covered it historically until the log can prove it.
+			audited, err = grantsAt(ctx, q, admission.Principal, trail.AsOf)
+			if err != nil {
+				finishAccess(err)
+				return mousa.QueryResult{}, err
+			}
+		}
+		trail.Principal = &mousa.TrailPrincipal{
+			ID: admission.Principal, GrantSeq: audited.Seq, Sources: audited.Read.coverage(req.Scope.Sources),
+		}
+	}
 	finishAccess(nil)
 	passages := []mousa.Passage{}
 	if len(allowed) != 0 {
-		passages, err = store.retrieveForTrail(ctx, q, &trail, allowed, allowedSet, noteGrants)
+		passages, err = store.retrieveForTrail(ctx, q, &trail, allowed, allowedSet, effective.Read)
 		if err != nil {
 			return mousa.QueryResult{}, err
 		}

@@ -10,6 +10,7 @@ import copy
 import hashlib
 import json
 import math
+import re
 import struct
 import sys
 from dataclasses import dataclass
@@ -533,7 +534,7 @@ def _validate_abstention(trail):
 
 def _validate_trail_schema(trail):
     allowed = {
-        "abstention", "as_of", "candidates", "id", "packing", "request", "result_sha256",
+        "abstention", "as_of", "candidates", "id", "packing", "principal", "request", "result_sha256",
         "retrieval", "schema", "sources", "store_id", "supersession",
     }
     required = {"as_of", "id", "request", "result_sha256", "schema", "sources", "store_id"}
@@ -578,8 +579,38 @@ def _validate_trail_schema(trail):
                 _fail("invalid not_granted source decision")
     if "candidates" in trail and not isinstance(trail["candidates"], list):
         _fail("trail candidates is not an array")
+    if "principal" in trail:
+        _validate_trail_principal(trail)
     _validate_abstention(trail)
     return trail_id, result_sha256, store_id
+
+
+def _validate_trail_principal(trail):
+    principal = trail["principal"]
+    if not isinstance(principal, dict) or set(principal) != {"grant_seq", "id", "sources"}:
+        _fail("invalid trail principal fields")
+    identity = principal["id"]
+    if (not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", identity)
+            or identity != trail["request"].get("caller")):
+        _fail("invalid trail principal identity")
+    _integer(principal["grant_seq"], "trail principal grant_seq", trail["as_of"])
+    sources = principal["sources"]
+    scope = trail["request"].get("scope")
+    if not isinstance(sources, dict) or not isinstance(scope, dict) or not isinstance(scope.get("sources"), list):
+        _fail("invalid trail principal sources or scope")
+    for source, coverage in sources.items():
+        if not any(_hex_hash(source, "principal source_id")) or source not in scope["sources"]:
+            _fail("principal source is invalid or out of scope")
+        if coverage == "full":
+            continue
+        if not isinstance(coverage, list) or not coverage:
+            _fail("principal source grant must be full or a nonempty prefix list")
+        base = r"[a-z0-9_][a-z0-9._-]*"
+        for i, prefix in enumerate(coverage):
+            if (not isinstance(prefix, str) or len(prefix.removesuffix("/")) > 256
+                    or not re.fullmatch(rf"{base}(/{base})*/?", prefix)
+                    or i and coverage[i - 1] >= prefix):
+                _fail("principal grant prefixes must be valid, sorted and unique")
 
 
 def _result_digest_object(trail):

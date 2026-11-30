@@ -774,6 +774,20 @@ class ReceiptTest(unittest.TestCase):
                 with self.assertRaises(mv.VerificationError):
                     mv.verify_receipt_json(wire)
 
+    def test_receipt_principal_is_bound_by_trail_id_not_result_digest(self):
+        trail = json.loads(self.valid_trail_bytes())
+        source = trail["sources"][0]["source_id"]
+        principal = {"grant_seq": trail["as_of"], "id": "reader", "sources": {source: ["docs/"]}}
+        trail["request"]["caller"] = "reader"
+        trail["principal"] = principal
+        self.repair_trail_id(trail)
+        wire = self.receipt_for_trail(self.encode_trail(trail))
+        self.assertEqual(mv.verify_receipt_json(wire).trail["principal"], principal)
+        principal["sources"][source] = ["docs/other", "docs/"]
+        self.repair_trail_id(trail)
+        with self.assertRaisesRegex(mv.VerificationError, "prefix"):
+            mv.verify_receipt_json(self.receipt_for_trail(self.encode_trail(trail)))
+
     def repair_trail_digests(self, trail):
         import copy
         request = copy.deepcopy(trail["request"])

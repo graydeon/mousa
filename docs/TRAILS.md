@@ -55,7 +55,8 @@ by the schema uses `[]` when it has no elements.
 
 | Object | Fields and types |
 | --- | --- |
-| Trail | `as_of` snapshot index, `id` trail digest, `request` object, `result_sha256` digest, `schema` string `mousa.trail.v1`, `sources` array of source decisions, `store_id` 16-byte ID. Optional `candidates` array, `packing` and `retrieval` objects, `supersession` array. |
+| Trail | `as_of` snapshot index, `id` trail digest, `request` object, `result_sha256` digest, `schema` string `mousa.trail.v1`, `sources` array of source decisions, `store_id` 16-byte ID. Optional `candidates` array, `packing`, `principal` and `retrieval` objects, `supersession` array. |
+| Principal | `grant_seq` is the newest grant event sequence for this principal at `as_of`, including write events and revokes, or zero if none. `id` is the authenticated principal ID, matching `request.caller`. `sources` maps each read-granted source ID in scope to `"full"` or a nonempty, sorted list of distinct path grants. With no read grants in scope it is `{}`. |
 | Request | `budget` object, `caller` and `request_id` nonempty strings, `limit` integer 1 through 200, `mode` string `lexical`, `requested_at_usec` positive integer, `scope` object, `texts` array of one to four distinct strings of 1 through 4096 UTF-8 bytes each. Optional `purpose` string and `include_superseded` boolean. |
 | Budget | `limit` positive integer, `unit` string `bytes`. |
 | Scope | `kind` string `source`, `list` or `collection`, `sources` array of resolved source IDs. `source` has exactly one ID and `list` has at least one. `collection` can have zero and requires `name`; other kinds omit it. Names have 1 through 64 ASCII characters, starting with a lowercase letter or digit and then allowing those characters and `.`, `_`, and `-`. All scopes have at most 128 IDs in strictly increasing byte order with no zero ID. |
@@ -87,6 +88,22 @@ outcome `deny` and only the reason `not_granted`. Its decision has no `access`,
 `access_event_id`, `withdrawal_id` or `head`. The caller view omits that member
 from both source lists and reports the count in `not_granted`.
 
+New served query trails include `principal` in the full stored record, even
+if no source is granted. The caller view omits it because `grant_seq` is a
+global log position, like `as_of`. Direct queries omit it. Older trails without
+the section still verify. Older binaries and receipt verifiers reject new
+trails with `principal` as an unknown field; they do not ignore it.
+
+`verify --trail ID` and full-store `verify` check the principal against the
+request admission and replay grants at `as_of`, using collection membership
+and, for `all`, sources with a log entry at that point. A bare source row
+without an entry cannot release evidence or prove when it was registered.
+The recorded read grants must match, each
+allowed source must be covered, and each released path must be covered at the
+same snapshot. An offline receipt verifies the section's format and that the
+checkpoint commits to its bytes. It cannot prove the grants without the store
+log.
+
 When no source is allowed, omit `candidates`, `packing`, `retrieval` and
 `supersession`. An empty scope still has `"sources":[]` at both the trail
 and scope levels. When any source is allowed, require `candidates`,
@@ -114,6 +131,8 @@ from the digest's request object. Each denied source contributes only its
 For `not_granted` decisions, omit their IDs from the request's scope and omit
 their decisions from `sources`. Add their positive count as `not_granted`
 on the digest object instead.
+
+Do not include `principal` in `result_sha256`.
 
 Then compute `id` as SHA-256 of the canonical trail object without the
 `id` field, including the computed `result_sha256`. Both digests use the

@@ -141,12 +141,27 @@ func expandHarness(value string) (string, error) {
 
 // agentCommand edits the serve configuration offline. It needs no store.
 func agentCommand(ctx context.Context, storePath string, args []string) error {
-	if storePath == "" || len(args) < 2 || (args[0] != "add" && args[0] != "grant" && args[0] != "revoke") {
-		return usageError{"agent requires -store STORE and add, grant or revoke NAME"}
+	if storePath == "" || len(args) < 2 || (args[0] != "add" && args[0] != "grant" && args[0] != "revoke" && args[0] != "show") {
+		return usageError{"agent requires -store STORE and add, grant, revoke or show NAME"}
 	}
 	op, name := args[0], args[1]
 	if !mousa.ValidPrincipalID(name) {
 		return usageError{nativePrincipalIDShape}
+	}
+	if op == "show" {
+		if len(args) != 2 {
+			return usageError{"agent show takes one agent name"}
+		}
+		store, err := sqlite.OpenReadOnly(ctx, storePath)
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		grants, err := store.AgentGrants(ctx, name)
+		if err != nil {
+			return err
+		}
+		return emit(grants)
 	}
 	flags := newCommandFlags("agent " + op)
 	var configPath, tokenFile string

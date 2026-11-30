@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -359,6 +360,11 @@ func checkTrailReferences(ctx context.Context, q queryer, trail mousa.Trail) err
 }
 
 func verifyTrailReferences(ctx context.Context, q queryer, trail mousa.Trail, histories pathHistories) (TrailVerificationLimits, error) {
+	if trail.Principal != nil {
+		if err := verifyTrailPrincipal(ctx, q, trail, histories); err != nil {
+			return TrailVerificationLimits{}, err
+		}
+	}
 	if err := checkTrailReferences(ctx, q, trail); err != nil {
 		return TrailVerificationLimits{}, err
 	}
@@ -402,6 +408,57 @@ func verifyTrailReferences(ctx context.Context, q queryer, trail mousa.Trail, hi
 		}
 	}
 	return limits, nil
+}
+
+func verifyTrailPrincipal(ctx context.Context, q queryer, trail mousa.Trail, histories pathHistories) error {
+	const op = "verify trail principal"
+	principal := trail.Principal
+	var missing bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM log l LEFT JOIN grant_events g ON g.id = l.record_id
+		WHERE l.kind = 'grant' AND l.seq <= ? AND g.id IS NULL)`, trail.AsOf).Scan(&missing); err != nil {
+		return classify(op, err)
+	}
+	if missing {
+		return integrity(op, "missing grant event record at snapshot")
+	}
+	grants, err := grantsAt(ctx, q, principal.ID, trail.AsOf)
+	if err != nil {
+		return err
+	}
+	if principal.GrantSeq != grants.Seq {
+		return integrity(op, "principal grant_seq disagrees with grant history")
+	}
+	if !maps.EqualFunc(principal.Sources, grants.Read.coverage(trail.Request.Scope.Sources), slices.Equal[mousa.GrantCoverage]) {
+		return integrity(op, "principal source grants disagree with grant history")
+	}
+	for _, source := range trail.Sources {
+		granted := grants.Read.allowsSource(source.SourceID)
+		if source.Outcome == "allow" && !granted || source.NotGranted() && granted {
+			return integrity(op, "source decision disagrees with principal read grants")
+		}
+	}
+	if err := checkTrailPaths(ctx, q, trail, grants.Read, nil, histories); err != nil {
+		if IsCode(err, CodeNotFound) {
+			return integrity(op, "released passage is outside the principal's read grants or has no historical path")
+		}
+		return err
+	}
+	admission, err := readRequestAdmission(ctx, q, trail.Request.RequestID)
+	if err != nil {
+		return lexicalStructuralError(op, err)
+	}
+	if admission.Principal != principal.ID {
+		return integrity(op, "principal ID disagrees with request admission")
+	}
+	outcome, _, err := readRequestOutcome(ctx, q, trail.Request.RequestID)
+	if err != nil {
+		return lexicalStructuralError(op, err)
+	}
+	if outcome.Evidence.TrailID == nil || *outcome.Evidence.TrailID != trail.ID {
+		return integrity(op, "request outcome does not name this trail")
+	}
+	return nil
 }
 
 func checkTrailLookups(ctx context.Context, q queryer, trail mousa.Trail) error {
@@ -455,7 +512,7 @@ func checkTrailLookups(ctx context.Context, q queryer, trail mousa.Trail) error 
 
 func checkTrailSource(ctx context.Context, q queryer, asOf uint64, source mousa.SourceDecision) error {
 	if source.NotGranted() {
-		// Grant authorization evidence belongs to the future principal
+		// Grant authorization evidence belongs to the optional principal
 		// section, not to the source access history.
 		return nil
 	}

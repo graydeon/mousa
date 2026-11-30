@@ -530,7 +530,16 @@ by another grant.
 ./mousa -store STORE agent grant reader --read collection:fleet
 ./mousa -store STORE agent revoke reader --read source:inspection-notes
 ./mousa -store STORE agent grant writer --write path:inspection-notes:region/north/
+./mousa -store STORE agent show writer
 ```
+
+`agent show` prints one JSON object. `read.targets` and `write.targets` list
+active grants as entered. The corresponding `sources` maps use the canonical
+source IDs from query trails, with `"full"` or sorted path grants for each
+source. These are grant sets, not overrides of source access policy.
+`grant_seq` is the latest grant event for the agent, including a revoke, or
+zero if none. The command reads the store, not the credential file, so a
+name without grant history shows empty sets.
 
 Without `--token-file` the token is printed once in the JSON result, for a
 secret manager. Raw tokens never enter the config, the store, or the log.
