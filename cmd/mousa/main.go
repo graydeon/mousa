@@ -212,7 +212,8 @@ commands:
                             or the client configuration
   agent add <name> --config <file> --source <id> [--token-file <path>]
                             add a principal to the serve configuration and mint
-                            its token; --read/--write grant one direction only
+                            its token; --read/--write grant one direction only;
+                            --operator permits metadata-only monitor reads
 
 client configuration ($MOUSA_CONFIG, else <user config dir>/mousa/client.json):
   {"endpoint": "http://127.0.0.1:8787", "token_file": "PATH"}

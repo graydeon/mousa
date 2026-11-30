@@ -42,6 +42,8 @@ jobs:
           python3 -m unittest discover -s eval/milestone
           go build -o mousa ./cmd/mousa
           python3 eval/local/workflow_test.py --mousa ./mousa
+      - name: Check documented commands
+        run: python3 eval/check_doc_commands.py ./mousa README.md docs/USAGE.md
 
   release-dry-run:
     name: release dry run
