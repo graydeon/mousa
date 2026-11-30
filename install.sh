@@ -31,12 +31,12 @@ esac
 if ! command -v curl >/dev/null 2>&1; then
 	fail 'curl is required'
 fi
-if command -v sha256sum >/dev/null 2>&1; then
+if command -v shasum >/dev/null 2>&1; then
 	:
-elif command -v shasum >/dev/null 2>&1; then
+elif command -v sha256sum >/dev/null 2>&1; then
 	:
 else
-	fail 'sha256sum or shasum is required'
+	fail 'shasum or sha256sum is required'
 fi
 
 if [ $# -eq 1 ]; then
@@ -74,12 +74,12 @@ fi
 if ! (cd "$temporary" && grep " $binary\$" SHA256SUMS > checksum); then
 	fail "SHA256SUMS does not contain $binary"
 fi
-if command -v sha256sum >/dev/null 2>&1; then
-	if ! (cd "$temporary" && sha256sum -c checksum >/dev/null); then
+if command -v shasum >/dev/null 2>&1; then
+	if ! (cd "$temporary" && shasum -a 256 -c checksum >/dev/null); then
 		fail 'checksum verification failed; refusing to install'
 	fi
 else
-	if ! (cd "$temporary" && shasum -a 256 -c checksum >/dev/null); then
+	if ! (cd "$temporary" && sha256sum -c checksum >/dev/null); then
 		fail 'checksum verification failed; refusing to install'
 	fi
 fi
