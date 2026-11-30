@@ -62,7 +62,7 @@ else
 	download_base=https://github.com/graydeon/mousa/releases/download/$release
 fi
 
-temporary=$(mktemp -d)
+temporary=$(mktemp -d "${TMPDIR:-/tmp}/mousa-install.XXXXXX")
 trap 'rm -rf "$temporary"' EXIT
 if ! curl -fsSL "$download_base/$binary" -o "$temporary/$binary"; then
 	fail "could not download $binary"
