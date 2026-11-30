@@ -127,11 +127,12 @@ the binary checksum, stages the executable beside the destination, runs
 It has no telemetry and makes no network calls outside GitHub release
 resolution and those two downloads.
 
-## How a stranger rebuilds and compares
+## Reproducing a release build
 
-A stranger can check that the published checksums correspond to the source at
-the tagged commit on a Linux amd64 host. They need the published `SHA256SUMS`,
-the artifact they plan to run, Git, Python 3 with `venv` and `pip`, `curl`,
+Release builds are reproducible. Anyone can rebuild a release on a Linux amd64
+host and check that the published checksums correspond to the source at the
+tagged commit. You need the published `SHA256SUMS`,
+the artifact you plan to run, Git, Python 3 with `venv` and `pip`, `curl`,
 `sha256sum`, and the same Go toolchain recorded for the release.
 
 Clone the public source and check out the tag:
