@@ -123,32 +123,44 @@ func (store *Store) AdmitRequest(ctx context.Context, admission mousa.RequestAdm
 	if err := checkRecordSize(data); err != nil {
 		return err
 	}
-	recordID := requestRecordID(admission.RequestID)
 	return store.writeImmediate(ctx, "admit request", func(conn *sql.Conn) error {
-		if _, err := conn.ExecContext(ctx, `INSERT INTO request_admissions(id, record_json) VALUES(?, ?)`, recordID, data); err != nil {
-			if sqliteConstraint(err) {
-				return integrity("admit request", "request id was already admitted")
-			}
-			return classify("admit request", err)
-		}
-		if err := appendLog(ctx, conn, mousa.LogKindRequestAdmission, recordID, nil, data); err != nil {
-			return err
-		}
-		stored, err := readRequestAdmission(ctx, conn, admission.RequestID)
-		if err != nil {
-			return err
-		}
-		if stored != admission {
-			return integrity("admit request", "read-back disagrees with write")
-		}
-		return nil
+		return admitRequest(ctx, conn, admission, data)
 	})
+}
+
+// admitRequest appends an encoded admission and its leaf inside an existing
+// write transaction and reads it back.
+func admitRequest(ctx context.Context, conn *sql.Conn, admission mousa.RequestAdmission, data []byte) error {
+	recordID := requestRecordID(admission.RequestID)
+	if _, err := conn.ExecContext(ctx, `INSERT INTO request_admissions(id, record_json) VALUES(?, ?)`, recordID, data); err != nil {
+		if sqliteConstraint(err) {
+			return integrity("admit request", "request id was already admitted")
+		}
+		return classify("admit request", err)
+	}
+	if err := appendLog(ctx, conn, mousa.LogKindRequestAdmission, recordID, nil, data); err != nil {
+		return err
+	}
+	stored, err := readRequestAdmission(ctx, conn, admission.RequestID)
+	if err != nil {
+		return err
+	}
+	if stored != admission {
+		return integrity("admit request", "read-back disagrees with write")
+	}
+	return nil
 }
 
 // finishRequest appends a request's single terminal outcome inside an existing
 // write transaction, after verifying the stored admission still matches the
 // request it is closing.
 func finishRequest(ctx context.Context, conn *sql.Conn, admission mousa.RequestAdmission, state mousa.RequestState, code mousa.RequestErrorCode, evidence mousa.RequestEvidence) error {
+	return finishRequestAt(ctx, conn, admission, state, code, evidence, time.Now().UnixMicro())
+}
+
+// finishRequestAt is finishRequest with the finish time supplied, so a staged
+// outcome keeps the time its answer was released.
+func finishRequestAt(ctx context.Context, conn *sql.Conn, admission mousa.RequestAdmission, state mousa.RequestState, code mousa.RequestErrorCode, evidence mousa.RequestEvidence, finishedAtUsec int64) error {
 	stored, err := readRequestAdmission(ctx, conn, admission.RequestID)
 	if err != nil {
 		return err
@@ -163,7 +175,7 @@ func finishRequest(ctx context.Context, conn *sql.Conn, admission mousa.RequestA
 	outcome := mousa.RequestOutcome{
 		RequestID:      admission.RequestID,
 		Seq:            tail + 1,
-		FinishedAtUsec: max(admission.ReceivedAtUsec, time.Now().UnixMicro()),
+		FinishedAtUsec: max(admission.ReceivedAtUsec, finishedAtUsec),
 		State:          state,
 		ErrorCode:      code,
 		Evidence:       evidence,
