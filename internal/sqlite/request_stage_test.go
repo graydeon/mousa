@@ -309,3 +309,120 @@ func TestStageAfterCloseIsBusy(t *testing.T) {
 	_ = s.reads.Close()
 	_ = s.db.Close()
 }
+
+func TestStageReviewReadAcrossFold(t *testing.T) {
+	ctx := t.Context()
+	path, source := stagedStore(t)
+	foldInBackground = false
+	t.Cleanup(func() { foldInBackground = true })
+	writer, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if err := writer.EnableRequestStage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	result, err := writer.Query(ctx, auditRequest(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := OpenReadOnly(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	id := result.Trail.ID
+	first := true
+	trail, err := stagedRead(ctx, reader, queryTrailKind, id[:], func() (mousa.Trail, error) {
+		got, err := reader.getTrail(ctx, id, nil)
+		if first {
+			first = false
+			if !IsCode(err, CodeNotFound) {
+				t.Fatalf("initial canonical read = %v, want staged-only", err)
+			}
+			if err := writer.foldPending(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return got, err
+	})
+	if err != nil || trail.ID != id {
+		t.Fatalf("read spanning a completed fold = %v, %v; want %v", trail.ID, err, id)
+	}
+}
+
+func TestStageReviewTerminalWritePastFoldPrefix(t *testing.T) {
+	ctx := t.Context()
+	path, _ := stagedStore(t)
+	foldInBackground = false
+	t.Cleanup(func() { foldInBackground = true })
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.EnableRequestStage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for i := range foldBatch {
+		admission := stageTestAdmission()
+		id := []byte(admission.RequestID)
+		id[0], id[1] = 'A'+byte(i/26), 'A'+byte(i%26)
+		admission.RequestID = string(id)
+		if err := s.AdmitRequest(ctx, admission); err != nil {
+			t.Fatal(err)
+		}
+	}
+	terminal := stageTestAdmission()
+	terminal.RequestID = "ZZZZZZZZZZZZZZZZZZZZZZZZZZ"
+	if err := s.AdmitRequest(ctx, terminal); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishRequest(ctx, terminal, mousa.RequestStateCanceled, mousa.RequestErrorCanceled); err != nil {
+		t.Fatalf("finish durably admitted request past fold prefix: %v", err)
+	}
+}
+
+func TestStageReviewIndependentOnlineSnapshots(t *testing.T) {
+	ctx := t.Context()
+	path, source := stagedStore(t)
+	foldInBackground = false
+	t.Cleanup(func() { foldInBackground = true })
+	writer, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if err := writer.EnableRequestStage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	result, err := writer.Query(ctx, auditRequest(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := result.Trail.ID
+	if !writer.isStaged(ctx, queryTrailKind, id[:]) {
+		t.Fatal("answered trail was not staged")
+	}
+	snapshot := filepath.Join(t.TempDir(), "store.snapshot")
+	// VACUUM INTO takes a consistent SQLite snapshot of one file at a time,
+	// like .backup. A fold can run after the first snapshot and before the second.
+	if _, err := writer.db.ExecContext(ctx, `VACUUM INTO ?`, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.foldPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.stage.db.ExecContext(ctx, `VACUUM INTO ?`, snapshot+".stage"); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Open(ctx, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if _, err := restored.GetTrail(ctx, id, nil); err != nil {
+		t.Fatalf("restored pair lacks the answered trail: %v", err)
+	}
+}
