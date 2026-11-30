@@ -665,9 +665,10 @@ as for an offline store.
 
 For backups use SQLite's online Backup API or the `.backup` command of the
 `sqlite3` interpreter into an entirely new path, never a raw copy of the
-database or WAL file. A backup of a running daemon's store lacks the answers
-still in `STORE.stage`; stop the daemon first (it folds them on shutdown) or
-back up `STORE.stage` the same way and keep it beside the restored store:
+database or WAL file. Stop the daemon first: it folds `STORE.stage` into the
+log on shutdown, and a backup taken while it runs can lack answers it has
+already sent. Copying `STORE.stage` separately does not fix that, because a
+fold can move an answer between the two copies.
 
 ```sh
 sqlite3 STORE ".backup 'STORE.snap'"
