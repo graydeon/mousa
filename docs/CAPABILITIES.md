@@ -3,8 +3,8 @@
 For source-build versus tagged-release availability,
 see [development status](OVERVIEW.md#source-and-release-status).
 
-Mousa is pre-alpha. The supported executable is `cmd/mousa`, built from source with
-Go 1.25 or newer. The core packages are internal, not a stable SDK. Its CLI and
+Mousa is alpha. The supported executable is `cmd/mousa`, installed from a tagged
+pre-release or built from source with Go 1.25 or newer. The core packages are internal, not a stable SDK. Its CLI and
 loopback HTTP service store and retrieve evidence; neither generates answers or
 establishes factual truth. Mousa ships no MCP server.
 

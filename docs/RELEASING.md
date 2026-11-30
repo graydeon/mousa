@@ -95,7 +95,7 @@ users at it. The uploaded assets must be exactly the four files listed above.
 
 ## Installing a release
 
-Once a pre-release exists, download the installer to a temporary file and run
+To avoid piping straight into a shell, download the installer to a temporary file and run
 it only after `curl` completes successfully. This checks the installer
 transport before the shell reads it:
 

@@ -44,10 +44,21 @@ Mousa prepares your material, finds matching evidence, and assembles passages wi
 
 [Explore each stage and its implementation boundary →](docs/OVERVIEW.md#the-nine-stage-retrieval-backbone)
 
-> **Pre-alpha.** The CLI and an opt-in loopback HTTP service are available. Build from source with
-> Go 1.25+. Packages are internal; there is no stable SDK.
-> Source-checkout capabilities and pending changes are distinguished in the
-> [development status](docs/OVERVIEW.md#source-and-release-status).
+> **Alpha.** The first pre-release is
+> [v0.1.0-alpha.1](https://github.com/graydeon/mousa/releases/tag/v0.1.0-alpha.1): one
+> binary for linux/amd64, linux/arm64 and darwin/arm64, with checksums and no
+> signatures yet. Interfaces can still change; packages are internal and there is
+> no stable SDK. See the [development status](docs/OVERVIEW.md#source-and-release-status).
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/graydeon/mousa/main/install.sh | sh
+```
+
+The installer verifies the binary against the release checksums and places it in
+`~/.local/bin/mousa`. [Other ways to install](docs/RELEASING.md#installing-a-release),
+or build from source with Go 1.25+ as in the quick start below.
 
 ## Why use it?
 

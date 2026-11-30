@@ -2,14 +2,15 @@
 
 [← Back to Mousa](../README.md) · [Usage guide](USAGE.md) · [Capability matrix](CAPABILITIES.md)
 
-Implementation detail and design targets for the pre-alpha core. Supported interfaces
+Implementation detail and design targets for the alpha core. Supported interfaces
 and measured results are distinguished below and in the capability matrix.
 
 ## Source and release status
 
-The supported installation is a source build with Go 1.25 or newer. No release has
-been tagged; merged source is pre-alpha development, not a versioned release or stable
-SDK. The `pre-rework` tag marks the last state before the 2026 rework.
+The first pre-release is `v0.1.0-alpha.1`, installed with `install.sh`
+([installing a release](RELEASING.md#installing-a-release)) or built from source with
+Go 1.25 or newer. It is an alpha: interfaces can change between pre-releases and there
+is no stable SDK. Source merged after a tag is unreleased development. The `pre-rework` tag marks the last state before the 2026 rework.
 
 ## Scale targets
 

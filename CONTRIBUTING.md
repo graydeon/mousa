@@ -1,6 +1,6 @@
 # Contributing to Mousa
 
-Mousa is pre-alpha. Before proposing a change, check the supported behavior in [the capability matrix](docs/CAPABILITIES.md) and search existing issues and pull requests. Keep one bounded change or a coherent set of related fixes per pull request. Use a Conventional Commit-style PR title such as `fix(docs): correct source attribution`.
+Mousa is alpha. Before proposing a change, check the supported behavior in [the capability matrix](docs/CAPABILITIES.md) and search existing issues and pull requests. Keep one bounded change or a coherent set of related fixes per pull request. Use a Conventional Commit-style PR title such as `fix(docs): correct source attribution`.
 
 The maintainer commits directly to `main` without issues or pull requests. The sections below apply to outside contributions.
 
