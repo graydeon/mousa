@@ -136,6 +136,7 @@ Results and the commands to reproduce them are in
 | [Usage guide](docs/USAGE.md) | CLI commands, input limits, administration and agent examples. |
 | [How Mousa works](docs/OVERVIEW.md) | The nine-stage pipeline, trails and design principles. |
 | [Capability matrix](docs/CAPABILITIES.md) | Supported interfaces, exact contracts and limitations. |
+| [Tested models](docs/MODELS.md) | Offline replay results for planned model roles, including models not kept. |
 | [Trails](docs/TRAILS.md) and [checkpoints and receipts](docs/CHECKPOINTS.md) | The formats a verifier checks. |
 | [Releasing](docs/RELEASING.md) | Installing a release and [reproducing a release build](docs/RELEASING.md#reproducing-a-release-build). |
 
