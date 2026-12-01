@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
@@ -150,8 +151,27 @@ func (c *nativeClient) send(ctx context.Context, method, route string, request a
 	return reply.Result, nil
 }
 
-// post sends one JSON request and returns the envelope's raw result.
+// busyRetryDelays bounds how long a request waits for a free service slot.
+var busyRetryDelays = []time.Duration{50 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond,
+	400 * time.Millisecond, 800 * time.Millisecond, 1600 * time.Millisecond}
+
+// post sends one JSON request and returns the envelope's raw result. A busy
+// reply is resent after a short jittered backoff: on every served route busy
+// means nothing was committed (the service refuses before reading the body,
+// or rolls the write transaction back), and each attempt is its own request.
 func (c *nativeClient) post(ctx context.Context, route string, request any) (json.RawMessage, error) {
+	for _, delay := range busyRetryDelays {
+		result, err := c.send(ctx, http.MethodPost, route, request)
+		var failure *nativeRequestError
+		if !errors.As(err, &failure) || failure.code != "busy" {
+			return result, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(delay + rand.N(delay/2+1)):
+		}
+	}
 	return c.send(ctx, http.MethodPost, route, request)
 }
 

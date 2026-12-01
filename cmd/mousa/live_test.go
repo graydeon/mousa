@@ -6,10 +6,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -637,4 +639,69 @@ func TestServeLiveStagesAndResume(t *testing.T) {
 	// The durable record of the pre-restart request verifies after restart.
 	getNative(t, endpoint+"/v1/requests/"+seen.RequestID, operatorToken, http.StatusOK, "durable request detail")
 	again.Body.Close()
+}
+
+// busyClient starts a served store whose every request slot is held and
+// returns the service and a client for the operator.
+func busyClient(t *testing.T) (*nativeService, *nativeClient) {
+	t.Helper()
+	run, _ := setup(t)
+	run.run(false, "access", "--source", "memory", "--create", "allow")
+	configPath, operatorToken, _ := liveConfig(t)
+	seedTestGrants(t, run.store, configPath)
+	principals, err := loadNativeConfig(configPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	store, err := sqlite.Open(t.Context(), run.store)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+	service := newNativeService(store, principals)
+	server, listener := startLiveService(t, service, "127.0.0.1:0")
+	t.Cleanup(func() { stopLiveService(t, server, listener) })
+	for range nativeMaxInFlight {
+		service.slots <- struct{}{}
+	}
+	client := &nativeClient{base: "http://" + listener.Addr().String(), token: operatorToken, http: &http.Client{Timeout: 10 * time.Second}}
+	return service, client
+}
+
+func TestServedWriteRetriesBusyUntilASlotFrees(t *testing.T) {
+	service, client := busyClient(t)
+	time.AfterFunc(150*time.Millisecond, func() {
+		for range nativeMaxInFlight {
+			<-service.slots
+		}
+	})
+	result, err := client.post(t.Context(), "/v1/notes", nativeNote{Scope: nativeScope{Source: "memory"}, Text: "Walruses wait for a free slot."})
+	if err != nil {
+		t.Fatalf("remember while slots were held: %v", err)
+	}
+	var note struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(result, &note); err != nil || note.ID == "" {
+		t.Fatalf("remember result %s: %v", result, err)
+	}
+}
+
+func TestServedWriteGivesUpBusyAfterBoundedRetries(t *testing.T) {
+	saved := busyRetryDelays
+	busyRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { busyRetryDelays = saved })
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"request_id":"","error":{"code":"busy"}}`))
+	}))
+	defer server.Close()
+	client := &nativeClient{base: server.URL, http: server.Client()}
+	_, err := client.post(t.Context(), "/v1/notes", nativeNote{Scope: nativeScope{Source: "memory"}, Text: "Walruses give up."})
+	var failure *nativeRequestError
+	if !errors.As(err, &failure) || failure.code != "busy" || attempts != 3 {
+		t.Fatalf("always-busy service: err %v after %d attempts, want busy after 3", err, attempts)
+	}
 }
