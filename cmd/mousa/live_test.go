@@ -641,7 +641,7 @@ func TestServeLiveStagesAndResume(t *testing.T) {
 	again.Body.Close()
 }
 
-// busyClient starts a served store whose every request slot is held and
+// busyClient starts a served store whose every query slot is held and
 // returns the service and a client for the operator.
 func busyClient(t *testing.T) (*nativeService, *nativeClient) {
 	t.Helper()
@@ -668,16 +668,73 @@ func busyClient(t *testing.T) (*nativeService, *nativeClient) {
 	return service, client
 }
 
-func TestServedWriteRetriesBusyUntilASlotFrees(t *testing.T) {
+// noBusyRetry makes the client report the first busy reply, so a test sees
+// the service's own admission decision.
+func noBusyRetry(t *testing.T) {
+	saved := busyRetryDelays
+	busyRetryDelays = nil
+	t.Cleanup(func() { busyRetryDelays = saved })
+}
+
+func TestServedWriteIsAdmittedWhileQuerySlotsAreFull(t *testing.T) {
+	noBusyRetry(t)
+	_, client := busyClient(t)
+	_, err := client.post(t.Context(), "/v1/query", nativeQuery{Scope: nativeScope{Source: "memory"}, Text: "walruses", BudgetBytes: 4096, Limit: 10})
+	var failure *nativeRequestError
+	if !errors.As(err, &failure) || failure.code != "busy" {
+		t.Fatalf("query with every query slot held: %v, want busy at once", err)
+	}
+	if _, err := client.post(t.Context(), "/v1/notes", nativeNote{Scope: nativeScope{Source: "memory"}, Text: "Walruses write past the queries."}); err != nil {
+		t.Fatalf("remember with every query slot held: %v", err)
+	}
+}
+
+func TestServedWriteWaitsForTheWriteGate(t *testing.T) {
+	noBusyRetry(t)
 	service, client := busyClient(t)
-	time.AfterFunc(150*time.Millisecond, func() {
-		for range nativeMaxInFlight {
-			<-service.slots
-		}
-	})
+	service.writes <- struct{}{}
+	time.AfterFunc(150*time.Millisecond, func() { <-service.writes })
+	if _, err := client.post(t.Context(), "/v1/notes", nativeNote{Scope: nativeScope{Source: "memory"}, Text: "Walruses wait their turn."}); err != nil {
+		t.Fatalf("remember while another write held the gate: %v", err)
+	}
+}
+
+func TestServedWriteIsRefusedBusyPastTheWaitBound(t *testing.T) {
+	noBusyRetry(t)
+	saved := nativeWriteWait
+	nativeWriteWait = 100 * time.Millisecond
+	t.Cleanup(func() { nativeWriteWait = saved })
+	service, client := busyClient(t)
+	service.writes <- struct{}{}
+	started := time.Now()
+	_, err := client.post(t.Context(), "/v1/notes", nativeNote{Scope: nativeScope{Source: "memory"}, Text: "Walruses give up waiting."})
+	waited := time.Since(started)
+	var failure *nativeRequestError
+	if !errors.As(err, &failure) || failure.code != "busy" {
+		t.Fatalf("remember with the write gate held: %v, want busy", err)
+	}
+	if waited < nativeWriteWait || waited > nativeWriteWait+2*time.Second {
+		t.Fatalf("refused after %v, want about %v", waited, nativeWriteWait)
+	}
+	detail, err := service.store.RequestDetail(t.Context(), failure.requestID)
+	if err != nil {
+		t.Fatalf("read refused request %s: %v", failure.requestID, err)
+	}
+	if detail.Admission.Operation != mousa.RequestOperationNote || detail.Outcome.State != mousa.RequestStateFailed || detail.Outcome.ErrorCode != mousa.RequestErrorBusy {
+		t.Fatalf("refused write recorded as %+v / %+v, want note failed busy", detail.Admission, detail.Outcome)
+	}
+}
+
+func TestServedWriteRetriesBusyUntilTheGateFrees(t *testing.T) {
+	saved := nativeWriteWait
+	nativeWriteWait = 10 * time.Millisecond
+	t.Cleanup(func() { nativeWriteWait = saved })
+	service, client := busyClient(t)
+	service.writes <- struct{}{}
+	time.AfterFunc(150*time.Millisecond, func() { <-service.writes })
 	result, err := client.post(t.Context(), "/v1/notes", nativeNote{Scope: nativeScope{Source: "memory"}, Text: "Walruses wait for a free slot."})
 	if err != nil {
-		t.Fatalf("remember while slots were held: %v", err)
+		t.Fatalf("remember while the write gate was held: %v", err)
 	}
 	var note struct {
 		ID string `json:"id"`

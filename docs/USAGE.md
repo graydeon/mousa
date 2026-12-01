@@ -717,7 +717,16 @@ A served store supports `query`, `remember`, `sync --source`, `sync DIR`,
 JSONL line on stdin as one request, and `sync DIR` posts one request per file,
 then one delete per removed file. The HTTP envelope carries
 the request ID; the CLI prints the result or a typed endpoint error with
-its request ID. If audit recording fails, `coverage_unavailable` indicates
+its request ID.
+
+The daemon answers at most 8 queries at once and refuses the next one `busy`
+straight away. Notes, documents and moves do not count against those 8: they
+run one at a time, each waits up to 5 s for its turn, and after that it is
+refused `busy`. So a burst of queries cannot lock out writes. A refused
+request is recorded like any other and nothing of it is committed. The CLI
+resends a `busy` request a few times over about 4 s before it reports `busy`.
+
+If audit recording fails, `coverage_unavailable` indicates
 that the daemon cannot attest complete coverage. A transport failure means
 the outcome is **unknown** — the request may or may not have landed, so
 the client never retries silently. Check

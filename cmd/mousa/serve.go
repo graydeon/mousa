@@ -46,6 +46,10 @@ const (
 	nativePrincipalIDShape = "principal IDs match [A-Za-z0-9][A-Za-z0-9._-]{0,63}"
 )
 
+// nativeWriteWait bounds how long a write waits for the write gate before it
+// is refused busy. A variable so tests can shorten it.
+var nativeWriteWait = 5 * time.Second
+
 type nativeConfig struct {
 	Principals []nativePrincipalConfig `json:"principals"`
 }
@@ -145,6 +149,10 @@ type nativeService struct {
 	store      *sqlite.Store
 	principals []nativePrincipal
 	slots      chan struct{}
+	// writes gates notes, documents and moves apart from the query slots, so
+	// queries cannot starve them. The store has one writer connection, so
+	// waiting here instead of inside the store keeps the wait FIFO and bounded.
+	writes chan struct{}
 	// unhealthy latches when an admission or terminal outcome could not be
 	// persisted; /healthz reports it until restart resolves the coverage.
 	unhealthy atomic.Bool
@@ -158,7 +166,7 @@ type nativeService struct {
 }
 
 func newNativeService(store *sqlite.Store, principals []nativePrincipal) *nativeService {
-	return &nativeService{store: store, principals: principals, slots: make(chan struct{}, nativeMaxInFlight), hub: newStageHub(stageRingSize)}
+	return &nativeService{store: store, principals: principals, slots: make(chan struct{}, nativeMaxInFlight), writes: make(chan struct{}, 1), hub: newStageHub(stageRingSize)}
 }
 
 // publishStage appends one frame to the live ring and runs the test hook.
@@ -350,11 +358,11 @@ func serveOperation[T nativeRequest](s *nativeService, operation mousa.RequestOp
 			}
 		}
 		// When the in-flight bound is full, authenticate only (no body read)
-		// and record an evidence-free attempt.
-		select {
-		case s.slots <- struct{}{}:
-			defer func() { <-s.slots }()
-		default:
+		// and record an evidence-free attempt. Writes wait up to
+		// nativeWriteWait for their own gate first.
+		if gate := s.enter(r.Context(), operation); gate != nil {
+			defer func() { <-gate }()
+		} else {
 			principal, failure := s.authenticate(r)
 			if failure != nil {
 				finishReceive(errRefused)
@@ -454,6 +462,29 @@ func serveOperation[T nativeRequest](s *nativeService, operation mousa.RequestOp
 		finishResponse := begin(mousa.StageResponse)
 		finishResponse(s.writeReply(w, http.StatusOK, requestID, result, nil))
 	}
+}
+
+// enter takes an in-flight slot for operation: a query slot at once, or the
+// write gate within nativeWriteWait. It returns the channel to release, or
+// nil when the request is refused.
+func (s *nativeService) enter(ctx context.Context, operation mousa.RequestOperation) chan struct{} {
+	if operation == mousa.RequestOperationQuery {
+		select {
+		case s.slots <- struct{}{}:
+			return s.slots
+		default:
+			return nil
+		}
+	}
+	wait := time.NewTimer(nativeWriteWait)
+	defer wait.Stop()
+	select {
+	case s.writes <- struct{}{}:
+		return s.writes
+	case <-wait.C:
+	case <-ctx.Done():
+	}
+	return nil
 }
 
 // errRefused marks a receive stage that ended in refusal rather than service.
