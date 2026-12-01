@@ -27,8 +27,9 @@ const (
 const ValidationCodeUnsupportedSelector ValidationCode = "unsupported_selector"
 
 const (
-	SourceSchema      = "mousa.source.v1"
-	ObservationSchema = "mousa.observation.v1"
+	SourceSchema        = "mousa.source.v1"
+	ObservationSchema   = "mousa.observation.v1"
+	ObservationSchemaV2 = "mousa.observation.v2"
 )
 
 const (
@@ -51,6 +52,9 @@ type Observation struct {
 	ID                    ObservationID `json:"id"`
 	SourceID              SourceID      `json:"source_id"`
 	ExternalObservationID string        `json:"external_observation_id"`
+	OriginSystem          string        `json:"origin_system,omitempty"`
+	OriginID              string        `json:"origin_id,omitempty"`
+	OriginAuthor          string        `json:"origin_author,omitempty"`
 }
 
 type Artifact struct {
@@ -160,8 +164,20 @@ func (source Source) Validate() error {
 }
 
 func (observation Observation) Validate() error {
-	if observation.Schema != ObservationSchema {
-		return newValidationError("schema", ValidationCodeInvalidSchema, "must be mousa.observation.v1", nil)
+	switch observation.Schema {
+	case ObservationSchema:
+		if observation.OriginSystem != "" || observation.OriginID != "" || observation.OriginAuthor != "" {
+			return newValidationError("origin_system", ValidationCodeInvalidValue, "must be empty in mousa.observation.v1", nil)
+		}
+	case ObservationSchemaV2:
+		if err := ValidateOriginPair(observation.OriginSystem, observation.OriginID); err != nil {
+			return err
+		}
+		if err := validateIdentityInput("origin_author", observation.OriginAuthor); err != nil {
+			return err
+		}
+	default:
+		return newValidationError("schema", ValidationCodeInvalidSchema, "must be mousa.observation.v1 or mousa.observation.v2", nil)
 	}
 	if observation.ID == (ObservationID{}) {
 		return newValidationError("id", ValidationCodeInvalidID, "must not be zero", nil)
@@ -348,6 +364,9 @@ func DecodeObservation(data []byte) (Observation, error) {
 		ID                    string `json:"id"`
 		SourceID              string `json:"source_id"`
 		ExternalObservationID string `json:"external_observation_id"`
+		OriginSystem          string `json:"origin_system,omitempty"`
+		OriginID              string `json:"origin_id,omitempty"`
+		OriginAuthor          string `json:"origin_author,omitempty"`
 	}
 	if err := decodeJSONContract(data, &wire); err != nil {
 		return Observation{}, err
@@ -360,7 +379,7 @@ func DecodeObservation(data []byte) (Observation, error) {
 	if err != nil {
 		return Observation{}, validationErrorForField(err, "source_id")
 	}
-	observation := Observation{Schema: wire.Schema, ID: id, SourceID: sourceID, ExternalObservationID: wire.ExternalObservationID}
+	observation := Observation{Schema: wire.Schema, ID: id, SourceID: sourceID, ExternalObservationID: wire.ExternalObservationID, OriginSystem: wire.OriginSystem, OriginID: wire.OriginID, OriginAuthor: wire.OriginAuthor}
 	if err := observation.Validate(); err != nil {
 		return Observation{}, err
 	}

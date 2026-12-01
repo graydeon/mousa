@@ -175,12 +175,19 @@ matching segments.
 `remember --source <id>` writes one immutable
 `mousa.note.v1` record per note: a canonical record carrying the note ID
 (record digest), content digest, author, creation time, source and typed
-lineage, plus one internal note-policy item holding the exact bytes. Every
-write is transactional and idempotent: the first valid write wins, so
-repeating the same text returns the first note's ID, author, time and lineage
+lineage, plus one internal note-policy item holding the exact bytes. A note
+imported through the portable memory contract is `mousa.note.v2`: the same
+canonical form plus `origin_system` and `origin_id`, with `created_at_usec`
+carrying the source-reported time and `item_id` carrying the stable
+`origin_system/origin_id` pair. v1 and v2 records coexist; older binaries
+refuse v2 records rather than dropping lineage. Every
+`remember` write is transactional and idempotent: the first valid write wins,
+so repeating the same text returns the first note's ID, author, time and lineage
 without appending anything, regardless of the retry's author or submitted
 lineage. Submitted citations are still validated on every write; an invalid
-citation rejects.
+citation rejects. A portable-memory import instead derives the note
+deterministically from its text, author, source time and origin: exact replay
+is a no-op, and the same origin with different facts conflicts.
 
 Lineage is `derived_from`: an array of `{trail_id, segment_ids?}` objects.
 `trail_id` is required and must name a committed trail whose decision allowed
@@ -192,7 +199,8 @@ not whether the note is true and not whether its citations are complete. Note
 text is untrusted content: never store secrets or transcripts.
 
 Lexical query emits selected notes as ordinary evidence plus a `note` object
-(`id`, `author`, `created_at_usec`, `derived_from`, `origin`, `stale`).
+(`id`, `author`, `created_at_usec`, `derived_from`, `origin`, optional
+`origin_system`/`origin_id`, `stale`).
 `stale` is an array of `{trail_id, segment_id?, reason}` entries; reasons are
 `source_denied`, `source_withdrawn` and `segment_retired`, describing what
 changed under the citation without rewriting the note. Notes follow the same
@@ -201,9 +209,11 @@ withdrawn note source releases nothing, and access changes do not redact note
 bytes that were already released. `notes export --source <id>` streams each
 canonical record plus exact text and current path as JSONL from a read-only
 open. After registering and allowing the same source in a new store, use
-`notes import --source ID < notes.jsonl`. Import preserves the record, exact
-text and path, rejects foreign sources or bad digests, is atomic, and treats
-identical imports as no-ops. If an imported citation's trail is absent, recall reports
+`notes import --source ID < notes.jsonl`. Import accepts exact exported notes
+and portable memory records, preserves the record, exact text and path, rejects
+foreign sources, bad digests, malformed or oversized lines, and conflicting
+origin items before writing, is atomic, and treats identical imports as no-ops.
+If an imported citation's trail is absent, recall reports
 `citation_unverifiable`.
 
 Write grants cover either the whole source or the granted paths, regardless
@@ -248,13 +258,28 @@ records, the log and lookup projections, and FTS integrity. See
 
 ## JSONL input
 
-Each nonblank line contains one object with `id` and exactly one of `text` or
-`deleted`. A text record may also carry `path`. For deletion, `deleted` must be
-`true`, and a deletion cannot carry `path`.
+Each nonblank line contains either a legacy item object with `id` and exactly
+one of `text` or `deleted`, or a portable memory object. A legacy text record
+may also carry `path`. For deletion, `deleted` must be `true`, and a deletion
+cannot carry `path`.
+
+A portable memory object requires `text`, `time`, `author`, `origin_system` and
+`origin_id`, and may carry `path`. `time` is a positive JSON-safe integer Unix
+microsecond value. `origin_system` matches
+`[a-z0-9][a-z0-9._-]{0,63}`; `origin_id` is non-empty UTF-8 without NUL, and
+their combined `origin_system/origin_id` item ID is at most 4,096 bytes. That
+pair is the local item ID. The document revision is stored as
+`mousa.observation.v2` with `origin_system`, `origin_id` and `origin_author`;
+the existing ingest receipt's `source_reported_at_usec` carries `time`. The
+source time never becomes activation or capture time. Replaying the same line
+is unchanged, changed text revises the item in place, and unchanged text with
+changed author or time conflicts. A legacy item already using the same item ID
+is not overwritten. Portable memory objects cannot use `id` or `deleted`.
 
 ```jsonl
 {"id":"notes/review@draft","text":"The harbor inspection is scheduled for Friday."}
 {"id":"notes/withdrawn","deleted":true}
+{"text":"The harbor inspection is scheduled for Friday.","time":1764537600000000,"author":"example-adapter","origin_system":"markdown","origin_id":"notes/harbor.md"}
 ```
 
 ```sh

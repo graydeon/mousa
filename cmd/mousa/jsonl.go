@@ -32,10 +32,15 @@ const (
 )
 
 type itemRecord struct {
-	ID      string
-	Text    *string
-	Deleted bool
-	Path    *string
+	ID           string
+	Text         *string
+	Deleted      bool
+	Path         *string
+	Time         int64
+	Author       string
+	OriginSystem string
+	OriginID     string
+	Origin       *itemOrigin
 }
 
 type recordError struct {
@@ -59,7 +64,7 @@ func decodeItemRecord(line []byte) (itemRecord, error) {
 		return itemRecord{}, errors.New("record must be a JSON object")
 	}
 	var record itemRecord
-	var seen uint8
+	var seen uint16
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
@@ -69,7 +74,7 @@ func decodeItemRecord(line []byte) (itemRecord, error) {
 		if !ok {
 			return itemRecord{}, errors.New("record field must be a string")
 		}
-		var bit uint8
+		var bit uint16
 		switch key {
 		case "id":
 			bit = 1
@@ -79,6 +84,14 @@ func decodeItemRecord(line []byte) (itemRecord, error) {
 			bit = 4
 		case "path":
 			bit = 8
+		case "time":
+			bit = 16
+		case "author":
+			bit = 32
+		case "origin_system":
+			bit = 64
+		case "origin_id":
+			bit = 128
 		default:
 			return itemRecord{}, fmt.Errorf("unknown field %q", key)
 		}
@@ -114,6 +127,23 @@ func decodeItemRecord(line []byte) (itemRecord, error) {
 				return itemRecord{}, fmt.Errorf("field %q: %w", key, err)
 			}
 			record.Path = &value
+		case "time":
+			if err := json.Unmarshal(raw, &record.Time); err != nil {
+				return itemRecord{}, fmt.Errorf("field %q: %w", key, err)
+			}
+		case "author", "origin_system", "origin_id":
+			value, err := decodeItemString(raw)
+			if err != nil {
+				return itemRecord{}, fmt.Errorf("field %q: %w", key, err)
+			}
+			switch key {
+			case "author":
+				record.Author = value
+			case "origin_system":
+				record.OriginSystem = value
+			case "origin_id":
+				record.OriginID = value
+			}
 		}
 	}
 	if _, err := decoder.Token(); err != nil {
@@ -121,6 +151,36 @@ func decodeItemRecord(line []byte) (itemRecord, error) {
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return itemRecord{}, errors.New("record has trailing data")
+	}
+	const importedFields = uint16(16 | 32 | 64 | 128)
+	if seen&importedFields != 0 {
+		record.Origin = &itemOrigin{System: record.OriginSystem, ID: record.OriginID, Author: record.Author, Time: record.Time}
+		if seen&(1|4) != 0 {
+			return itemRecord{}, errors.New("an imported memory record cannot mix id or deleted with origin fields")
+		}
+		for _, required := range []struct {
+			field string
+			bit   uint16
+		}{
+			{"time", 16}, {"author", 32}, {"origin_system", 64}, {"origin_id", 128},
+		} {
+			if seen&required.bit == 0 {
+				return itemRecord{}, fmt.Errorf("imported memory record needs %s", required.field)
+			}
+		}
+		if record.Text == nil || *record.Text == "" {
+			return itemRecord{}, errors.New("imported memory record needs non-empty text")
+		}
+		if record.Time <= 0 || record.Time > 1<<53-1 {
+			return itemRecord{}, errors.New("time must be a positive JSON-safe integer microsecond value")
+		}
+		if record.Author == "" {
+			return itemRecord{}, errors.New("author must not be empty")
+		}
+		if err := mousa.ValidateOriginPair(record.OriginSystem, record.OriginID); err != nil {
+			return itemRecord{}, err
+		}
+		record.ID = mousa.OriginItemID(record.OriginSystem, record.OriginID)
 	}
 	switch {
 	case record.ID == "":
@@ -258,6 +318,7 @@ func runSyncJSONL(ctx context.Context, storePath, externalSourceID string, input
 	scanErr := scanItemStream(ctx, input, func(line int, raw []byte, record itemRecord) error {
 		lineOf[record.ID] = line
 		item := itemInput{ID: record.ID, Deleted: record.Deleted, Path: record.Path}
+		item.Origin = record.Origin
 		if record.Text != nil {
 			item.Content = []byte(*record.Text)
 		}

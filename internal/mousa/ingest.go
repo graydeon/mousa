@@ -472,6 +472,10 @@ func cloneWithdrawalID(value *WithdrawalID) *WithdrawalID {
 	return &copied
 }
 
+// RejectDuplicateJSONKeys enforces the canonical JSON object-key rule on one
+// complete JSON value before a caller decodes a composite import record.
+func RejectDuplicateJSONKeys(data []byte) error { return rejectDuplicateJSONKeys(data) }
+
 func rejectDuplicateJSONKeys(data []byte) error {
 	if !utf8.Valid(data) {
 		return newValidationError("", ValidationCodeInvalidJSON, "must be valid UTF-8 JSON", nil)

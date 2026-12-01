@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -209,6 +210,40 @@ func runNotesImport(ctx context.Context, storePath string, source mousa.Source) 
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
+		if err := mousa.RejectDuplicateJSONKeys(raw); err != nil {
+			return recordError{Line: line, Err: err}
+		}
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &object); err != nil {
+			return recordError{Line: line, Err: err}
+		}
+		_, hasSchema := object["schema"]
+		if _, mixed := object["time"]; hasSchema && mixed {
+			return recordError{Line: line, Err: errors.New("record mixes exported-note schema with imported-memory fields")}
+		}
+		if !hasSchema {
+			record, err := decodeItemRecord(raw)
+			if err != nil {
+				return recordError{Line: line, Err: err}
+			}
+			if record.Origin == nil {
+				return recordError{Line: line, Err: errors.New("record is neither an exported note nor an imported memory record")}
+			}
+			if len(*record.Text) > mousa.MaxUTF8TextSegmentBytes {
+				return recordError{Line: line, Err: fmt.Errorf("note text exceeds %d bytes", mousa.MaxUTF8TextSegmentBytes)}
+			}
+			digest := mousa.SHA256(sha256.Sum256([]byte(*record.Text)))
+			note, err := mousa.NewImportedNote(source.ID, record.Author, digest, record.Time, record.OriginSystem, record.OriginID)
+			if err != nil {
+				return recordError{Line: line, Err: err}
+			}
+			path := ""
+			if record.Path != nil {
+				path = *record.Path
+			}
+			notes = append(notes, sqlite.ExportedNote{Note: note, Text: *record.Text, Path: path})
+			continue
+		}
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()
 		var note sqlite.ExportedNote
@@ -237,7 +272,11 @@ func runNotesImport(ctx context.Context, storePath string, source mousa.Source) 
 		if exported.Path != "" {
 			path = &exported.Path
 		}
-		_, err := applyItem(ctx, scoped, source, itemInput{ID: exported.ItemID, Content: []byte(exported.Text), Captured: exported.CreatedAtUsec, Path: path}, nil, mousa.TextSegmentNoteV1)
+		captured := exported.CreatedAtUsec
+		if exported.Schema == mousa.NoteSchemaV2 {
+			captured = 0
+		}
+		_, err := applyItem(ctx, scoped, source, itemInput{ID: exported.ItemID, Content: []byte(exported.Text), Captured: captured, Path: path}, nil, mousa.TextSegmentNoteV1)
 		return err
 	})
 	if err != nil {

@@ -198,7 +198,7 @@ commands:
   notes export --source <id>
                             export the source's notes exactly, one JSONL record each
   notes import --source <id>
-                            import previously exported notes from stdin JSONL
+                            import exported notes or portable memory JSONL from stdin
   withdraw <dir>             withdraw a directory source from retrieval (JSON)
   withdraw --source <id>     withdraw a JSONL source from retrieval (JSON)
   serve --config <file> [--listen 127.0.0.1:PORT] [--open-monitor]
@@ -392,8 +392,18 @@ type itemInput struct {
 	Captured int64
 	// Path is an explicit destination location; nil leaves the current or
 	// default path alone. Served inputs record the requesting actor.
-	Path  *string
-	Actor string
+	Path   *string
+	Actor  string
+	Origin *itemOrigin
+}
+
+// itemOrigin is the provenance of one imported memory record. Time is
+// source-reported and never becomes Mousa's activation or capture time.
+type itemOrigin struct {
+	System string
+	ID     string
+	Author string
+	Time   int64
 }
 
 // Item actions reported in a sync result.
@@ -460,6 +470,16 @@ func applyItem(ctx context.Context, store *sqlite.Store, source mousa.Source, in
 	if err != nil && !sqlite.IsCode(err, sqlite.CodeNotFound) {
 		return "", err
 	}
+	if err == nil {
+		if input.Origin == nil && current.Observation.Schema == mousa.ObservationSchemaV2 {
+			return "", errors.New("legacy item provenance conflicts with stored imported-memory provenance")
+		}
+		if input.Origin != nil {
+			if err := checkImportedItemProvenance(ctx, store, input, digest, current); err != nil {
+				return "", err
+			}
+		}
+	}
 	if err == nil && current.Active && current.SegmentationPolicy == segmentPolicy && current.Artifact.ContentSHA256 == digest && current.Artifact.ByteLength == uint64(len(input.Content)) {
 		// An unchanged item performs no representation or index work; an
 		// explicit path still moves it without touching the revision.
@@ -477,6 +497,33 @@ func applyItem(ctx context.Context, store *sqlite.Store, source mousa.Source, in
 		return actionUnchanged, nil
 	}
 	return ingestRevision(ctx, store, source, input, digest, sequence, segmentPolicy)
+}
+
+// checkImportedItemProvenance keeps imported memory lineage explicit. A
+// legacy item at the same local identity is never overwritten; an unchanged
+// imported revision must repeat the author and source time it first carried.
+func checkImportedItemProvenance(ctx context.Context, store *sqlite.Store, input itemInput, digest mousa.SHA256, current sqlite.LocalItem) error {
+	stored := current.Observation
+	if stored.Schema != mousa.ObservationSchemaV2 {
+		return errors.New("item provenance collides with a legacy item without imported-memory provenance")
+	}
+	if stored.OriginSystem != input.Origin.System || stored.OriginID != input.Origin.ID {
+		return errors.New("item provenance conflicts with the stored imported-memory origin")
+	}
+	if current.Artifact.ContentSHA256 != digest || current.Artifact.ByteLength != uint64(len(input.Content)) {
+		return nil
+	}
+	if stored.OriginAuthor != input.Origin.Author {
+		return errors.New("unchanged imported memory text provenance conflicts with its stored origin author")
+	}
+	receipt, err := store.GetIngestReceipt(ctx, current.Artifact.ObservationID)
+	if err != nil {
+		return err
+	}
+	if receipt.SourceReportedAtUsec == nil || *receipt.SourceReportedAtUsec != input.Origin.Time {
+		return errors.New("unchanged imported memory text provenance conflicts with its stored source time")
+	}
+	return nil
 }
 
 // ingestRevision reuses accepted delivery evidence when restoring old content.
@@ -515,9 +562,17 @@ func ingestRevision(ctx context.Context, store *sqlite.Store, source mousa.Sourc
 		return "", err
 	}
 	observation := mousa.Observation{Schema: mousa.ObservationSchema, ID: observationID, SourceID: source.ID, ExternalObservationID: fmt.Sprintf("%s%s@%x", itemPrefix, input.ID, digest)}
+	var sourceReported *int64
+	if input.Origin != nil {
+		observation.Schema = mousa.ObservationSchemaV2
+		observation.OriginSystem = input.Origin.System
+		observation.OriginID = input.Origin.ID
+		observation.OriginAuthor = input.Origin.Author
+		sourceReported = &input.Origin.Time
+	}
 	batch := mousa.IngestBatch{
 		AdapterID: adapterID, AdapterVersion: adapterVersion, Initiative: mousa.InitiativePush, Form: mousa.FormItem,
-		CapturedAtUsec: capturedAtUsec, Sequence: sequence,
+		CapturedAtUsec: capturedAtUsec, Sequence: sequence, SourceReportedAtUsec: sourceReported,
 		Source: source, Observation: observation, Artifacts: []mousa.Artifact{artifact},
 	}
 	if err := store.ApplyIngest(ctx, batch); err != nil {

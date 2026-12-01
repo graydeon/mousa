@@ -70,10 +70,40 @@ Deletion is explicit; omission does not delete. Failed input retains its committ
 prefix and emits no success result. See the [input and recovery contract](CAPABILITIES.md)
 before upgrading an existing directory store or retaining sensitive material.
 
+### Bring memory from another tool
+
+The portable memory shape is one strict JSON object per line:
+
+```json
+{"text":"The harbor inspection is on Friday.","path":"projects/harbor","time":1764537600000000,"author":"example-adapter","origin_system":"markdown","origin_id":"notes/harbor.md"}
+```
+
+Required fields are `text`, `time`, `author`, `origin_system` and `origin_id`;
+`path` is optional; notes omitting it use `unsorted`, while documents keep their existing path default. `time` is integer Unix microseconds. Produce one in shell
+with `date +%s%6N`. `origin_system` is a lowercase ASCII adapter or tool name;
+`origin_id` is that system's stable record ID. Together they become the local
+item ID `origin_system/origin_id`, so repeat imports are idempotent and full
+document evidence already names their origin.
+
+Use document `sync --source` for mutable upstream records. The same line replayed
+unchanged is a no-op; different text under the same origin is a new revision in
+place; unchanged text with a different author or time is a provenance conflict.
+Document sync keeps the committed-prefix semantics above: correct a malformed
+stream and replay it.
+
+Use `notes import --source` for append-only memory. It creates immutable
+`mousa.note.v2` records whose `created_at_usec` is the source-reported `time`.
+That source time is part of the portable note identity; it never backdates the
+store's append-only log, receipt capture time, activation time or change order.
+A compact note date is therefore the record's creation/source date, not proof
+of when the note entered this store. The same origin with different text,
+author or time is rejected because notes never revise in place.
+
 A query prints one JSON object on one line by default. The object has `trail`,
 the ID of the recorded `mousa.trail.v1` record, and `passages` in packed order.
 Each passage has `path`, `kind`, and `text`. A note's `date` is its creation
-date; a document's `date` is when its current revision was activated. Updating
+date (the source record date for an imported portable note); a document's
+`date` is when its current revision was activated. Updating
 or restoring a revision records a fresh activation time, while a no-change
 re-sync or path-only move keeps the existing one. Dates use the local time zone
 of the CLI process and are omitted when the store has no activation proof.
@@ -331,9 +361,14 @@ up to 4,096, unmodified. Both forms preserve CRLF and BOM exactly.
 `notes export --source <id>` streams each canonical note record plus its exact
 text and current path as JSONL, opened read-only. After registering and allowing
 the same source in a new store, use `notes import --source ID < notes.jsonl`.
-Import preserves the record, exact text and path, rejects foreign sources or
-bad digests, is atomic, and treats identical imports as no-ops. If an imported citation's trail is
-absent, recall reports `citation_unverifiable`.
+The same command accepts exported notes and the portable memory shape above;
+do not mix their fields on one line. Export/import preserves the canonical record,
+exact text and path byte-identically, including `origin_system` and `origin_id`
+on `mousa.note.v2` records. Import rejects foreign sources, bad digests,
+conflicting origin items, malformed lines and oversized lines before writing,
+so it is atomic; identical imports are no-ops. If an imported citation's trail is
+absent, recall reports `citation_unverifiable`. Older binaries refuse v2 note and
+observation records rather than ignoring their lineage.
 
 When several allowed sources share BM25 statistics and every query text has a
 term that occurs in no allowed document, compact output adds

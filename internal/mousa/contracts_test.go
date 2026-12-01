@@ -106,7 +106,7 @@ func TestObservationValidationFailures(t *testing.T) {
 		code        ValidationCode
 		mutate      func(*Observation)
 	}{
-		{"wrong schema", "schema", ValidationCodeInvalidSchema, func(value *Observation) { value.Schema = "mousa.observation.v2" }},
+		{"wrong schema", "schema", ValidationCodeInvalidSchema, func(value *Observation) { value.Schema = "mousa.observation.v3" }},
 		{"zero ID", "id", ValidationCodeInvalidID, func(value *Observation) { value.ID = ObservationID{} }},
 		{"zero source ID", "source_id", ValidationCodeInvalidID, func(value *Observation) { value.SourceID = SourceID{} }},
 		{"empty external observation ID", "external_observation_id", ValidationCodeInvalidValue, func(value *Observation) { value.ExternalObservationID = "" }},

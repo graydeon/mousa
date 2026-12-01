@@ -870,6 +870,7 @@ func (s *nativeService) handleDocument(ctx context.Context, admission mousa.Requ
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
 	item := itemInput{ID: record.ID, Deleted: record.Deleted, Path: record.Path, Actor: admission.Principal}
+	item.Origin = record.Origin
 	if record.Text != nil {
 		item.Content = []byte(*record.Text)
 	}

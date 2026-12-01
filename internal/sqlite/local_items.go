@@ -66,6 +66,7 @@ func (store *Store) ApplyDocumentBatch(ctx context.Context, count int, apply fun
 type LocalItem struct {
 	RepresentationID   mousa.RepresentationID
 	Artifact           mousa.Artifact
+	Observation        mousa.Observation
 	Active             bool
 	SegmentationPolicy string
 	Path               string
@@ -123,6 +124,7 @@ func getLocalItem(ctx context.Context, q queryer, sourceID mousa.SourceID, itemI
 		return LocalItem{}, integrity("get local item", "representation belongs to another source")
 	}
 	item.Artifact = artifact
+	item.Observation = observation
 	if observation.ExternalObservationID != fmt.Sprintf("item/%s@%x", itemID, artifact.ContentSHA256) {
 		return LocalItem{}, integrity("get local item", "item identity disagrees with observation")
 	}

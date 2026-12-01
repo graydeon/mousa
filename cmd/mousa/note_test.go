@@ -548,3 +548,105 @@ func TestCLINotesImportRoundTrip(t *testing.T) {
 		t.Fatalf("rejected imports wrote notes: %v", counts)
 	}
 }
+
+func TestCLINotesImportB1RoundTrip(t *testing.T) {
+	run, _ := setup(t)
+	run.run(false, "access", "--source", "memory", "--create", "allow")
+	const input = `{"text":"Harbor memory came from elsewhere.","path":"memory/harbor","time":1000000000000,"author":"example-adapter","origin_system":"markdown","origin_id":"notes/harbor.md"}` + "\n"
+	_, imported := run.runInput(input, false, "notes", "import", "--source", "memory")
+	if imported["imported"] != float64(1) {
+		t.Fatalf("first B1 import report: %v", imported)
+	}
+	_, repeated := run.runInput(input, false, "notes", "import", "--source", "memory")
+	if repeated["imported"] != float64(0) {
+		t.Fatalf("repeated B1 import report: %v", repeated)
+	}
+	code, exported, stderr := run.runExitInput("", "notes", "export", "--source", "memory")
+	if code != 0 {
+		t.Fatalf("B1 notes export failed: %s", stderr)
+	}
+	var record map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(exported)), &record); err != nil {
+		t.Fatalf("exported B1 note is unreadable: %v", err)
+	}
+	if record["schema"] != "mousa.note.v2" || record["origin_system"] != "markdown" || record["origin_id"] != "notes/harbor.md" {
+		t.Fatalf("origin lineage missing from export: %v", record)
+	}
+	if record["created_at_usec"] != float64(1000000000000) || record["author"] != "example-adapter" || record["item_id"] != "markdown/notes/harbor.md" || record["path"] != "memory/harbor" {
+		t.Fatalf("exported B1 note lost source facts: %v", record)
+	}
+	recall := querySource(t, run, "memory", "harbor memory")
+	meta := noteHitMeta(t, noteHitByID(t, recall, record["id"].(string)))
+	if meta["origin_system"] != "markdown" || meta["origin_id"] != "notes/harbor.md" {
+		t.Fatalf("full note evidence lost origin lineage: %v", meta)
+	}
+
+	other, _ := setup(t)
+	other.run(false, "access", "--source", "memory", "--create", "allow")
+	other.runInput(exported, false, "notes", "import", "--source", "memory")
+	code, reexported, stderr := other.runExitInput("", "notes", "export", "--source", "memory")
+	if code != 0 || reexported != exported {
+		t.Fatalf("B1 export/re-import is not byte-identical: %q vs %q (%s)", reexported, exported, stderr)
+	}
+	other.run(false, "verify")
+
+	changed := strings.Replace(input, "Harbor memory came from elsewhere.", "Changed memory text.", 1)
+	stderrText, _ := run.runInput(changed, true, "notes", "import", "--source", "memory")
+	if !strings.Contains(stderrText, "different record") {
+		t.Fatalf("changed text under one origin was not a conflict: %q", stderrText)
+	}
+	if counts := memoryCounts(t, run.store); counts["notes"] != 1 {
+		t.Fatalf("rejected changed note wrote rows: %v", counts)
+	}
+}
+
+func TestCLINotesImportB1MalformedInputIsAtomic(t *testing.T) {
+	run, _ := setup(t)
+	run.run(false, "access", "--source", "memory", "--create", "allow")
+	valid := `{"text":"first harbor memory","time":1000000000000,"author":"example-adapter","origin_system":"markdown","origin_id":"one.md"}` + "\n"
+	for _, test := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"missing time", `{"text":"x","author":"a","origin_system":"markdown","origin_id":"x.md"}` + "\n", "time"},
+		{"mixed form", `{"schema":"mousa.note.v2","text":"x","time":1000000000000,"author":"a","origin_system":"markdown","origin_id":"x.md"}` + "\n", "schema"},
+		{"bad origin system", `{"text":"x","time":1000000000000,"author":"a","origin_system":"Markdown","origin_id":"x.md"}` + "\n", "origin_system"},
+		{"null author", `{"text":"x","time":1000000000000,"author":null,"origin_system":"markdown","origin_id":"x.md"}` + "\n", "author"},
+		{"malformed later line", valid + "{bad}\n", "line 2"},
+		{"duplicate field", `{"text":"x","time":1000000000000,"author":"a","origin_system":"markdown","origin_id":"x.md","origin_id":"y.md"}` + "\n", "duplicate"},
+		{"oversized later line", valid + `{"text":"` + strings.Repeat("x", maxItemRecordBytes) + `","time":1000000000000,"author":"a","origin_system":"markdown","origin_id":"big.md"}` + "\n", "exceeds"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fresh, _ := setup(t)
+			fresh.run(false, "access", "--source", "memory", "--create", "allow")
+			stderrText, _ := fresh.runInput(test.input, true, "notes", "import", "--source", "memory")
+			if !strings.Contains(stderrText, test.want) {
+				t.Fatalf("error %q does not contain %q", stderrText, test.want)
+			}
+			if counts := memoryCounts(t, fresh.store); counts["notes"] != 0 || counts["note_leaves"] != 0 || counts["local_items"] != 0 || counts["observations"] != 0 {
+				t.Fatalf("malformed import was partial: %v", counts)
+			}
+		})
+	}
+}
+
+func TestB1NoteSourceTimeDoesNotBackdateLogOrder(t *testing.T) {
+	run, _ := setup(t)
+	run.run(false, "access", "--source", "memory", "--create", "allow")
+	run.run(false, "remember", "--source", "memory", "Newer local memory.")
+	old := `{"text":"Years-old imported memory.","time":1000000000000,"author":"example-adapter","origin_system":"markdown","origin_id":"old.md"}` + "\n"
+	run.runInput(old, false, "notes", "import", "--source", "memory")
+	_, page := run.run(false, "changes", "--since", "0", "--source", "memory")
+	entries := page["changes"].([]any)
+	var items []string
+	for _, raw := range entries {
+		entry := raw.(map[string]any)
+		if entry["kind"] == "added" {
+			items = append(items, entry["item_id"].(string))
+		}
+	}
+	if len(items) != 2 || items[1] != "markdown/old.md" {
+		t.Fatalf("imported source time changed append-only ordering: %v", page)
+	}
+}

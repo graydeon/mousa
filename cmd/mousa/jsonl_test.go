@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -393,5 +394,142 @@ func TestDirectoryBatchReplayKeepsSequence(t *testing.T) {
 	_, status := run.run(false, "status", root)
 	if status["active_items"] != float64(2) {
 		t.Fatalf("wanted seed plus the committed prefix: %v", status)
+	}
+}
+
+func TestJSONLB1DocumentImportRevisesInPlace(t *testing.T) {
+	run, _ := setup(t)
+	const source = "pipeline/imported-memory"
+	first := `{"text":"Walruses remember the first harbor.","path":"memory/harbor","time":1000000000000,"author":"example-adapter","origin_system":"markdown","origin_id":"notes/harbor.md"}` + "\n"
+	report := jsonlSync(t, run, source, first)
+	if lenOf(report, "added") != 1 {
+		t.Fatalf("B1 document import did not add one item: %v", report)
+	}
+	found := querySource(t, run, source, "walruses")
+	if item := firstItem(t, found); item != "markdown/notes/harbor.md" {
+		t.Fatalf("B1 provenance item = %q", item)
+	}
+	replay := jsonlSync(t, run, source, first)
+	if lenOf(replay, "unchanged") != 1 || lenOf(replay, "updated") != 0 {
+		t.Fatalf("B1 replay was not unchanged: %v", replay)
+	}
+	changed := `{"text":"Ferrets remember the second harbor.","path":"memory/harbor","time":1000000000001,"author":"example-adapter","origin_system":"markdown","origin_id":"notes/harbor.md"}` + "\n"
+	update := jsonlSync(t, run, source, changed)
+	if lenOf(update, "updated") != 1 {
+		t.Fatalf("changed B1 text did not revise in place: %v", update)
+	}
+	if len(hits(querySource(t, run, source, "walruses"))) != 0 {
+		t.Fatalf("old imported revision still retrievable")
+	}
+	if item := firstItem(t, querySource(t, run, source, "ferrets")); item != "markdown/notes/harbor.md" {
+		t.Fatalf("changed revision lost stable provenance identity")
+	}
+
+	db := openRawStore(t, run.store)
+	rows, err := db.Query(`SELECT record_json FROM observations`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	schemas := map[string]bool{}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var observation map[string]any
+		if err := json.Unmarshal([]byte(raw), &observation); err != nil {
+			t.Fatal(err)
+		}
+		schemas[observation["schema"].(string)] = true
+		if observation["schema"] == "mousa.observation.v2" && (observation["origin_system"] != "markdown" || observation["origin_id"] != "notes/harbor.md" || observation["origin_author"] != "example-adapter") {
+			t.Fatalf("observation lost origin lineage: %v", observation)
+		}
+	}
+	if !schemas["mousa.observation.v2"] {
+		t.Fatalf("imported revisions did not use observation.v2: %v", schemas)
+	}
+	receiptRows, err := db.Query(`SELECT record_json FROM ingest_receipts`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiptRows.Close()
+	sourceTimes := map[float64]bool{}
+	for receiptRows.Next() {
+		var raw string
+		if err := receiptRows.Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var receipt map[string]any
+		if err := json.Unmarshal([]byte(raw), &receipt); err != nil {
+			t.Fatal(err)
+		}
+		if reported, ok := receipt["source_reported_at_usec"].(float64); ok {
+			sourceTimes[reported] = true
+			if captured := receipt["captured_at_usec"].(float64); captured <= reported {
+				t.Fatalf("source time became capture time: %v", receipt)
+			}
+		}
+	}
+	if !sourceTimes[1000000000000] || !sourceTimes[1000000000001] {
+		t.Fatalf("ingest receipts lost source-reported times: %v", sourceTimes)
+	}
+	run.run(false, "verify")
+}
+
+func TestJSONLB1SameTextWithChangedProvenanceConflicts(t *testing.T) {
+	run, _ := setup(t)
+	const source = "pipeline/import-conflict"
+	base := `{"text":"Harbor memory text.","time":1000000000000,"author":"example-adapter","origin_system":"markdown","origin_id":"note.md"}` + "\n"
+	jsonlSync(t, run, source, base)
+	for _, test := range []struct{ name, replacement, want string }{
+		{"time", "1000000000000", "1000000000001"},
+		{"author", "example-adapter", "other-adapter"},
+	} {
+		changed := strings.Replace(base, test.replacement, test.want, 1)
+		stderrText, _ := run.runInput(changed, true, "sync", "--source", source)
+		if !strings.Contains(stderrText, "provenance") {
+			t.Fatalf("%s change did not conflict as provenance: %q", test.name, stderrText)
+		}
+	}
+}
+
+func TestJSONLB1RejectsLegacyItemIDCollision(t *testing.T) {
+	run, _ := setup(t)
+	const source = "pipeline/import-collision"
+	jsonlSync(t, run, source, `{"id":"markdown/note.md","text":"Legacy harbor text."}`)
+	imported := `{"text":"Imported harbor text.","time":1000000000000,"author":"example-adapter","origin_system":"markdown","origin_id":"note.md"}` + "\n"
+	stderrText, _ := run.runInput(imported, true, "sync", "--source", source)
+	if !strings.Contains(stderrText, "legacy") && !strings.Contains(stderrText, "provenance") {
+		t.Fatalf("legacy collision was not rejected clearly: %q", stderrText)
+	}
+	if item := firstItem(t, querySource(t, run, source, "legacy")); item != "markdown/note.md" {
+		t.Fatalf("legacy item was overwritten: %v", item)
+	}
+}
+
+func TestJSONLB1MalformedRecordsAreRejectedBeforeApply(t *testing.T) {
+	run, _ := setup(t)
+	const source = "pipeline/import-invalid"
+	stderrText, _ := run.runInput(`{"text":"x","time":1000000000000,"author":"a","origin_system":"Markdown","origin_id":"x.md"}`+"\n", true, "sync", "--source", source)
+	if !strings.Contains(stderrText, "line 1") || !strings.Contains(stderrText, "origin_system") {
+		t.Fatalf("invalid B1 record error is unclear: %q", stderrText)
+	}
+	if counts := memoryCounts(t, run.store); counts["observations"] != 0 {
+		t.Fatalf("malformed B1 record was applied: %v", counts)
+	}
+}
+
+func TestJSONLLegacyRecordCannotOverwriteImportedMemory(t *testing.T) {
+	run, _ := setup(t)
+	const source = "pipeline/import-legacy-reverse"
+	imported := `{"text":"Imported harbor text.","time":1000000000000,"author":"example-adapter","origin_system":"markdown","origin_id":"note.md"}` + "\n"
+	jsonlSync(t, run, source, imported)
+	stderrText, _ := run.runInput(`{"id":"markdown/note.md","text":"Legacy overwrite."}`+"\n", true, "sync", "--source", source)
+	if !strings.Contains(stderrText, "provenance") {
+		t.Fatalf("legacy overwrite was not rejected as provenance: %q", stderrText)
+	}
+	if item := firstItem(t, querySource(t, run, source, "imported")); item != "markdown/note.md" {
+		t.Fatalf("legacy overwrite replaced imported memory: %v", item)
 	}
 }

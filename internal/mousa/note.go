@@ -19,12 +19,18 @@ type NoteEvidence struct {
 	CreatedAtUsec int64          `json:"created_at_usec"`
 	DerivedFrom   []NoteCitation `json:"derived_from"`
 	Origin        string         `json:"origin"`
+	OriginSystem  string         `json:"origin_system,omitempty"`
+	OriginID      string         `json:"origin_id,omitempty"`
 	Stale         []NoteStale    `json:"stale"`
 	SupersededBy  []SHA256       `json:"superseded_by,omitempty"`
 }
 
-// NoteSchema is the canonical schema/version of a durable note record.
-const NoteSchema = "mousa.note.v1"
+// NoteSchema is the canonical schema/version of a locally written durable note.
+// NoteSchemaV2 is the portable imported form carrying external origin lineage.
+const (
+	NoteSchema   = "mousa.note.v1"
+	NoteSchemaV2 = "mousa.note.v2"
+)
 
 // LogKindNote is the log kind of the immutable leaf written for every note.
 const LogKindNote = "note"
@@ -51,6 +57,8 @@ type Note struct {
 	Schema        string         `json:"schema"`
 	SourceID      SourceID       `json:"source_id"`
 	Supersedes    []SHA256       `json:"supersedes,omitempty"`
+	OriginSystem  string         `json:"origin_system,omitempty"`
+	OriginID      string         `json:"origin_id,omitempty"`
 }
 
 // MaxNoteSupersedes bounds one note's replacement edges; inputs over it are
@@ -89,6 +97,27 @@ func NewNote(sourceID SourceID, author string, contentSHA256 SHA256, createdAtUs
 	return note, nil
 }
 
+// NewImportedNote builds the deterministic portable note for one external
+// memory record. Its created time is the source-reported time; its item ID is
+// the stable origin pair rather than the content digest.
+func NewImportedNote(sourceID SourceID, author string, contentSHA256 SHA256, sourceAtUsec int64, originSystem, originID string) (Note, error) {
+	note := Note{
+		Schema: NoteSchemaV2, SourceID: sourceID, Author: author,
+		ContentSHA256: contentSHA256, CreatedAtUsec: sourceAtUsec,
+		DerivedFrom: []NoteCitation{}, ItemID: OriginItemID(originSystem, originID),
+		OriginSystem: originSystem, OriginID: originID,
+	}
+	digest, err := noteDigest(note)
+	if err != nil {
+		return Note{}, err
+	}
+	note.ID = digest
+	if err := note.Validate(); err != nil {
+		return Note{}, err
+	}
+	return note, nil
+}
+
 // noteDigest hashes the canonical record encoding with the id field omitted.
 func noteDigest(note Note) (SHA256, error) {
 	note.ID = SHA256{}
@@ -102,8 +131,17 @@ func noteDigest(note Note) (SHA256, error) {
 // Validate checks the stored form of a note: every citation must name its
 // segments explicitly, and the id must be the digest of the rest of the record.
 func (note Note) Validate() error {
-	if note.Schema != NoteSchema {
-		return newValidationError("schema", ValidationCodeInvalidValue, "must be "+NoteSchema, nil)
+	switch note.Schema {
+	case NoteSchema:
+		if note.OriginSystem != "" || note.OriginID != "" {
+			return newValidationError("origin_system", ValidationCodeInvalidValue, "must be empty in "+NoteSchema, nil)
+		}
+	case NoteSchemaV2:
+		if err := ValidateOriginPair(note.OriginSystem, note.OriginID); err != nil {
+			return err
+		}
+	default:
+		return newValidationError("schema", ValidationCodeInvalidValue, "must be "+NoteSchema+" or "+NoteSchemaV2, nil)
 	}
 	if err := validateIdentityInput("author", note.Author); err != nil {
 		return err
@@ -120,8 +158,14 @@ func (note Note) Validate() error {
 	if err := validateNoteCitations(note.DerivedFrom, true); err != nil {
 		return err
 	}
-	if note.ItemID != NoteItemID(note.ContentSHA256) {
-		return newValidationError("item_id", ValidationCodeInvalidValue, "must be the content digest", nil)
+	expectedItemID := NoteItemID(note.ContentSHA256)
+	itemRule := "must be the content digest"
+	if note.Schema == NoteSchemaV2 {
+		expectedItemID = OriginItemID(note.OriginSystem, note.OriginID)
+		itemRule = "must be origin_system/origin_id"
+	}
+	if note.ItemID != expectedItemID {
+		return newValidationError("item_id", ValidationCodeInvalidValue, itemRule, nil)
 	}
 	if note.SourceID == (SourceID{}) {
 		return newValidationError("source_id", ValidationCodeInvalidValue, "must not be zero", nil)

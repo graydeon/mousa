@@ -786,7 +786,8 @@ func queryNoteEvidence(ctx context.Context, q queryer, source mousa.SourceID, it
 	}
 	return &mousa.NoteEvidence{
 		ID: note.ID, Author: note.Author, CreatedAtUsec: note.CreatedAtUsec,
-		DerivedFrom: citations, Origin: origin, Stale: stale,
+		DerivedFrom: citations, Origin: origin, OriginSystem: note.OriginSystem, OriginID: note.OriginID,
+		Stale: stale,
 	}, nil
 }
 
