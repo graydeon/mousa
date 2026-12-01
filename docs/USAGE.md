@@ -72,7 +72,28 @@ before upgrading an existing directory store or retaining sensitive material.
 
 ### Bring memory from another tool
 
-The portable memory shape is one strict JSON object per line:
+A folder of Markdown notes, an Obsidian vault included, needs no adapter.
+Sync the folder:
+
+```sh
+./mousa -store local.sqlite sync --preview ~/notes
+./mousa -store local.sqlite sync --allow ~/notes
+./mousa -store local.sqlite query ~/notes 'harbor inspection'
+```
+
+Each note is a document whose item ID and default path are its path inside
+the folder, such as `daily/2026-11-30.md`; the source is the folder's
+absolute path. Run the same command again to pick up changes: unchanged notes
+stay as they are even if their timestamps moved, an edited note becomes a new
+revision of the same item, and a deleted note leaves search. Front matter,
+tags and `[[wiki links]]` stay in the text and are searchable as written.
+Hidden entries (`.obsidian`, `.trash`), attachments and other files outside
+`.md`, `.markdown`, `.txt` and `.rst` are skipped. Add `--exclude templates`
+or similar for folders you do not want searched, and repeat it on every
+sync. Moving the folder creates a new source. Directory sync writes the store
+directly, so stop `serve` first for a served store.
+
+For records from other tools, the portable memory shape is one strict JSON object per line:
 
 ```json
 {"text":"The harbor inspection is on Friday.","path":"projects/harbor","time":1764537600000000,"author":"example-adapter","origin_system":"markdown","origin_id":"notes/harbor.md"}
