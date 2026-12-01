@@ -279,7 +279,7 @@ is not overwritten. Portable memory objects cannot use `id` or `deleted`.
 ```jsonl
 {"id":"notes/review@draft","text":"The harbor inspection is scheduled for Friday."}
 {"id":"notes/withdrawn","deleted":true}
-{"text":"The harbor inspection is scheduled for Friday.","time":1764537600000000,"author":"example-adapter","origin_system":"markdown","origin_id":"notes/harbor.md"}
+{"text":"The harbor inspection is scheduled for Friday.","time":1764537600000000,"author":"example-adapter","origin_system":"example-notes","origin_id":"note-1842"}
 ```
 
 ```sh

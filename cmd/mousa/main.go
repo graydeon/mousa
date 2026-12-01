@@ -79,7 +79,7 @@ func main() {
 				os.Exit(1)
 			}
 		default:
-			fmt.Fprintf(os.Stderr, "mousa: a served store supports only query, remember, sync --source, move and recheck --trail --text; use -store for %s\n", command)
+			fmt.Fprintf(os.Stderr, "mousa: a served store supports only query, remember, sync --source or sync <dir>, move and recheck --trail --text; use -store for %s\n", command)
 			os.Exit(2)
 		}
 	}
@@ -142,6 +142,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `usage: mousa -store <path> <command> [args]
        mousa version
        mousa [-endpoint <url>] query|remember|sync|move --source <id>
+       mousa [-endpoint <url>] sync <dir>
        mousa [-endpoint <url>] recheck --trail TRAIL_ID --text
        mousa -store <path> agent add <name> --config <file>
        mousa verify --receipt FILE (--key PUBKEY [--store-id ID] | --against FILE)
@@ -203,9 +204,9 @@ commands:
   withdraw --source <id>     withdraw a JSONL source from retrieval (JSON)
   serve --config <file> [--listen 127.0.0.1:PORT] [--open-monitor]
                             own the store and serve it on loopback HTTP;
-                            query, remember and sync --source also run against
-                            a served store named by -endpoint, MOUSA_ENDPOINT
-                            or the client configuration
+                            query, remember, sync --source and sync <dir> also
+                            run against a served store named by -endpoint,
+                            MOUSA_ENDPOINT or the client configuration
   agent add NAME --config FILE [--token-file PATH]
                             mint a credential; no grants unless requested
                             --operator permits metadata-only monitor reads
@@ -263,8 +264,8 @@ func newCommandFlags(name string) *flag.FlagSet {
 }
 
 // syncCommand selects the input form: a directory root, or an explicit
-// external source ID with JSONL item records on stdin. With an endpoint
-// client only the --source form is available and --allow stays offline.
+// external source ID with JSONL item records on stdin. Served sync uses the
+// same two forms; --allow stays offline because grants are operator facts.
 func syncCommand(ctx context.Context, storePath string, client *nativeClient, args []string) error {
 	flags := newCommandFlags("sync")
 	sourceID := flags.String("source", "", "external source ID; reads JSONL item records from stdin instead of a directory")
@@ -280,22 +281,32 @@ func syncCommand(ctx context.Context, storePath string, client *nativeClient, ar
 	rest := flags.Args()
 	switch {
 	case client != nil:
-		if *sourceID == "" || len(rest) != 0 {
-			return usageError{"endpoint sync requires --source <external-id> with JSONL records on stdin; directory sync stays offline"}
-		}
 		if *allow {
 			return usageError{"--allow cannot be used with -endpoint; grant sources with offline access commands"}
 		}
-		directoryOption := false
-		flags.Visit(func(option *flag.Flag) {
-			if option.Name != "source" && option.Name != "segment-policy" && option.Name != "allow" {
-				directoryOption = true
+		if *sourceID != "" {
+			if len(rest) != 0 {
+				return usageError{"sync takes one directory argument, or --source <external-id> with JSONL records on stdin"}
 			}
-		})
-		if directoryOption {
-			return usageError{"directory selection flags cannot be used with --source"}
+			directoryOption := false
+			flags.Visit(func(option *flag.Flag) {
+				if option.Name != "source" && option.Name != "segment-policy" && option.Name != "allow" {
+					directoryOption = true
+				}
+			})
+			if directoryOption {
+				return usageError{"directory selection flags cannot be used with --source"}
+			}
+			return runSyncEndpoint(ctx, client, *sourceID, os.Stdin, *segmentPolicy)
 		}
-		return runSyncEndpoint(ctx, client, *sourceID, os.Stdin, *segmentPolicy)
+		if len(rest) != 1 {
+			return usageError{"endpoint sync takes one directory argument, or --source <external-id> with JSONL records on stdin"}
+		}
+		if options.Preview {
+			// Preview returns before the store is opened, so it never contacts the service.
+			return runSyncDirectory(ctx, "", rest[0], *options, *segmentPolicy, false)
+		}
+		return runSyncDirectoryEndpoint(ctx, client, rest[0], *options, *segmentPolicy)
 	case *sourceID == "" && len(rest) == 1:
 		return runSyncDirectory(ctx, storePath, rest[0], *options, *segmentPolicy, *allow)
 	case *sourceID != "" && len(rest) == 0:

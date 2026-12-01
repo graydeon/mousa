@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -374,6 +375,97 @@ func runSyncEndpoint(ctx context.Context, client *nativeClient, externalSourceID
 		return scanErr
 	}
 	result.TotalItems = committed
+	result.ElapsedSecs = time.Since(started).Seconds()
+	return emit(result)
+}
+
+// runSyncDirectoryEndpoint applies a directory selection through the document
+// endpoint, then deletes the source items the selection no longer names. The
+// local directory read happens once up front; a selection error sends nothing.
+func runSyncDirectoryEndpoint(ctx context.Context, client *nativeClient, root string, options directoryOptions, segmentPolicy string) error {
+	started := time.Now()
+	_, absolute, err := directorySource(root)
+	if err != nil {
+		return err
+	}
+	selection, err := selectDirectory(absolute, options)
+	if err != nil {
+		return err
+	}
+	result := syncResult{Source: absolute, Root: absolute, Input: inputDirectory, Skipped: selection.Skipped, SegmentPolicy: segmentPolicy}
+	type directorySyncRecord struct {
+		ID      string  `json:"id"`
+		Text    *string `json:"text,omitempty"`
+		Deleted bool    `json:"deleted,omitempty"`
+	}
+	committed := 0
+	fail := func(err error) error {
+		fmt.Fprintf(os.Stderr, "committed prefix: %d row(s)\n", committed)
+		return err
+	}
+	post := func(id string, raw json.RawMessage) error {
+		response, err := client.post(ctx, "/v1/documents", nativeDocument{
+			nativeLabels: nativeLabels{Client: client.metadata},
+			Directory:    absolute, Record: raw, SegmentPolicy: segmentPolicy,
+		})
+		if err != nil {
+			return fmt.Errorf("item %s: %w", id, err)
+		}
+		var applied nativeDocumentResult
+		if err := json.Unmarshal(response, &applied); err != nil {
+			return fmt.Errorf("item %s: endpoint document reply is unreadable: %w", id, err)
+		}
+		result.record(applied.Action, id)
+		result.StoreBytes = applied.StoreBytes
+		committed++
+		return nil
+	}
+	type preparedRecord struct {
+		id  string
+		raw json.RawMessage
+	}
+	selected := make(map[string]struct{}, len(selection.Items))
+	prepared := make([]preparedRecord, 0, len(selection.Items))
+	for _, item := range selection.Items {
+		selected[item.ID] = struct{}{}
+		text := string(item.content)
+		raw, err := json.Marshal(directorySyncRecord{ID: item.ID, Text: &text})
+		if err != nil {
+			return fail(fmt.Errorf("item %s: %w", item.ID, err))
+		}
+		if len(raw) > maxItemRecordBytes {
+			return fail(fmt.Errorf("item %s: served sync limits the encoded record to 1 MiB (lower --max-file-bytes or sync offline)", item.ID))
+		}
+		prepared = append(prepared, preparedRecord{id: item.ID, raw: raw})
+	}
+	for _, item := range prepared {
+		if err := post(item.id, item.raw); err != nil {
+			return fail(err)
+		}
+	}
+	response, err := client.get(ctx, "/v1/items?directory="+url.QueryEscape(absolute))
+	if err != nil {
+		return fail(err)
+	}
+	var listing struct {
+		Items []string `json:"items"`
+	}
+	if err := json.Unmarshal(response, &listing); err != nil {
+		return fail(fmt.Errorf("endpoint items reply is unreadable: %w", err))
+	}
+	for _, id := range listing.Items {
+		if _, exists := selected[id]; exists {
+			continue
+		}
+		raw, err := json.Marshal(directorySyncRecord{ID: id, Deleted: true})
+		if err != nil {
+			return fail(fmt.Errorf("item %s: %w", id, err))
+		}
+		if err := post(id, raw); err != nil {
+			return fail(err)
+		}
+	}
+	result.TotalItems = len(selection.Items)
 	result.ElapsedSecs = time.Since(started).Seconds()
 	return emit(result)
 }

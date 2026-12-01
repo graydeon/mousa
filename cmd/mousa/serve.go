@@ -182,6 +182,7 @@ func (s *nativeService) routes() http.Handler {
 	mux.HandleFunc("GET /v1/requests", s.requestHistory)
 	mux.HandleFunc("GET /v1/requests/{request_id}", s.requestDetail)
 	mux.HandleFunc("GET /v1/recheck/{trail_id}", s.recheckTrail)
+	mux.HandleFunc("GET /v1/items", s.directoryItems)
 	mux.HandleFunc("GET /v1/events", s.stageEvents)
 	installDashboard(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -672,6 +673,53 @@ func (s *nativeService) recheckTrail(w http.ResponseWriter, r *http.Request) {
 	_ = s.writeReply(w, http.StatusOK, requestID, result, nil)
 }
 
+func validServedDirectory(directory string) bool {
+	return filepath.IsAbs(directory) && filepath.Clean(directory) == directory
+}
+
+// directoryItems lists the active item IDs a writer can delete from one
+// directory source. It is a read like the other monitor reads: no request
+// record is written.
+func (s *nativeService) directoryItems(w http.ResponseWriter, r *http.Request) {
+	requestID := w.Header().Get("X-Mousa-Request-ID")
+	fail := func(status int, code string) {
+		_ = s.writeReply(w, status, requestID, nil, &nativeFailure{code: code})
+	}
+	principal, failure := s.authenticate(r)
+	if failure != nil {
+		fail(failure.status, failure.code)
+		return
+	}
+	directory := r.URL.Query().Get("directory")
+	if !validServedDirectory(directory) {
+		fail(http.StatusBadRequest, "invalid_request")
+		return
+	}
+	source, _, err := directorySource(directory)
+	if err != nil {
+		fail(http.StatusBadRequest, "invalid_request")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), nativeHandlerBound)
+	defer cancel()
+	items, err := s.store.WritableLocalItemIDs(ctx, principal.id, source.ID)
+	if err != nil {
+		if sqlite.IsCode(err, sqlite.CodeAccessDenied) || sqlite.IsCode(err, sqlite.CodeNotFound) {
+			fail(http.StatusForbidden, "source_denied")
+			return
+		}
+		fail(http.StatusInternalServerError, "internal")
+		return
+	}
+	if items == nil {
+		items = []string{}
+	}
+	_ = s.writeReply(w, http.StatusOK, requestID, struct {
+		SourceID mousa.SourceID `json:"source_id"`
+		Items    []string       `json:"items"`
+	}{SourceID: source.ID, Items: items}, nil)
+}
+
 // Request bodies are typed at the boundary. There is deliberately no caller,
 // request_id, or grant field a client can spoof.
 type nativeScope struct {
@@ -714,7 +762,8 @@ type nativeMoveResult struct {
 
 type nativeDocument struct {
 	nativeLabels
-	Source        string          `json:"source"`
+	Source        string          `json:"source,omitempty"`
+	Directory     string          `json:"directory,omitempty"`
 	Record        json.RawMessage `json:"record"`
 	SegmentPolicy string          `json:"segment_policy,omitempty"`
 }
@@ -851,7 +900,7 @@ func (s *nativeService) handleNote(ctx context.Context, admission mousa.RequestA
 }
 
 func (s *nativeService) handleDocument(ctx context.Context, admission mousa.RequestAdmission, store *sqlite.Store, request nativeDocument) (any, mousa.RequestState, error) {
-	if request.Source == "" || len(request.Record) == 0 || len(request.Record) > maxItemRecordBytes {
+	if (request.Source == "") == (request.Directory == "") || len(request.Record) == 0 || len(request.Record) > maxItemRecordBytes {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
 	policy := request.SegmentPolicy
@@ -861,12 +910,21 @@ func (s *nativeService) handleDocument(ctx context.Context, admission mousa.Requ
 	if policy != mousa.TextSegmentFixedV1 && policy != mousa.TextSegmentPassageV1 {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
-	source, err := streamSource(request.Source)
+	var source mousa.Source
+	var err error
+	if request.Directory != "" {
+		if !validServedDirectory(request.Directory) {
+			return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
+		}
+		source, _, err = directorySource(request.Directory)
+	} else {
+		source, err = streamSource(request.Source)
+	}
 	if err != nil {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
 	record, err := decodeItemRecord(request.Record)
-	if err != nil {
+	if err != nil || (request.Directory != "" && (record.Path != nil || record.Origin != nil)) {
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
 	item := itemInput{ID: record.ID, Deleted: record.Deleted, Path: record.Path, Actor: admission.Principal}

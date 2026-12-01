@@ -366,6 +366,53 @@ func removeRepresentationIndex(ctx context.Context, conn *sql.Conn, sourceID mou
 	return nil
 }
 
+// WritableLocalItemIDs lists the active item IDs of a document source whose
+// current path the principal may write. It applies the write checks of a
+// served document request, so a client can name exactly the items it could
+// delete: a denied, withdrawn, unknown or ungranted source is access denied.
+func (store *Store) WritableLocalItemIDs(ctx context.Context, principal string, source mousa.SourceID) ([]string, error) {
+	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, classify("begin writable item list", err)
+	}
+	defer tx.Rollback()
+	grants, err := currentGrants(ctx, tx, principal)
+	if err != nil {
+		return nil, err
+	}
+	if !grants.Write.allowsSource(source) {
+		return nil, deniedWritePath()
+	}
+	if err := requireAllowedSource(ctx, tx, source); err != nil {
+		return nil, err
+	}
+	if err := requireDocumentSource(ctx, tx, source); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT item_id, path FROM local_items WHERE source_id = ? AND active = 1 ORDER BY item_id`, source[:])
+	if err != nil {
+		return nil, classify("list writable items", err)
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var item, path string
+		if err := rows.Scan(&item, &path); err != nil {
+			return nil, classify("scan writable item", err)
+		}
+		if !validStoredPath(path, item) {
+			return nil, integrity("list writable items", "invalid item path projection")
+		}
+		if grants.Write.allowsPath(source, path) {
+			items = append(items, item)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classify("list writable items", err)
+	}
+	return items, nil
+}
+
 // LocalItemIDs returns active item identities, not historical observation identities.
 func (store *Store) LocalItemIDs(ctx context.Context, sourceID mousa.SourceID) ([]string, error) {
 	rows, err := store.db.QueryContext(ctx, `SELECT item_id FROM local_items WHERE source_id = ? AND active = 1 ORDER BY item_id`, sourceID[:])

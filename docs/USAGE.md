@@ -90,13 +90,19 @@ tags and `[[wiki links]]` stay in the text and are searchable as written.
 Hidden entries (`.obsidian`, `.trash`), attachments and other files outside
 `.md`, `.markdown`, `.txt` and `.rst` are skipped. Add `--exclude templates`
 or similar for folders you do not want searched, and repeat it on every
-sync. Moving the folder creates a new source. Directory sync writes the store
-directly, so stop `serve` first for a served store.
+sync. Moving the folder creates a new source.
+
+With a served store, run the same command without `-store`: `./mousa sync
+~/notes` sends each note to the running service, removes notes that are gone,
+and reports the same item IDs and actions. The service cannot allow a source,
+so allow a new folder once offline first, with `serve` stopped:
+`./mousa -store STORE sync --allow ~/notes`. `--preview`, `--include` and
+`--exclude` work the same; `--allow` is offline only.
 
 For records from other tools, the portable memory shape is one strict JSON object per line:
 
 ```json
-{"text":"The harbor inspection is on Friday.","path":"projects/harbor","time":1764537600000000,"author":"example-adapter","origin_system":"markdown","origin_id":"notes/harbor.md"}
+{"text":"The harbor inspection is on Friday.","path":"projects/harbor","time":1764537600000000,"author":"example-adapter","origin_system":"example-notes","origin_id":"note-1842"}
 ```
 
 Required fields are `text`, `time`, `author`, `origin_system` and `origin_id`;
@@ -637,7 +643,13 @@ object each with typed fields:
 
 - `/v1/query`: `{"scope":{"source"|"sources"|"collection"},"text","budget_bytes","limit"}`
 - `/v1/notes`: `{"scope":{"source"},"text","citations":[{"trail_id","segment_ids"}]}`
-- `/v1/documents`: `{"source","record":{"id","text"|"deleted"},"segment_policy"}`
+- `/v1/documents`: `{"source"|"directory","record":{"id","text"|"deleted"},"segment_policy"}`.
+  `directory` is a folder's absolute path and names the same source as
+  offline folder sync; its records carry only `id` with `text` or `deleted`.
+
+`GET /v1/items?directory=PATH` lists the active item IDs of a folder source
+that the caller may write. It answers `source_denied` for a source that is not
+allowed or not granted. Folder sync uses it to find removed files.
 
 Any request may add a `client` object (`harness`, `agent`, `model`, `run_id`).
 These are caller-reported labels recorded for the audit trail — never place
@@ -700,9 +712,10 @@ An agent in a sandbox needs two things from it: a connection to the loopback
 endpoint, and read access to the client configuration and its token source.
 A sandbox that blocks either one must be configured to allow it.
 
-A served store supports `query`, `remember`, `sync --source`, `move`, and
-`recheck --trail TRAIL_ID --text`; the sync
-form posts each JSONL line on stdin as one request. The HTTP envelope carries
+A served store supports `query`, `remember`, `sync --source`, `sync DIR`,
+`move`, and `recheck --trail TRAIL_ID --text`; `sync --source` posts each
+JSONL line on stdin as one request, and `sync DIR` posts one request per file,
+then one delete per removed file. The HTTP envelope carries
 the request ID; the CLI prints the result or a typed endpoint error with
 its request ID. If audit recording fails, `coverage_unavailable` indicates
 that the daemon cannot attest complete coverage. A transport failure means
