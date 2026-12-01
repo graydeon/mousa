@@ -357,28 +357,8 @@ func serveOperation[T nativeRequest](s *nativeService, operation mousa.RequestOp
 				fail(status, reply)
 			}
 		}
-		// When the in-flight bound is full, authenticate only (no body read)
-		// and record an evidence-free attempt. Writes wait up to
-		// nativeWriteWait for their own gate first.
-		if gate := s.enter(r.Context(), operation); gate != nil {
-			defer func() { <-gate }()
-		} else {
-			principal, failure := s.authenticate(r)
-			if failure != nil {
-				finishReceive(errRefused)
-				if !admit(false, "", mousa.ClientMetadata{}) {
-					return
-				}
-				terminal(mousa.RequestStateDenied, mousa.RequestErrorUnauthorized, http.StatusUnauthorized, "unauthorized")
-				return
-			}
-			finishReceive(nil)
-			if !admit(true, principal.id, mousa.ClientMetadata{}) {
-				return
-			}
-			terminal(mousa.RequestStateFailed, mousa.RequestErrorBusy, http.StatusServiceUnavailable, "busy")
-			return
-		}
+		// Authenticate before taking a slot, so a request without a valid
+		// token is refused at once and never waits at the write gate.
 		principal, failure := s.authenticate(r)
 		if failure != nil {
 			finishReceive(errRefused)
@@ -388,6 +368,19 @@ func serveOperation[T nativeRequest](s *nativeService, operation mousa.RequestOp
 			terminal(mousa.RequestStateDenied, mousa.RequestErrorUnauthorized, http.StatusUnauthorized, "unauthorized")
 			return
 		}
+		// When the in-flight bound is full, record an evidence-free attempt
+		// without reading the body. Writes wait up to nativeWriteWait for
+		// their own gate first.
+		gate := s.enter(r.Context(), operation)
+		if gate == nil {
+			finishReceive(nil)
+			if !admit(true, principal.id, mousa.ClientMetadata{}) {
+				return
+			}
+			terminal(mousa.RequestStateFailed, mousa.RequestErrorBusy, http.StatusServiceUnavailable, "busy")
+			return
+		}
+		defer func() { <-gate }()
 		r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 		body, err := io.ReadAll(r.Body)
 		if err != nil {

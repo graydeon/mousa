@@ -725,6 +725,42 @@ func TestServedWriteIsRefusedBusyPastTheWaitBound(t *testing.T) {
 	}
 }
 
+func TestServedWriteWithBadTokenIsRefusedBeforeTheGate(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		token string
+	}{
+		{name: "bad token", token: "token no principal has"},
+		{name: "missing token", token: ""},
+	} {
+		service, client := busyClient(t)
+		service.writes <- struct{}{}
+		unauthorizedClient := *client
+		unauthorizedClient.token = test.token
+		started := time.Now()
+		_, err := unauthorizedClient.post(t.Context(), "/v1/notes", nativeNote{Scope: nativeScope{Source: "memory"}, Text: "Walruses are refused before waiting."})
+		waited := time.Since(started)
+		var failure *nativeRequestError
+		if !errors.As(err, &failure) || failure.code != "unauthorized" {
+			t.Fatalf("%s: remember with the write gate held: %v, want unauthorized", test.name, err)
+		}
+		if waited >= time.Second {
+			t.Fatalf("%s: refused after %v, want under 1s", test.name, waited)
+		}
+		if failure.requestID == "" {
+			t.Fatalf("%s: unauthorized reply carried no request ID", test.name)
+		}
+		detail, err := service.store.RequestDetail(t.Context(), failure.requestID)
+		if err != nil {
+			t.Fatalf("%s: read refused request %s: %v", test.name, failure.requestID, err)
+		}
+		if detail.Admission.Operation != mousa.RequestOperationNote || detail.Admission.Authenticated || detail.Admission.Principal != "" ||
+			detail.Outcome.State != mousa.RequestStateDenied || detail.Outcome.ErrorCode != mousa.RequestErrorUnauthorized {
+			t.Fatalf("%s: unauthorized write recorded as %+v / %+v, want unauthenticated note denied unauthorized", test.name, detail.Admission, detail.Outcome)
+		}
+	}
+}
+
 func TestServedWriteRetriesBusyUntilTheGateFrees(t *testing.T) {
 	saved := nativeWriteWait
 	nativeWriteWait = 10 * time.Millisecond
