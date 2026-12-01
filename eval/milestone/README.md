@@ -11,6 +11,7 @@ python3 eval/milestone/harness.py Q.jsonl --cmd '<adapter command>'
 python3 eval/milestone/table.py NAME=R.json ... --questions Q.jsonl [NA.jsonl] [--corpora a,b]
 python3 eval/milestone/scale_probe.py --bin ./mousa --sizes 1000,10000,100000 --out P.json
 python3 eval/milestone/scale_probe.py --bin ./mousa --equality 2000 --out E.json
+python3 eval/milestone/served_probe.py --url http://127.0.0.1:18700 --tokens T.txt --workload W.jsonl --queriers 16 --out S.json [--once | --sync-input FILE --sync CMD...]
 go run ./eval/milestone/contention_probe -bin ./mousa -store S -source base -layout A|B -queries Q.txt -sync-source other -sync-file other.jsonl
 ```
 
@@ -19,4 +20,5 @@ go run ./eval/milestone/contention_probe -bin ./mousa -store S -source base -lay
 - `chunks.py` is the plain-FTS baseline: SQLite FTS5 BM25 over markup-stripped 450-token chunks.
 - `table.py` prints covered and answered per budget for all, tuning and held-out from saved reports.
 - `scale_probe.py` times open, ingest and query of the real binary on a synthetic corpus, checks trail equality before and after an unrelated sync, and emits corpora and queries for `contention_probe`.
+- `served_probe.py` replays JSONL `/v1/query` bodies against one `mousa serve` with persistent client connections, either for one pass or before and during a sync command, and writes client-side HTTP round-trip latency summaries.
 - `contention_probe` measures query latency with concurrent queriers during a real `mousa sync`, with the trail written inside the query's writer transaction (A) or in a short write next to a read transaction (B). Its header says how B stands in for the 2.1 design.
