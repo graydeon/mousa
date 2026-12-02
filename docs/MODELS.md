@@ -10,7 +10,7 @@ Mousa is lexical-only today. Bring-your-own models for the roles `generate`, `de
 - Latency is added model-stage latency or model-call latency, not total service latency, unless the row says otherwise. Several older runs measured p99 instead of p95; this page does not convert those values.
 - Size is the measured weight-file size for the tested artifact. It is not memory use.
 - Hardware and thread counts differ between runs. Do not compare latency across rows without checking those columns.
-- No hosted inference provider has been measured, so no provider price per call is measured. When model configuration ships, any server that speaks the standard shapes can be configured, untested.
+- One hosted model has a measured run: a write-time check through an OpenAI-compatible proxy, at about 0.000022 USD per pair (m1b-hosted-arm). When model configuration ships, any server that speaks the standard shapes can be configured, untested.
 
 ## Evals and the lexical baseline
 
@@ -44,6 +44,7 @@ Gemma's pooled call latency mixes serial private calls with public DolphinBench 
 |---|---|---:|---|---|---|---|---|---|
 | cross-encoder/nli-deberta-v3-xsmall, contradiction and mutual entailment | Local onnxruntime 1.32.0, ONNX fp32 | 284 MB | Xeon L5640, eight CPU threads, no GPU | Write-time check, 1,760 labelled pairs from 171 notes, 2-fold held-out: supersession P 0.13 R 0.06 (no-model word overlap P 0.24 R 0.39, AUC 0.50 vs 0.76); duplicates P 0.86 R 0.36 (no-model 1.00 / 1.00) | 608 / 1,350 ms per pair, both directions | no | 2026-12-01 | m1-write-time-checks |
 | Qwen2.5-1.5B-Instruct Q4_K_M, yes/no stale-note prompt | Local llama.cpp 9231, GGUF | 1.1 GB | Xeon L5640, eight CPU threads, no GPU | Same set: supersession P 0.17 R 0.05, AUC 0.54 vs no-model 0.76; supersedes vs compatible AUC 0.52 | 30,799 / 69,357 ms per pair | no | 2026-12-01 | m1-write-time-checks |
+| openai/gpt-oss-120b, yes/no stale-note prompt, plain answer | Hosted, OpenAI-compatible proxy routing across providers; reasoning effort low | 120B (hosted) | Hosted | Same set: supersession held-out P 0.30 (Wilson low 0.24) R 0.65, 0.69 false flags per write; no-model word overlap P 0.24 R 0.39. AUC 0.75 on the 152 of 715 pairs that returned logprobs (no-model 0.76) | 1,278 / 2,577 ms per pair | no | 2026-12-01 | m1b-hosted-arm |
 
 A no-model exact-restatement check (same word set as one of the top three lexical matches) caught all 33 duplicates in the m1 held-out set with no false flags. It is not built.
 
@@ -94,5 +95,5 @@ Every result on this page was measured in offline replay or an offline model pro
 ## Not yet tested
 
 - Write-time duplicate and supersession checks were measured on 2026-12-01 (m1-write-time-checks); no model passed. Jev is untested.
-- No hosted provider has a measured run.
+- One hosted model has a measured run, as a write-time check (m1b-hosted-arm); no hosted retrieval, rerank or generation run.
 - No bundled release model has a measured run.
