@@ -1,8 +1,8 @@
 # Releasing Mousa
 
-**Status: not yet done.** No Mousa release has been tagged or published. The
-proposed first tag is `v0.1.0-alpha.1`; that tag has not been created. This
-file records the procedure to follow when a first alpha release is approved.
+**Status:** `v0.1.0-alpha.1` was tagged and published as a GitHub pre-release on
+2026-11-30. The release workflow publishes every tag as a pre-release. This file records the
+procedure for each new release, how to install one, and how to reproduce its build.
 
 The release dry run is evidence only. It does not tag, upload, or publish
 anything by itself.
@@ -35,13 +35,13 @@ installs the pinned Python verifier dependencies from PyPI into a temporary
 virtual environment. Use the commit intended for release, with CI green for
 that commit.
 
-Set the two release values before running the commands. This is the proposed
-first alpha version, not evidence that it exists:
+Set the two release values before running the commands. The version is the new
+tag, which must not exist yet:
 
 ```sh
 set -eu
 source_commit=0000000000000000000000000000000000000000  # replace with the full commit
-version=v0.1.0-alpha.1
+version=vX.Y.Z-alpha.N  # replace with the new tag
 ```
 
 Check out exactly that commit in a clean tree:
