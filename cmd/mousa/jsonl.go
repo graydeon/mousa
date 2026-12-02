@@ -309,7 +309,7 @@ func runSyncJSONL(ctx context.Context, storePath, externalSourceID string, input
 	flush := func() error {
 		batch := pending
 		pending = pending[:0]
-		n, err := applyItemBatch(ctx, store, source, batch, nil, segmentPolicy, &result)
+		n, err := applyItemBatch(ctx, store, source, batch, segmentPolicy, &result)
 		if err != nil {
 			id := batch[n].ID
 			return recordError{Line: lineOf[id], Err: fmt.Errorf("item %q: %w", id, err)}

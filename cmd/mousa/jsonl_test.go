@@ -376,11 +376,9 @@ func TestJSONLLineLimitRetainsCommittedPrefix(t *testing.T) {
 	}
 }
 
-// A directory sync numbers its items. When an item fails, the prefix before
-// it is applied again and must keep its original sequence numbers; a replay
-// that numbered on from the failed attempt would leave a gap the store
-// refuses, losing the prefix.
-func TestDirectoryBatchReplayKeepsSequence(t *testing.T) {
+// When an item in a directory batch fails, the prefix before it is applied
+// again inside the same transaction and stays committed.
+func TestDirectoryBatchReplayKeepsPrefix(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "seed.md", "original harbor plan")
 	run.run(false, "sync", "--allow", root)

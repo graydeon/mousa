@@ -910,7 +910,7 @@ func (s *nativeService) handleNote(ctx context.Context, admission mousa.RequestA
 	text := []byte(request.Text)
 	note, created, err := store.RememberAdmitted(ctx, source.ID, text, request.Citations, request.Supersedes, request.Path, admission,
 		func(scoped *sqlite.Store, itemID string, createdAtUsec int64) error {
-			_, err := applyItem(ctx, scoped, source, itemInput{ID: itemID, Content: text, Captured: createdAtUsec, Path: request.Path, Actor: admission.Principal}, nil, mousa.TextSegmentNoteV1)
+			_, err := applyItem(ctx, scoped, source, itemInput{ID: itemID, Content: text, Captured: createdAtUsec, Path: request.Path, Actor: admission.Principal}, mousa.TextSegmentNoteV1)
 			return err
 		})
 	if err != nil {
@@ -958,7 +958,7 @@ func (s *nativeService) handleDocument(ctx context.Context, admission mousa.Requ
 	}
 	result := nativeDocumentResult{SourceID: source.ID, ItemID: record.ID}
 	committed, err := store.ApplyRequestDocument(ctx, admission, source.ID, record.ID, record.Path, func(scoped *sqlite.Store) (string, error) {
-		action, err := applyItem(ctx, scoped, source, item, nil, policy)
+		action, err := applyItem(ctx, scoped, source, item, policy)
 		if err != nil {
 			return "", err
 		}

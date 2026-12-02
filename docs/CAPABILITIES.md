@@ -297,7 +297,7 @@ Limits per invocation:
 Unknown fields, duplicate JSON keys, null values, invalid UTF-8, unpaired Unicode
 surrogates, trailing JSON values, and repeated item IDs within one invocation are
 errors. Blank lines are ignored. Record order is not item identity or delivery
-sequence evidence. Omission from a JSONL stream never deletes an item; send an
+sequence evidence. File order in a synced folder is not sequence evidence either. Omission from a JSONL stream never deletes an item; send an
 explicit tombstone.
 
 On malformed input or an exceeded limit, the command exits 1, identifies the failure

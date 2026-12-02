@@ -119,7 +119,7 @@ func rememberCommand(ctx context.Context, storePath string, client *nativeClient
 // locates a new note; a repeat keeps the stored one.
 func rememberNote(ctx context.Context, store *sqlite.Store, source mousa.Source, author string, text []byte, citations []mousa.NoteCitation, supersedes []mousa.SHA256, permittedSources map[mousa.SourceID]bool, path *string) (mousa.Note, error) {
 	return store.Remember(ctx, source.ID, author, text, citations, supersedes, permittedSources, func(scoped *sqlite.Store, itemID string, createdAtUsec int64) error {
-		_, err := applyItem(ctx, scoped, source, itemInput{ID: itemID, Content: text, Captured: createdAtUsec, Path: path}, nil, mousa.TextSegmentNoteV1)
+		_, err := applyItem(ctx, scoped, source, itemInput{ID: itemID, Content: text, Captured: createdAtUsec, Path: path}, mousa.TextSegmentNoteV1)
 		return err
 	})
 }
@@ -276,7 +276,7 @@ func runNotesImport(ctx context.Context, storePath string, source mousa.Source) 
 		if exported.Schema == mousa.NoteSchemaV2 {
 			captured = 0
 		}
-		_, err := applyItem(ctx, scoped, source, itemInput{ID: exported.ItemID, Content: []byte(exported.Text), Captured: captured, Path: path}, nil, mousa.TextSegmentNoteV1)
+		_, err := applyItem(ctx, scoped, source, itemInput{ID: exported.ItemID, Content: []byte(exported.Text), Captured: captured, Path: path}, mousa.TextSegmentNoteV1)
 		return err
 	})
 	if err != nil {

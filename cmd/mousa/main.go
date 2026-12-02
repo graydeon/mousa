@@ -428,33 +428,13 @@ const (
 	actionAbsent    = "absent"
 )
 
-func applyItemBatch(ctx context.Context, store *sqlite.Store, source mousa.Source, items []itemInput, sequence *uint64, policy string, result *syncResult) (int, error) {
+func applyItemBatch(ctx context.Context, store *sqlite.Store, source mousa.Source, items []itemInput, policy string, result *syncResult) (int, error) {
 	actions := make([]string, len(items))
-	// Each item's sequence is fixed up front, so a replayed prefix gets the
-	// same numbers.
-	var sequences []uint64
-	if sequence != nil {
-		sequences = make([]uint64, len(items))
-		next := *sequence
-		for i, item := range items {
-			if !item.Deleted {
-				next++
-			}
-			sequences[i] = next
-		}
-	}
 	completed, err := store.ApplyDocumentBatch(ctx, len(items), func(scoped *sqlite.Store, i int) error {
-		var itemSequence *uint64
-		if sequence != nil {
-			itemSequence = &sequences[i]
-		}
-		action, err := applyItem(ctx, scoped, source, items[i], itemSequence, policy)
+		action, err := applyItem(ctx, scoped, source, items[i], policy)
 		actions[i] = action
 		return err
 	})
-	if sequence != nil && completed > 0 {
-		*sequence = sequences[completed-1]
-	}
 	for i := range completed {
 		result.record(actions[i], items[i].ID)
 	}
@@ -463,7 +443,7 @@ func applyItemBatch(ctx context.Context, store *sqlite.Store, source mousa.Sourc
 
 // applyItem compares raw-content identity with the explicitly active revision.
 // Canonical history may be prepared independently; index activation is atomic.
-func applyItem(ctx context.Context, store *sqlite.Store, source mousa.Source, input itemInput, sequence *uint64, segmentPolicy string) (string, error) {
+func applyItem(ctx context.Context, store *sqlite.Store, source mousa.Source, input itemInput, segmentPolicy string) (string, error) {
 	if input.Deleted {
 		if input.Path != nil {
 			return "", usageError{"a deleted item cannot name a path"}
@@ -507,7 +487,7 @@ func applyItem(ctx context.Context, store *sqlite.Store, source mousa.Source, in
 		}
 		return actionUnchanged, nil
 	}
-	return ingestRevision(ctx, store, source, input, digest, sequence, segmentPolicy)
+	return ingestRevision(ctx, store, source, input, digest, segmentPolicy)
 }
 
 // checkImportedItemProvenance keeps imported memory lineage explicit. A
@@ -539,7 +519,7 @@ func checkImportedItemProvenance(ctx context.Context, store *sqlite.Store, input
 
 // ingestRevision reuses accepted delivery evidence when restoring old content.
 // Partial preparation is immutable and can be retried without changing activation.
-func ingestRevision(ctx context.Context, store *sqlite.Store, source mousa.Source, input itemInput, digest mousa.SHA256, sequence *uint64, segmentPolicy string) (string, error) {
+func ingestRevision(ctx context.Context, store *sqlite.Store, source mousa.Source, input itemInput, digest mousa.SHA256, segmentPolicy string) (string, error) {
 	observationID, err := itemRevisionObservationID(source, input.ID, digest)
 	if err != nil {
 		return "", err
@@ -552,6 +532,9 @@ func ingestRevision(ctx context.Context, store *sqlite.Store, source mousa.Sourc
 	if capturedAtUsec <= 0 {
 		capturedAtUsec = time.Now().UnixMicro()
 	}
+	// No input path has a delivery sequence; only a receipt accepted earlier,
+	// possibly numbered by an older binary, carries one.
+	var sequence *uint64
 	if accepted, err := store.GetIngestReceipt(ctx, observationID); err == nil {
 		capturedAtUsec, sequence = accepted.CapturedAtUsec, accepted.Sequence
 	} else if !sqlite.IsCode(err, sqlite.CodeNotFound) {
@@ -702,11 +685,10 @@ func runSyncDirectory(ctx context.Context, storePath, root string, options direc
 		return err
 	}
 	result := syncResult{Source: absolute, Root: absolute, Input: inputDirectory, Skipped: selection.Skipped, SegmentPolicy: segmentPolicy}
-	var sequence uint64
 	selected := make(map[string]struct{}, len(selection.Items))
 	pending := make([]itemInput, 0, syncBatchItems)
 	flush := func() error {
-		n, err := applyItemBatch(ctx, store, source, pending, &sequence, segmentPolicy, &result)
+		n, err := applyItemBatch(ctx, store, source, pending, segmentPolicy, &result)
 		if err != nil {
 			return fmt.Errorf("item %s: %w", pending[n].ID, err)
 		}
