@@ -42,7 +42,10 @@ Gemma's pooled call latency mixes serial private calls with public DolphinBench 
 
 | Model | Provider / runtime | Size | Hardware | Result against lexical | Latency p50 / p95 | Kept | Date | Run |
 |---|---|---:|---|---|---|---|---|---|
-| none measured | none measured | not measured | not measured | not measured | not measured | no | not measured | none |
+| cross-encoder/nli-deberta-v3-xsmall, contradiction and mutual entailment | Local onnxruntime 1.32.0, ONNX fp32 | 284 MB | Xeon L5640, eight CPU threads, no GPU | Write-time check, 1,760 labelled pairs from 171 notes, 2-fold held-out: supersession P 0.13 R 0.06 (no-model word overlap P 0.24 R 0.39, AUC 0.50 vs 0.76); duplicates P 0.86 R 0.36 (no-model 1.00 / 1.00) | 608 / 1,350 ms per pair, both directions | no | 2026-12-01 | m1-write-time-checks |
+| Qwen2.5-1.5B-Instruct Q4_K_M, yes/no stale-note prompt | Local llama.cpp 9231, GGUF | 1.1 GB | Xeon L5640, eight CPU threads, no GPU | Same set: supersession P 0.17 R 0.05, AUC 0.54 vs no-model 0.76; supersedes vs compatible AUC 0.52 | 30,799 / 69,357 ms per pair | no | 2026-12-01 | m1-write-time-checks |
+
+A no-model exact-restatement check (same word set as one of the top three lexical matches) caught all 33 duplicates in the m1 held-out set with no false flags. It is not built.
 
 ## `embed`: vector retrieval and hybrid retrieval
 
@@ -90,7 +93,6 @@ Every result on this page was measured in offline replay or an offline model pro
 
 ## Not yet tested
 
-- No write-time contradiction or supersession check has a measured run.
-- No `decide` endpoint has a measured run. Jev is untested.
+- Write-time duplicate and supersession checks were measured on 2026-12-01 (m1-write-time-checks); no model passed. Jev is untested.
 - No hosted provider has a measured run.
 - No bundled release model has a measured run.
