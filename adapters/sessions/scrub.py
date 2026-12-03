@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Metadata-preserving secret scrubber: stdin/stdout filter plus scrub(text)."""
+import math
+import re
+import sys
+
+PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN ((?:RSA |EC |DSA |ENCRYPTED |OPENSSH |PGP )?PRIVATE KEY(?: BLOCK)?)-----.*?"
+    r"-----END \1-----",
+    re.DOTALL,
+)
+SLACK_WEBHOOK_RE = re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+")
+URL_USERINFO_RE = re.compile(r"\b([a-z][a-z0-9+.-]*://)([^\s/@:]+):([^\s/@]+)@", re.IGNORECASE)
+AUTH_HEADER_RE = re.compile(r"^([ \t]*Authorization\s*:\s*)[^\r\n]+", re.IGNORECASE | re.MULTILINE)
+AUTH_JSON_RE = re.compile(r"(?i)([\"']Authorization[\"']\s*:\s*[\"'])[^\"'\r\n]+([\"'])")
+BEARER_RE = re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
+CURL_USER_RE = re.compile(r"(?i)(\bcurl\b[^\r\n]*?\s-u\s+)(?!\[REDACTED:)[^\s]+")
+
+KEY = r"(?:password|passwd|pwd|secret|token|token[_-]?id|api[_-]?key|access[_-]?key|client[_-]?secret)"
+ASSIGNMENT_RE = re.compile(
+    rf"(?P<prefix>[\"']?{KEY}[\"']?\s*[:=]\s*)"
+    rf"(?:\"(?P<double>[^\"\r\n]+)\"|'(?P<single>[^'\r\n]+)'|(?P<bare>[^\s\"',}}\]\r\n]+))",
+    re.IGNORECASE,
+)
+CLI_SECRET_RE = re.compile(rf"(--{KEY})(\s+)((?!--)\S+)", re.IGNORECASE)
+SHELL_SECRET_RE = re.compile(
+    r"\b([A-Za-z_]*(?:AUTH|TOKEN|SECRET|PASS|KEY)[A-Za-z_]*=)(['\"]?)(?!\[REDACTED:)[^'\"\s]{8,}",
+    re.IGNORECASE,
+)
+JWT_LIKE_RE = re.compile(r"eyJ[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]*)*")
+
+TOKEN_PATTERNS = [
+    ("openai-key", re.compile(r"\b(?:sk-ant|sk-proj|sk)-[A-Za-z0-9_-]{10,}\b")),
+    ("github-token", re.compile(r"\b(?:ghp|gho|ghs|ghu)_[A-Za-z0-9_]{10,}\b")),
+    ("github-token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{10,}\b")),
+    ("gitlab-token", re.compile(r"\bglpat-[A-Za-z0-9_-]{10,}\b")),
+    ("slack-token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
+    ("aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
+    ("google-api-key", re.compile(r"\bAIza[A-Za-z0-9_-]{10,}\b")),
+    ("huggingface-token", re.compile(r"\bhf_[A-Za-z0-9]{10,}\b")),
+    ("groq-api-key", re.compile(r"\bgsk_[A-Za-z0-9]{10,}\b")),
+    ("tailscale-key", re.compile(r"\btskey-[A-Za-z0-9-]{10,}\b")),
+    ("npm-token", re.compile(r"\bnpm_[A-Za-z0-9]{10,}\b")),
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")),
+    ("stripe-key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{10,}\b")),
+]
+
+TOKENISH_RE = re.compile(r"(?<![A-Za-z0-9+=_-])[A-Za-z0-9+=_-]{40,}(?![A-Za-z0-9+=_-])")
+HEX_RE = re.compile(r"[0-9a-fA-F]+\Z")
+
+
+def shannon_entropy(value):
+    counts = {}
+    for char in value:
+        counts[char] = counts.get(char, 0) + 1
+    length = len(value)
+    return -sum((count / length) * math.log2(count / length) for count in counts.values())
+
+
+def _replace_match(pattern, repl, text, count):
+    text, made = pattern.subn(repl, text)
+    return text, count + made
+
+
+def _assignment_repl(match):
+    redacted = "[REDACTED:assignment]"
+    if match.group("double") is not None:
+        return match.group("prefix") + '"' + redacted + '"'
+    if match.group("single") is not None:
+        return match.group("prefix") + "'" + redacted + "'"
+    return match.group("prefix") + redacted
+
+
+def _entropy_redactions(text, count):
+    def repl(match):
+        nonlocal count
+        value = match.group(0)
+        if HEX_RE.fullmatch(value):
+            if len(value) >= 48:
+                count += 1
+                return "[REDACTED:hex]"
+            return value
+        if shannon_entropy(value) > 4.0:
+            count += 1
+            return "[REDACTED:high-entropy]"
+        return value
+
+    return TOKENISH_RE.sub(repl, text), count
+
+
+def scrub(text):
+    """Return (scrubbed_text, number_of_replacements)."""
+    count = 0
+    text, count = _replace_match(PRIVATE_KEY_RE, "[REDACTED:private-key]", text, count)
+    text, count = _replace_match(SLACK_WEBHOOK_RE, "[REDACTED:slack-webhook]", text, count)
+    text, count = _replace_match(URL_USERINFO_RE, r"\1\2:[REDACTED:url-password]@", text, count)
+    text, count = _replace_match(AUTH_JSON_RE, r"\1[REDACTED:authorization]\2", text, count)
+    text, count = _replace_match(AUTH_HEADER_RE, r"\1[REDACTED:authorization]", text, count)
+    text, count = _replace_match(BEARER_RE, r"\1[REDACTED:bearer-token]", text, count)
+    text, count = _replace_match(CURL_USER_RE, r"\1[REDACTED:curl-user]", text, count)
+    text, count = _replace_match(CLI_SECRET_RE, r"\1\2[REDACTED:assignment]", text, count)
+    text, count = _replace_match(ASSIGNMENT_RE, _assignment_repl, text, count)
+    for kind, pattern in TOKEN_PATTERNS:
+        text, count = _replace_match(pattern, f"[REDACTED:{kind}]", text, count)
+    text, count = _replace_match(SHELL_SECRET_RE, r"\1\2[REDACTED:assign]", text, count)
+    text, count = _replace_match(JWT_LIKE_RE, "[REDACTED:jwt]", text, count)
+    text, count = _entropy_redactions(text, count)
+    return text, count
+
+
+def main():
+    scrubbed, _ = scrub(sys.stdin.read())
+    sys.stdout.write(scrubbed)
+
+
+if __name__ == "__main__":
+    main()
