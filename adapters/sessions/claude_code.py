@@ -89,6 +89,42 @@ def tool_call_text(name, tool_input):
     return f"{name}: " + " ".join(argument.split())[:500]
 
 
+# Leading tags Claude Code puts on lines it writes itself into the user's turn.
+# Only used when a line carries neither turnOrigin nor promptSource (older versions).
+HARNESS_TAGS = ("task-notification", "system-reminder", "scheduled-task", "local-command-stdout",
+                "local-command-stderr", "local-command-caveat", "bash-stdout", "bash-stderr")
+
+
+def user_author(entry, text):
+    """Who wrote a user-role line: user, parent-agent, sdk or harness:<kind>.
+
+    Decided from the line's own fields; the leading tag only when it has none.
+    """
+    if entry.get("isSidechain") is True:
+        return "parent-agent"  # in a subagent file the "user" is the agent that called it
+    origin = entry.get("turnOrigin")
+    if isinstance(origin, str) and origin:
+        if origin == "human":
+            return "user"
+        if origin == "sdk":
+            return "sdk"
+        return "harness:" + origin.replace("_", "-")
+    if entry.get("promptSource") == "system":
+        return "harness:system"
+    tag = re.match(r"<([a-z-]+)", text)
+    if tag and tag.group(1) in HARNESS_TAGS:
+        return "harness:" + tag.group(1)
+    return "user"
+
+
+def assistant_author(message):
+    """The model id from the line, harness:synthetic for messages Claude Code made itself."""
+    model = message.get("model")
+    if model == "<synthetic>":
+        return "harness:synthetic"
+    return model if isinstance(model, str) and model else "assistant"
+
+
 def texts_of_line(entry, tool_calls):
     """(id suffix, author, text) for each record one session line gives."""
     kind = entry.get("type")
@@ -98,18 +134,31 @@ def texts_of_line(entry, tool_calls):
     if entry.get("isMeta") or entry.get("isCompactSummary"):
         return
     text = text_of(message.get("content"))
+    author = user_author(entry, text) if kind == "user" else assistant_author(message)
     if text and entry.get("uuid"):
-        yield entry["uuid"], kind, text
+        yield entry["uuid"], author, text
     if tool_calls and kind == "assistant" and isinstance(message.get("content"), list):
         for block in message["content"]:
             if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id"):
-                yield block["id"], "assistant", tool_call_text(block.get("name"), block.get("input"))
+                yield block["id"], author, tool_call_text(block.get("name"), block.get("input"))
+
+
+def sent_bytes(line):
+    """Bytes the line takes as Mousa sends it to a served store.
+
+    The served client re-encodes each line with Go's encoder, which writes <, > and &
+    as 6-byte \\u003c escapes and U+2028/U+2029 as 6 bytes instead of 3, and the
+    server applies the 1 MiB limit to that form. Fitting this size fits both paths.
+    """
+    html = line.count("<") + line.count(">") + line.count("&")
+    separators = line.count("\u2028") + line.count("\u2029")
+    return len(line.encode()) + 5 * html + 3 * separators
 
 
 def fit_line(record):
     """The record as one JSON line, its text cut to fit Mousa's line limit. Returns (line, was_cut)."""
     line = json.dumps(record, ensure_ascii=False)
-    if len(line.encode()) <= MAX_LINE_BYTES:
+    if sent_bytes(line) <= MAX_LINE_BYTES:
         return line, False
     text = record["text"]
     total = len(text.encode())
@@ -119,7 +168,7 @@ def fit_line(record):
         kept_text = text[:keep]
         record["text"] = kept_text + CUT_MARKER.format(kept=len(kept_text.encode()), total=total)
         line = json.dumps(record, ensure_ascii=False)
-        overshoot = len(line.encode()) - MAX_LINE_BYTES
+        overshoot = sent_bytes(line) - MAX_LINE_BYTES
         if overshoot <= 0:
             return line, True
         keep -= max(overshoot // 6, 1)

@@ -4,11 +4,16 @@ These scripts turn Claude Code session files into portable memory JSONL (one JSO
 
 ## Run
 
-From the repo root, replace `STORE` with your Mousa store path. Add `--tool-calls` after `~/.claude/projects` to include a short record for each tool call.
+From the repo root, run this in Bash and replace `STORE` with your Mousa store path. Add `--tool-calls` after `~/.claude/projects` to include a short record for each tool call.
 
-```sh
-python3 adapters/sessions/claude_code.py ~/.claude/projects | python3 adapters/sessions/sync_batches.py -- mousa -store STORE sync --source sessions --allow
+```bash
+set -o pipefail
+python3 adapters/sessions/claude_code.py ~/.claude/projects \
+  | python3 adapters/sessions/sync_batches.py -- mousa -store STORE sync --source sessions --allow
 ```
+
+With `pipefail`, the pipeline exits nonzero if either script fails; a partial run is safe to repeat because records already written replay as unchanged.
+For a served store, allow the source once offline with the server stopped (`mousa -store STORE access --source sessions --create allow`), then use `mousa -endpoint URL sync --source sessions` in place of `mousa -store STORE sync --source sessions --allow`; the server has no allow option. It sends one request per record, and each request is recorded, so a served rerun writes no items but still adds about 1 KB of request log per record.
 
 ## Records
 
@@ -18,7 +23,12 @@ Each record holds scrubbed `text` and these fields:
 - `origin_id`: the relative file name without `.jsonl`, followed by the message UUID or tool call ID. It keeps the exact names.
 - `path`: the lowercased label shown in query hits, not the exact file name.
 - `time`: the session timestamp in Unix microseconds.
-- `author`: `user` or `assistant`.
+- `author`: who produced the line, based on fields in the session file:
+  `user` (a person typed it; `turnOrigin` is `human`), `parent-agent` (a prompt to a subagent; `isSidechain`),
+  `harness:<kind>` (Claude Code injected a task notification, scheduled task, host-synthetic turn, system reminder, or local command output; determined by `turnOrigin`, `promptSource: system`, or the leading tag if neither field is present),
+  or `sdk` (a program sent the turn through the SDK). For assistant lines, use the model ID from `message.model` (`harness:synthetic` for `<synthetic>`, `assistant` if absent).
+
+Keep the author rule fixed once a store holds these items: Mousa treats the same text with a different author as a conflict.
 
 ## Find the raw line
 
@@ -38,6 +48,7 @@ Tool results live on later lines in the same file.
 The adapter leaves out tool results, meta lines, and compaction summaries.
 If a JSONL record exceeds Mousa's 1 MiB line limit, the adapter shortens its text and adds `[cut by adapter: ...]`.
 It reports malformed lines on stderr, counts them, and continues reading the file.
+A resumed session copies earlier lines into the new session file; those lines (about 1,300 in one real install) become separate items, one per file.
 
 ## Add and test an adapter
 

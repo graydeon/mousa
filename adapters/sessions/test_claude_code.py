@@ -36,7 +36,7 @@ def assistant_line(uuid, timestamp, content, session="sess-1", **extra):
         "uuid": uuid,
         "sessionId": session,
         "timestamp": timestamp,
-        "message": {"role": "assistant", "model": "m", "content": content},
+        "message": {"role": "assistant", "model": "model-a", "content": content},
     }
     row.update(extra)
     return row
@@ -143,7 +143,7 @@ class ClaudeCodeAdapterTests(unittest.TestCase):
                     "proj-a/sess-1",
                     "a-1",
                     TS_ASSISTANT,
-                    "assistant",
+                    "model-a",
                 ),
                 expect_record(
                     "Follow-up one.\n\nFollow-up two.",
@@ -161,11 +161,48 @@ class ClaudeCodeAdapterTests(unittest.TestCase):
 
             proc, records, summary = run_adapter(root, "--tool-calls")
             self.assertEqual(0, proc.returncode, proc.stderr.decode("utf-8", "replace"))
-            tool_record = expect_record("Bash: ls harbor", "proj-a/sess-1", "toolu_1", TS_ASSISTANT, "assistant")
+            tool_record = expect_record("Bash: ls harbor", "proj-a/sess-1", "toolu_1", TS_ASSISTANT, "model-a")
             self.assertEqual(4, len(records))
             self.assertIn(tool_record, records)
             self.assertEqual(expected, [record for record in records if record != tool_record])
             self.assertEqual(4, summary["records"])
+
+    def test_author_says_who_produced_each_line(self):
+        # Field markers win over the leading tag; the tag is used only when a line has neither field.
+        rows = [
+            user_line("typed", "2026-11-02T10:00:00.000Z", "A typed question.", turnOrigin="human"),
+            user_line("reminder-then-typed", "2026-11-02T10:00:01.000Z",
+                      "<system-reminder>context</system-reminder> A typed question.", turnOrigin="human"),
+            user_line("notified", "2026-11-02T10:00:02.000Z", "<task-notification>done</task-notification>",
+                      turnOrigin="task_notification", promptSource="system"),
+            user_line("injected", "2026-11-02T10:00:03.000Z", "Plain injected text.", promptSource="system"),
+            user_line("program", "2026-11-02T10:00:04.000Z", "Sent by a program.", turnOrigin="sdk"),
+            user_line("old-reminder", "2026-11-02T10:00:05.000Z", "<system-reminder>context</system-reminder>"),
+            user_line("old-command", "2026-11-02T10:00:06.000Z", "<command-name>/review</command-name>"),
+            user_line("delegated", "2026-11-02T10:00:07.000Z", "Survey the parser.", isSidechain=True),
+            assistant_line("made-up", "2026-11-02T10:00:08.000Z", [{"type": "text", "text": "API error."}]),
+            assistant_line("no-model", "2026-11-02T10:00:09.000Z", [{"type": "text", "text": "Answer."}]),
+        ]
+        rows[-2]["message"]["model"] = "<synthetic>"
+        del rows[-1]["message"]["model"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "sessions"
+            write_jsonl(root, "proj-a/sess-1", rows)
+            proc, records, _ = run_adapter(root)
+            self.assertEqual(0, proc.returncode, proc.stderr.decode("utf-8", "replace"))
+            authors = {record["origin_id"].rsplit("/", 1)[-1]: record["author"] for record in records}
+            self.assertEqual({
+                "typed": "user",
+                "reminder-then-typed": "user",
+                "notified": "harness:task-notification",
+                "injected": "harness:system",
+                "program": "sdk",
+                "old-reminder": "harness:system-reminder",
+                "old-command": "user",
+                "delegated": "parent-agent",
+                "made-up": "harness:synthetic",
+                "no-model": "assistant",
+            }, authors)
 
     def test_two_runs_are_byte_identical(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -371,6 +408,37 @@ class ClaudeCodeEndToEndTests(unittest.TestCase):
             self.assertLessEqual(len(records[0]["path"]), 256)
             self.assertTrue(records[0]["path"].startswith("claude-code/home-example--config-scratch-workspace-"))
             self.assertTrue(records[0]["path"].endswith("/sess-1/u-1"))
+
+    def test_served_store_accepts_cut_record_and_rerun_writes_nothing(self):
+        # A served store gets each line re-encoded by Go, which writes <, > and & as
+        # six-byte escapes, and applies the 1 MiB limit to that form.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            root, store, principals = tmp / "sessions", tmp / "s.sqlite", tmp / "principals.json"
+            rows = small_session_rows() + [user_line("u-wide", "2026-11-02T10:00:09.000Z", '<"&\\\n' * 400_000)]
+            write_jsonl(root, "proj-a/sess-1", rows)
+            mousa = lambda *args, **kw: subprocess.run([self.mousa, "-store", str(store), *args], check=True,
+                                                       stdout=subprocess.PIPE, **kw)
+            mousa("access", "--source", "sessions", "--create", "allow")
+            mousa("agent", "add", "ingest", "--config", str(principals), "--source", "sessions",
+                  "--token-file", str(tmp / "token"))
+            serve = subprocess.Popen([self.mousa, "-store", str(store), "serve", "--listen", "127.0.0.1:0",
+                                      "--config", str(principals)], stdout=subprocess.PIPE, text=True)
+            self.addCleanup(serve.stdout.close)
+            self.addCleanup(serve.wait)
+            self.addCleanup(serve.terminate)
+            endpoint = serve.stdout.readline().strip()
+            (tmp / "client.json").write_text(json.dumps({"endpoint": endpoint, "token_file": str(tmp / "token")}))
+            env = dict(os.environ, MOUSA_CONFIG=str(tmp / "client.json"), MOUSA_HARNESS="test", MOUSA_MODEL="test")
+            adapter, records, summary = run_adapter(root)
+            self.assertEqual(1, summary["cut"])
+            for expected in ({"added": len(records), "updated": 0, "unchanged": 0},
+                             {"added": 0, "updated": 0, "unchanged": len(records)}):
+                proc = subprocess.run([sys.executable, str(SYNC_BATCHES), "--", self.mousa, "sync", "--source", "sessions"],
+                                      input=adapter.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+                self.assertEqual(0, proc.returncode, proc.stderr.decode("utf-8", "replace"))
+                result = json.loads(proc.stdout)
+                self.assertEqual(expected, {key: result[key] for key in expected})
 
     def test_one_mib_cut_record_is_accepted_by_mousa(self):
         with tempfile.TemporaryDirectory() as tmp:
