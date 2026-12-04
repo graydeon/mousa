@@ -30,6 +30,18 @@ python3 adapters/sessions/claude_code.py ~/.claude/projects \
 Files sit at `TREE/<harness>/<YYYY-MM>/<project>/<session>.md`, with `<session>-p01.md` and so on once a session passes 900 KB. Each turn starts with `## <UTC time> <author> <line id>` (a line in the text that starts the same way is written with one leading space, so only real headings start a line with `## `). The header shows where the raw records live and how to find a turn. Use `--raw codex=ROOT` or `--raw hermes=ROOT` if the reader used a root other than `~/.codex` or `~/.hermes`. For Hermes, author labels are inferred. Legacy JSON headings show session start, not message time. A previously generated guardian review file stays in an existing tree; it simply no longer appears in the default stream.
 A rerun writes only files whose content changed. A tree file stays after its source session is gone. If the stream lacks a turn a session's tree files hold (a truncated source, a reader change), the writer keeps that session's files, names it on stderr with both turn counts and exits 1 after the other sessions; `--allow-fewer` replaces it on purpose. Part files beyond a session's new part count are removed only when the new parts hold every turn. Files are replaced through a hidden temporary file and a rename, so a reader never sees half a file.
 
+## Refresh the tree
+
+`refresh.py` runs each reader and pipes its records to `session_files.py`:
+
+```bash
+python3 adapters/sessions/refresh.py TREE
+```
+
+Run with `--help` to see the defaults and root overrides, such as `--claude-code-root DIR`. The refresh copies prose only (no `--tool-calls`), and Codex automatic guardian reviews stay excluded. OMP keeps a generic raw locator because one template cannot name both its default and profile sources.
+
+A missing source is skipped. If a reader or writer fails, the remaining harnesses still run and the command exits nonzero at the end. Keep the private output tree separate from source folders. A rerun rewrites only files whose content changed.
+
 ## Records
 
 Each record holds scrubbed `text` and these fields:
