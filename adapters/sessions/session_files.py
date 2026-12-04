@@ -35,6 +35,8 @@ import tempfile
 
 PART_BYTES = 900_000
 HEADING = re.compile(rb"^## \d{4}-\d\d-\d\dT\d\d:\d\dZ .* (\S+)$", re.MULTILINE)
+# A text line that starts like a turn heading gets one leading space, so only real headings match.
+HEADING_IN_TEXT = re.compile(r"^(?=## \d{4}-\d\d-\d\dT\d\d:\d\dZ )", re.MULTILINE | re.ASCII)
 TRACE = "trace: grep -n -m1 '<line id from a turn heading>' <raw file>\n"
 
 
@@ -76,7 +78,7 @@ def render(system, file_id, turns, raw_templates):
     base = f"{system}/{minute(turns[0][0])[:7]}/{project}/{rest}"
     parts, blocks, size = [], [], 0
     for time, author, line_id, text in turns:
-        block = f"\n## {minute(time)} {author} {line_id}\n\n{text}\n".encode()
+        block = f"\n## {minute(time)} {author} {line_id}\n\n{HEADING_IN_TEXT.sub(' ', text)}\n".encode()
         if blocks and size + len(block) > PART_BYTES:
             parts.append(blocks)
             blocks, size = [], 0

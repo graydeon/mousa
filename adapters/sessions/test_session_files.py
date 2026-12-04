@@ -334,6 +334,24 @@ class TestSessionFiles(unittest.TestCase):
             self.assertIn(f"turn-{i}".encode(), data)
         self.assertNotIn(b"zzzz", data)
 
+    def test_heading_shaped_text_line_does_not_block_growth(self):
+        quoted = "## 2026-11-27T11:31Z model-b quoted-id"
+        raw = write_jsonl(
+            self.source,
+            "example/sess-1",
+            [user_line("turn-one", STAMP, "A heading looks like this:\n" + quoted + "\nend of quote")],
+        )
+        self._run_pipeline()
+        append_jsonl(raw, [assistant_line("turn-two", STAMP, "The quote is noted.")])
+
+        result = self._run_pipeline(check=False)
+
+        self.assertEqual(0, result.returncode, result.stderr.decode())
+        data = self.output().read_bytes()
+        self.assertIn(b"The quote is noted.", data)
+        self.assertIn(quoted.encode(), data)
+        self.assertEqual([b"turn-one", b"turn-two"], session_files.HEADING.findall(data))
+
     def test_synthetic_credentials_never_reach_tree(self):
         anthropic = "sk-ant-" + "syntheticAnthropic123"
         github = "ghp_" + "syntheticGitHub123"
