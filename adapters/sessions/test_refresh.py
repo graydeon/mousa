@@ -43,10 +43,10 @@ class TestRefresh(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def refresh(self):
+    def refresh(self, *options):
         env = {**os.environ, "HOME": str(self.root / "home")}
         return subprocess.run(
-            [sys.executable, str(HERE / "refresh.py"), "--claude-code-root", self.claude.name, str(self.tree)],
+            [sys.executable, str(HERE / "refresh.py"), "--claude-code-root", self.claude.name, *options, str(self.tree)],
             cwd=self.root,
             env=env,
             capture_output=True,
@@ -101,6 +101,34 @@ class TestRefresh(unittest.TestCase):
         result = self.refresh()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(file_versions(), before)
+
+    def test_refreshes_pi_default_and_gemini_override(self):
+        pi = self.root / "home/.pi/agent/sessions/project/session.jsonl"
+        gemini = self.root / "custom gemini/project/chats/session-example.json"
+        pi.parent.mkdir(parents=True)
+        gemini.parent.mkdir(parents=True)
+        pi.write_text(json.dumps({
+            "type": "message",
+            "id": "pi-turn",
+            "message": {"role": "user", "timestamp": 1767323040000, "content": "Pi prose."},
+        }) + "\n", encoding="utf-8")
+        gemini.write_text(json.dumps({"messages": [{
+            "type": "gemini",
+            "id": "gemini-turn",
+            "timestamp": "2026-01-02T03:04:00Z",
+            "model": "example-model",
+            "content": "Gemini prose.",
+        }]}), encoding="utf-8")
+
+        result = self.refresh("--gemini-root", "custom gemini")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pi_markdown = (self.tree / "pi/2026-01/project/session.md").read_text()
+        self.assertIn("Pi prose.", pi_markdown)
+        self.assertIn(f"raw: {pi}\n", pi_markdown)
+        gemini_markdown = (self.tree / "gemini-cli/2026-01/project/session-example.md").read_text()
+        self.assertIn("Gemini prose.", gemini_markdown)
+        self.assertIn(f"raw: {gemini}\n", gemini_markdown)
 
 
 if __name__ == "__main__":

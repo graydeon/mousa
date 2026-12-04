@@ -16,6 +16,8 @@ READERS = (
     ("omp", "omp.py", "~/.omp", None),
     ("devin", "devin.py", "~/.local/share/devin/cli/transcripts", ""),
     ("grok-build", "grok.py", "~/.grok/sessions", ""),
+    ("pi", "pi.py", "~/.pi/agent/sessions", ""),
+    ("gemini-cli", "gemini.py", "~/.gemini/tmp", ""),
 )
 
 
@@ -23,7 +25,7 @@ def main(argv):
     parser = argparse.ArgumentParser(description="Refresh the Markdown session tree.")
     parser.add_argument("tree", help="private output folder")
     for harness, _, default, _ in READERS:
-        option = harness.removesuffix("-build")
+        option = harness.removesuffix("-build").removesuffix("-cli")
         parser.add_argument(f"--{option}-root", dest=harness, default=default,
                             metavar="DIR", help=f"{harness} source, default: {default}")
     args = parser.parse_args(argv)
@@ -53,7 +55,7 @@ def main(argv):
     for harness, script, root, raw_suffix in active:
         try:
             command = [sys.executable, str(HERE / script)]
-            if harness in ("devin", "grok-build"):
+            if harness in ("devin", "grok-build", "pi", "gemini-cli"):
                 command.append("--root")
             command.append(root)
             writer_command = [sys.executable, str(HERE / "session_files.py")]

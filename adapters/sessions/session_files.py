@@ -13,8 +13,9 @@ is the time of the session's first record in stream order. A session over PART_B
 continues in <name>-p01.md, <name>-p02.md and so on; the first part keeps its name, so a
 session that grows changes only its last part and adds new ones. --raw SYSTEM=TEMPLATE
 says where a harness keeps its raw files. Use a {id} template for Claude Code and OMP;
-for Codex, Hermes, Devin and Grok Build give the reader's ROOT (defaults to ~/.codex,
-~/.hermes, ~/.local/share/devin/cli/transcripts and ~/.grok/sessions).
+for Codex, Hermes, Devin, Grok Build, Pi and Gemini CLI give the reader's ROOT (defaults to
+~/.codex, ~/.hermes, ~/.local/share/devin/cli/transcripts, ~/.grok/sessions,
+~/.pi/agent/sessions and ~/.gemini/tmp).
 
 Writes only files whose bytes changed, each through a hidden temporary file in the same
 folder and a rename, so a reader never sees half a file. A session missing from the stream
@@ -87,6 +88,25 @@ def source_header(system, file_id, line_id, raw_templates):
                 "trace: L<n> is physical line n; use sed -n '<n>p'.\n"
                 "time: Grok Build has no per-message time. Headings show session creation from summary.json; "
                 "1970-01-01T00:00Z is a placeholder when creation time is unavailable.\n")
+    if system == "pi":
+        root = os.path.abspath(raw_templates.get(system) or os.path.expanduser("~/.pi/agent/sessions"))
+        return (f"raw: {root}/{file_id}.jsonl\n"
+                "trace: Match the heading ID to the top-level id of a message row.\n"
+                "author: Pi labels user messages by role; the role does not identify who sent them. "
+                "Assistant labels use message.model or assistant.\n")
+    if system == "gemini-cli":
+        root = os.path.abspath(raw_templates.get(system) or os.path.expanduser("~/.gemini/tmp"))
+        raw = f"{root}/{project}/chats/{rest}.json"
+        if os.path.isfile(raw + "l") and not os.path.islink(raw + "l"):
+            raw += "l"
+            trace = ("Match the heading ID to the latest valid full row with that id and visible text. "
+                     "Metadata and context edits are ignored.")
+        else:
+            trace = "Match the heading ID to messages[].id."
+        return (f"raw: {raw}\n"
+                f"trace: {trace}\n"
+                "author: Gemini CLI labels user messages by type; the type does not identify who sent them. "
+                "Assistant labels use model or assistant.\n")
     if system in ("codex", "hermes"):
         root = os.path.abspath(raw_templates.get(system) or os.path.expanduser(f"~/.{system}"))
     if system == "codex":
@@ -185,7 +205,7 @@ def main(argv):
     parser = argparse.ArgumentParser(description="Write one Markdown file per session from records on stdin.")
     parser.add_argument("out", help="tree root")
     parser.add_argument("--raw", action="append", default=[], metavar="SYSTEM=TEMPLATE",
-                        help="raw file template ({id} is the file id), or source root for Codex, Hermes, Devin or Grok Build")
+                        help="raw file template ({id} is the file id), or source root for Codex, Hermes, Devin, Grok Build, Pi or Gemini CLI")
     parser.add_argument("--allow-fewer", action="store_true",
                         help="replace a session even when the stream lacks turns its tree files hold")
     args = parser.parse_args(argv)

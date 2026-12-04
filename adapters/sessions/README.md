@@ -1,6 +1,6 @@
 # Session adapters
 
-These scripts turn agent session files (Claude Code, Codex, Hermes, OMP, Devin, Grok Build) into portable memory JSONL (one JSON record per line) and feed it to `mousa sync --source sessions`. They read session files without changing them, and reruns are safe: identical lines write nothing.
+These scripts turn agent session files (Claude Code, Codex, Hermes, OMP, Devin, Grok Build, Pi, Gemini CLI) into portable memory JSONL (one JSON record per line) and feed it to `mousa sync --source sessions`. They read session files without changing them, and reruns are safe: identical lines write nothing.
 
 ## Run
 
@@ -12,7 +12,7 @@ python3 adapters/sessions/claude_code.py ~/.claude/projects \
   | python3 adapters/sessions/sync_batches.py -- mousa -store STORE sync --source sessions --allow
 ```
 
-The other positional readers run the same way: `codex.py ~/.codex`, `hermes.py ~/.hermes`, `omp.py ~/.omp`, each with the same `--tool-calls` switch. Devin and Grok Build use `devin.py --root ~/.local/share/devin/cli/transcripts` and `grok.py --root ~/.grok/sessions`; omitting `--root` uses those default roots. Codex's compressed `.jsonl.zst` files need the `zstd` binary on `PATH`. Codex skips automatic guardian review sessions by default; pass `--guardian-reviews` to include them.
+The other positional readers run the same way: `codex.py ~/.codex`, `hermes.py ~/.hermes`, `omp.py ~/.omp`, each with the same `--tool-calls` switch. Devin, Grok Build, Pi and Gemini CLI use `devin.py --root ~/.local/share/devin/cli/transcripts`, `grok.py --root ~/.grok/sessions`, `pi.py --root ~/.pi/agent/sessions` and `gemini.py --root ~/.gemini/tmp`; omitting `--root` uses those default roots. Codex's compressed `.jsonl.zst` files need the `zstd` binary on `PATH`. Codex skips automatic guardian review sessions by default; pass `--guardian-reviews` to include them.
 
 With `pipefail`, the pipeline exits nonzero if either script fails; a partial run is safe to repeat because records already written replay as unchanged.
 For a served store, allow the source once offline with the server stopped (`mousa -store STORE access --source sessions --create allow`), then use `mousa -endpoint URL sync --source sessions` in place of `mousa -store STORE sync --source sessions --allow`; the server has no allow option. It sends one request per record, and each request is recorded, so a served rerun writes no items but still adds about 1 KB of request log per record.
@@ -27,7 +27,7 @@ python3 adapters/sessions/claude_code.py ~/.claude/projects \
   | python3 adapters/sessions/session_files.py TREE --raw 'claude-code=~/.claude/projects/{id}.jsonl'
 ```
 
-Files sit at `TREE/<harness>/<YYYY-MM>/<project>/<session>.md`, with `<session>-p01.md` and so on once a session passes 900 KB. Each turn starts with `## <UTC time> <author> <line id>` (a line in the text that starts the same way is written with one leading space, so only real headings start a line with `## `). The header shows where the raw records live and how to find a turn. Use `--raw codex=ROOT` or `--raw hermes=ROOT` if the reader used a root other than `~/.codex` or `~/.hermes`. For Hermes, author labels are inferred. Legacy JSON headings show session start, not message time. A previously generated guardian review file stays in an existing tree; it simply no longer appears in the default stream.
+Files sit at `TREE/<harness>/<YYYY-MM>/<project>/<session>.md`, with `<session>-p01.md` and so on once a session passes 900 KB. Each turn starts with `## <UTC time> <author> <line id>` (a line in the text that starts the same way is written with one leading space, so only real headings start a line with `## `). The header shows where the raw records live and how to find a turn. For a root-aware reader (Codex, Hermes, Devin, Grok Build, Pi or Gemini CLI), pass `--raw SYSTEM=ROOT` when the reader used a root other than its default. For Hermes, author labels are inferred. Legacy JSON headings show session start, not message time. A previously generated guardian review file stays in an existing tree; it simply no longer appears in the default stream.
 A rerun writes only files whose content changed. A tree file stays after its source session is gone. If the stream lacks a turn a session's tree files hold (a truncated source, a reader change), the writer keeps that session's files, names it on stderr with both turn counts and exits 1 after the other sessions; `--allow-fewer` replaces it on purpose. Part files beyond a session's new part count are removed only when the new parts hold every turn. Files are replaced through a hidden temporary file and a rename, so a reader never sees half a file.
 
 ## Refresh the tree
@@ -46,7 +46,7 @@ A missing source is skipped. If a reader or writer fails, the remaining harnesse
 
 Each record holds scrubbed `text` and these fields:
 
-- `origin_system`: the reader's system (`claude-code`, `codex`, `hermes`, `omp`, `devin` or `grok-build`).
+- `origin_system`: the reader's system (`claude-code`, `codex`, `hermes`, `omp`, `devin`, `grok-build`, `pi` or `gemini-cli`).
 - `origin_id`: the exact source identity. For Claude Code, the relative file name without `.jsonl`, followed by the message UUID or tool call ID.
 - `path`: the lowercased label shown in query hits, not the exact file name.
 - `time`: the session timestamp in Unix microseconds.
@@ -64,9 +64,15 @@ The other readers use the same fields and author values:
 | `omp.py` | `<project>/<file under the project>/<line id>`; a profile's project is `<project>@<profile>` | `attribution`, `synthetic`, `steering`; `developer` and `custom` roles are `harness:` | `message.model` |
 | `devin.py` | `transcripts/<file stem>/S<steps[].step_id>` | `source: user` is `user`; the source label is not proof of who typed it | step `model_name`, then transcript `agent.model_name`, then `assistant` |
 | `grok.py` | `sessions/<session folder>/L<physical line>` | a user row without `synthetic_reason` is `user`; the type label is not proof of who typed it | row `model_id`, or `assistant` if missing or blank |
+| `pi.py` | `<project>/<file stem>/<id>` | a user role is `user`; the role label is not proof of who typed it | message `model`, or `assistant` if missing or blank |
+| `gemini.py` | `<project>/<file stem>/<id>` | a user type is `user`; the type label is not proof of who typed it | message `model`, or `assistant` if missing or blank |
 
 Codex leaves out developer messages (its own instructions to the model), reasoning, and agent-to-agent messages (encrypted, or a copy of the subagent's own reply), and skips the parent history a forked subagent session starts with. Hermes's older `session_*.json` files have no per-message time; their records carry the session start, written as local time with no zone and read in the local zone (`TZ`).
 Devin copies only the plain message text of user and agent steps; system steps, observations, reasoning and tool calls stay out.
+
+Pi copies visible text from user and assistant message rows. Session, custom and tool-result rows, thinking blocks and tool calls stay out.
+
+Gemini CLI reads legacy `session-*.json` and current `session-*.jsonl`; a current file wins over a same-stem legacy file without changing logical IDs. It copies visible text from `user` and `gemini` messages. For user messages it prefers `displayContent`, the text Gemini CLI's own UI shows, over `content`; thoughts, images, tool calls and info messages stay out. In current JSONL, the latest valid visible full row for an ID replaces earlier full rows while keeping first-seen order. Header and metadata rows and `$patch`/`$rewindTo` context entries are not replayed, so recorded turns remain across rewinds. A truncated legacy whole JSON file is one malformed file, while a malformed entry in `messages[]` or a malformed current JSONL line is skipped and later entries can still be read.
 
 Grok Build copies only plain visible text from user and assistant rows; system, reasoning and tool-result rows and tool calls stay out, exact `<user_info>` blocks are omitted, and exact `<user_query>` wrappers are unwrapped. Grok Build has no per-message time: records use the sibling `summary.json` creation time, or the positive placeholder 1 microsecond when creation time is unavailable. Use the parent sessions directory for Grok Build, not an individual session directory. If summary.json becomes available on a later run, the writer places the session under its creation month and retains the old 1970-01 file, like any other file absent from the stream.
 
@@ -99,7 +105,7 @@ A resumed session copies earlier lines into the new session file; those lines (a
 Add one Python file beside `claude_code.py` for the new harness. Print records with the same fields to stdout, one per line. `common.py` holds the shared part: `record_line` scrubs the text with `scrub.py`, builds the path and fits the 1 MiB limit. `sync_batches.py` feeds the records to Mousa.
 
 ```sh
-cd adapters/sessions && python3 -m unittest test_scrub test_sync_batches test_claude_code test_codex test_hermes test_omp test_devin_grok
+cd adapters/sessions && python3 -m unittest test_scrub test_sync_batches test_claude_code test_codex test_hermes test_omp test_devin_grok test_pi_gemini
 ```
 
 The end-to-end tests build Mousa with Go. Set `MOUSA=<binary>` to use an existing binary instead.
