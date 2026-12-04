@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
@@ -31,7 +33,8 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 	mode := flags.String("mode", string(mousa.QueryLexical), "query mode: lexical")
 	includeSuperseded := flags.Bool("include-superseded", false, "pack superseded passages instead of omitting them")
 	full := flags.Bool("full", false, "show the full trail and passage metadata")
-	if err := flags.Parse(args); err != nil {
+	positional, err := parseQueryFlags(flags, args)
+	if err != nil {
 		return usageError{err.Error()}
 	}
 	if *mode != string(mousa.QueryLexical) {
@@ -40,7 +43,6 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 	if *budget == 0 {
 		return usageError{"query byte budget must be positive"}
 	}
-	positional := flags.Args()
 	if len(positional) == 0 {
 		return usageError{"query requires a source and query text"}
 	}
@@ -95,6 +97,37 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 	}
 	state, _ := mousa.RequestTrailState(result.Trail)
 	return emitCompactQuery(result.Trail.ID, result.Trail.Abstention, result.Passages, state == mousa.RequestStateDenied, 0)
+}
+
+// parseQueryFlags separates positionals so flag.FlagSet can parse every option
+// before the terminator, even when an option follows the query text.
+func parseQueryFlags(flags *flag.FlagSet, args []string) ([]string, error) {
+	var options, positional []string
+	for len(args) != 0 {
+		arg := args[0]
+		args = args[1:]
+		if arg == "--" {
+			positional = append(positional, args...)
+			break
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			positional = append(positional, arg)
+			continue
+		}
+		options = append(options, arg)
+		name, _ := strings.CutPrefix(arg[1:], "-")
+		if _, _, inline := strings.Cut(name, "="); inline || len(args) == 0 {
+			continue
+		}
+		if option := flags.Lookup(name); option != nil {
+			if value, ok := option.Value.(interface{ IsBoolFlag() bool }); ok && value.IsBoolFlag() {
+				continue
+			}
+			options = append(options, args[0])
+			args = args[1:]
+		}
+	}
+	return positional, flags.Parse(options)
 }
 
 // runEndpointQuery sends the query to the served store. Directory scopes have

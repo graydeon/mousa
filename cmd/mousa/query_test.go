@@ -165,3 +165,44 @@ func TestCLIQueryTrailDigestStable(t *testing.T) {
 	}
 	run.run(true, "query", "--full", "--source", source, "--limit", "201", "otters")
 }
+
+func TestQueryInterspersedFlags(t *testing.T) {
+	run, root := setup(t)
+	const source = "query-flags"
+	jsonlSync(t, run, source, record("one", "apple"))
+	writeFile(t, root, "one.md", "apple")
+	run.run(false, "sync", "--allow", root)
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		text string
+	}{
+		{"before", []string{"--source", source, "--budget-bytes", "5", "--full", "apple"}, "apple"},
+		{"after", []string{"--source", source, "apple", "--full", "--budget-bytes", "5"}, "apple"},
+		{"between", []string{"--budget-bytes", "1", root, "--budget-bytes=5", "apple", "--full"}, "apple"},
+		{"terminator", []string{root, "--full", "--budget-bytes", "5", "--", "--apple"}, "--apple"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sub := run
+			sub.t = t
+			_, result := sub.run(false, append([]string{"query"}, tc.args...)...)
+			request, _ := trailOf(result)["request"].(map[string]any)
+			budget, _ := request["budget"].(map[string]any)
+			texts, _ := request["texts"].([]any)
+			if budget["limit"] != float64(5) || len(texts) != 1 || texts[0] != tc.text {
+				t.Fatalf("query text or budget was not preserved: %v", request)
+			}
+		})
+	}
+
+	for _, tc := range []struct{ arg, want string }{
+		{"--not-a-query-flag", "flag provided but not defined: -not-a-query-flag"},
+		{"--budget-bytes", "flag needs an argument: -budget-bytes"},
+	} {
+		stderr, _ := run.run(true, "query", "--source", source, "apple", tc.arg)
+		if !strings.Contains(stderr, tc.want) {
+			t.Errorf("query with %s: want %q, got %q", tc.arg, tc.want, stderr)
+		}
+	}
+}
