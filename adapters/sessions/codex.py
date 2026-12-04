@@ -200,7 +200,7 @@ def all_records(root, tool_calls, counts, guardian_reviews=False):
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(description="Read Codex sessions as JSONL.")
+    parser = argparse.ArgumentParser(description="Read Codex sessions as JSONL.", allow_abbrev=False)
     parser.add_argument("root")
     parser.add_argument("--tool-calls", action="store_true", help="include tool calls")
     parser.add_argument("--guardian-reviews", action="store_true", help="include automatic review sessions")

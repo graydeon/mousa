@@ -76,8 +76,9 @@ def read_sessions(lines):
 def source_header(system, file_id, line_id, raw_templates):
     """Raw locator and the steps for finding a turn in it."""
     project, rest = file_id.split("/", 1)
+    if system in ("codex", "hermes"):
+        root = os.path.abspath(raw_templates.get(system) or os.path.expanduser(f"~/.{system}"))
     if system == "codex":
-        root = raw_templates.get(system) or os.path.expanduser("~/.codex")
         return (
             f"raw: rollout for session {rest} under {root}/sessions or {root}/archived_sessions\n"
             "trace: Find a rollout-*.jsonl or rollout-*.jsonl.zst containing the session ID in its name. "
@@ -87,15 +88,18 @@ def source_header(system, file_id, line_id, raw_templates):
             "If both archived and active copies exist, check both.\n"
         )
     if system == "hermes":
-        root = raw_templates.get(system) or os.path.expanduser("~/.hermes")
         if re.fullmatch(r"L[0-9]+", line_id.partition("/")[0]):
             locator = (f"raw: {root}/sessions/session_*.json (session_id: {rest})\n"
                        "trace: Match session_id, then read messages[n-1] for heading L<n>.\n"
                        "time: This JSON has no per-message time; headings show the session start.\n")
         else:
-            profile = root if project == "default" else f"{root}/profiles/{project}"
-            locator = (f"raw: {profile}/state.db\n"
-                       "trace: Match the heading ID to messages.id in the database (read-only).\n")
+            if project == "default":
+                raw = f"{root}/state.db or {root}/profiles/default/state.db"
+            else:
+                raw = f"{root}/profiles/{project}/state.db"
+            locator = (f"raw: {raw}\n"
+                       "trace: In the database, match the session ID to messages.session_id "
+                       "and the heading ID to messages.id (read-only).\n")
         return (locator + "trace: For a tool call, use the heading ID before the slash.\n"
                 "author: Hermes does not record a per-message author; labels are inferred, "
                 "and user does not prove a person typed it. Assistant labels use the session model.\n")

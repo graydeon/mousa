@@ -192,7 +192,6 @@ class CodexAdapterTests(unittest.TestCase):
             },
         )
 
-
     def test_guardian_reviews_are_opt_in(self):
         self.write(SESSION, meta(), message("user", "Keep this question."), call("normal"))
         self.write(
@@ -402,7 +401,7 @@ class CodexAdapterTests(unittest.TestCase):
         proc, _, _ = self.run_adapter()
         with tempfile.TemporaryDirectory() as out:
             writer = subprocess.run(
-                [sys.executable, str(Path(__file__).with_name("session_files.py")), out, "--raw", f"codex={self.root}"],
+                [sys.executable, str(Path(__file__).with_name("session_files.py")), out, "--raw", f"codex={os.path.relpath(self.root)}"],
                 input=proc.stdout, capture_output=True,
             )
             self.assertEqual(writer.returncode, 0, writer.stderr.decode())

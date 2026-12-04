@@ -84,7 +84,6 @@ class HermesAdapterTests(unittest.TestCase):
         counts = json.loads(proc.stderr.splitlines()[-1])
         return proc, records, counts
 
-
     def render_sessions(self, *args):
         proc, _, _ = self.run_adapter(*args, env={**os.environ, "TZ": "UTC0"})
         with tempfile.TemporaryDirectory() as out:
@@ -231,7 +230,6 @@ class HermesAdapterTests(unittest.TestCase):
         )
         self.assertEqual(counts, {"files": 3, "records": 3, "malformed": 0, "cut": 0})
 
-
     def test_writer_traces_to_database_row_or_json_message(self):
         db = self.write_db(
             [("Stored", "cli", "model-a")],
@@ -257,6 +255,17 @@ class HermesAdapterTests(unittest.TestCase):
         self.assertEqual(headings["Stored"], ["12", "12/Call-1"])
         self.assertEqual(headings["Legacy"], ["L2", "L2/Call-1"])
         self.assertEqual(set(sessions), {"Stored", "Legacy"})
+
+    def test_writer_traces_default_profile_database(self):
+        db = self.write_db(
+            [("DefaultProfile", "cli", "model-a")],
+            [row(12, "DefaultProfile", "user", "Default profile text.")],
+            rel="profiles/default/state.db",
+        )
+        session = self.render_sessions()["DefaultProfile"]
+        self.assertIn(f"raw: {self.root / 'state.db'} or {db}\n", session)
+        self.assertIn("messages.session_id", session)
+        self.assertIn("messages.id", session)
 
     def test_writer_qualifies_hermes_authors_and_legacy_times(self):
         self.write_db([("Stored", "cli", "model-a")], [row(1, "Stored", "user", "From the database.")])
