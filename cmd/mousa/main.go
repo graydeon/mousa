@@ -165,9 +165,7 @@ commands:
                             list owner-visible trail metadata in log order (JSONL)
   verify [--log | --trail <trail-id> | --stdin]
                             verify the store, log, or named trails locally, without an endpoint (JSON)
-  migrate [--principals FILE | --offline]
-                            upgrade a schema-7 through schema-11 store in place;
-                            pass the principal file to preserve served grants
+  migrate                     upgrade a schema-11 or schema-12 store in place (offline)
   version                   print this binary's source commit (JSON)
   move <dir> | --source <id> --note ID|--item ID|--prefix P --to DEST
                             relocate one note, one document item, or every

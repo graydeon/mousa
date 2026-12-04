@@ -11,8 +11,7 @@ import (
 	"github.com/graydeon/mousa/internal/mousa"
 )
 
-// appendLog appends one leaf for a record written in the same transaction. The sequence is one
-// past the current maximum, so it has no gaps while every write goes through here.
+// appendLog appends one leaf in the same transaction as its record.
 func appendLog(ctx context.Context, conn *sql.Conn, kind string, recordID, sourceID, record []byte) error {
 	return (Activity{}).appendLog(ctx, conn, kind, recordID, sourceID, record)
 }
@@ -23,7 +22,8 @@ func (activity Activity) appendLog(ctx context.Context, conn *sql.Conn, kind str
 	if activity != (Activity{}) {
 		at = time.Now().UnixMicro()
 	}
-	result, err := conn.ExecContext(ctx, `INSERT INTO log(seq, kind, record_id, source_id, leaf_hash, change_agent, change_at_usec, change_why) SELECT coalesce(max(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ? FROM log`, kind, recordID, nullableBytes(sourceID), leaf[:], activity.Agent, at, activity.Why)
+	result, err := conn.ExecContext(ctx, `INSERT INTO log(seq, kind, record_id, source_id, leaf_hash, change_agent, change_at_usec, change_why)
+		VALUES ((`+logIndexSQL+`) + 1, ?, ?, ?, ?, ?, ?, ?)`, kind, recordID, sourceID, leaf[:], activity.Agent, at, activity.Why)
 	if err != nil {
 		if sqliteConstraint(err) {
 			return integrity("append log", "record already has a log leaf")

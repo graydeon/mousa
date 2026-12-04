@@ -10,7 +10,8 @@ import (
 	"github.com/graydeon/mousa/internal/mousa"
 )
 
-const logIndexSQL = `SELECT coalesce(max(seq), 0) FROM log`
+const logIndexSQL = `SELECT max((SELECT seq FROM log_migration_tail WHERE singleton = 1),
+	(SELECT coalesce(max(seq), 0) FROM log))`
 
 func appendItemChange(ctx context.Context, conn *sql.Conn, source mousa.SourceID, item string, previous, current *mousa.RepresentationID, creationPath string, activity Activity) error {
 	var tail uint64
