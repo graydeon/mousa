@@ -292,12 +292,13 @@ func TestMigrateSchema7(t *testing.T) {
 
 	// The durable history this migration must preserve byte for byte.
 	tables := []string{"log", "notes", "note_citations", "trails", "request_admissions", "request_outcomes"}
+	legacyColumns := map[string][]string{"log": {"seq", "kind", "record_id", "source_id", "leaf_hash"}}
 	before := make(map[string]struct {
 		count  int
 		digest string
 	})
 	for _, table := range tables {
-		count, digest := tableDigest(t, fixture, table)
+		count, digest := tableDigest(t, fixture, table, legacyColumns[table]...)
 		before[table] = struct {
 			count  int
 			digest string
@@ -310,13 +311,13 @@ func TestMigrateSchema7(t *testing.T) {
 		t.Fatalf("verify on schema 7 stderr = %q", stderr)
 	}
 	_, migrated := run.run(false, "migrate", "--offline")
-	if migrated["schema"] != float64(11) {
-		t.Fatalf("migrate = %v, want schema 11", migrated)
+	if migrated["schema"] != float64(12) {
+		t.Fatalf("migrate = %v, want schema 12", migrated)
 	}
 	run.run(false, "verify")
 
 	for _, table := range tables {
-		count, digest := tableDigest(t, fixture, table)
+		count, digest := tableDigest(t, fixture, table, legacyColumns[table]...)
 		want := before[table]
 		if count != want.count || digest != want.digest {
 			t.Fatalf("%s changed across migration: %d rows %s -> %d rows %s", table, want.count, want.digest, count, digest)
@@ -406,7 +407,7 @@ func TestMigrateSchema7(t *testing.T) {
 	fresh, _ := setup(t)
 	fresh.run(false, "access", "--source", "docs", "--create", "allow")
 	_, again := fresh.run(false, "migrate")
-	if again["schema"] != float64(11) {
+	if again["schema"] != float64(12) {
 		t.Fatalf("current-store migrate = %v", again)
 	}
 }

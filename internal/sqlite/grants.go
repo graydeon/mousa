@@ -19,7 +19,7 @@ import (
 // are local names; the daemon still requires a matching credential.
 func (store *Store) SetGrants(ctx context.Context, events []mousa.GrantEvent) error {
 	return store.writeImmediate(ctx, "change grants", func(conn *sql.Conn) error {
-		return appendGrants(ctx, conn, events, "cli")
+		return appendGrants(ctx, conn, events, "cli", store.activity)
 	})
 }
 
@@ -32,11 +32,11 @@ func (store *Store) AddAgentGrants(ctx context.Context, principal string, events
 		if exists {
 			return wrap(CodeConflict, "add agent", errors.New("principal ID already has grant history; choose a new ID"))
 		}
-		return appendGrants(ctx, conn, events, "cli")
+		return appendGrants(ctx, conn, events, "cli", store.activity)
 	})
 }
 
-func appendGrants(ctx context.Context, conn *sql.Conn, events []mousa.GrantEvent, actor string) error {
+func appendGrants(ctx context.Context, conn *sql.Conn, events []mousa.GrantEvent, actor string, activity Activity) error {
 	at := time.Now().UnixMicro()
 	for _, event := range events {
 		event.Actor, event.OccurredAtUsec = actor, at
@@ -49,29 +49,29 @@ func appendGrants(ctx context.Context, conn *sql.Conn, events []mousa.GrantEvent
 				return err
 			}
 		}
-		if err := appendPermissionEvent(ctx, conn, "grant_events", mousa.LogKindGrant, data); err != nil {
+		if err := appendPermissionEvent(ctx, conn, "grant_events", mousa.LogKindGrant, data, activity); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func appendPermissionEvent(ctx context.Context, conn *sql.Conn, table, kind string, data []byte) error {
+func appendPermissionEvent(ctx context.Context, conn *sql.Conn, table, kind string, data []byte, activity Activity) error {
 	id := sha256.Sum256(data)
 	if _, err := conn.ExecContext(ctx, `INSERT INTO `+table+`(id, record_json) VALUES(?, ?)`, id[:], data); err != nil {
 		return classify("record "+kind, err)
 	}
-	return appendLog(ctx, conn, kind, id[:], nil, data)
+	return activity.appendLog(ctx, conn, kind, id[:], nil, data)
 }
 
-func appendCollectionMember(ctx context.Context, conn *sql.Conn, name string, id mousa.SourceID, state mousa.EventState, actor string) error {
+func appendCollectionMember(ctx context.Context, conn *sql.Conn, name string, id mousa.SourceID, state mousa.EventState, actor string, activity Activity) error {
 	data, err := mousa.EncodePermissionEvent(mousa.CollectionMemberEvent{
 		Actor: actor, Collection: name, OccurredAtUsec: time.Now().UnixMicro(), SourceID: id, State: state,
 	})
 	if err != nil {
 		return wrap(CodeInvalidRecord, "change collection", err)
 	}
-	return appendPermissionEvent(ctx, conn, "collection_member_events", mousa.LogKindCollectionMember, data)
+	return appendPermissionEvent(ctx, conn, "collection_member_events", mousa.LogKindCollectionMember, data, activity)
 }
 
 // A missing key denies the source; a present key with no prefixes grants

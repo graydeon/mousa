@@ -289,7 +289,7 @@ func scanItemStream(ctx context.Context, input io.Reader, visit func(line int, r
 	return nil
 }
 
-func runSyncJSONL(ctx context.Context, storePath, externalSourceID string, input io.Reader, segmentPolicy string, allow bool) error {
+func runSyncJSONL(ctx context.Context, storePath, externalSourceID string, input io.Reader, segmentPolicy string, allow bool, why string) error {
 	started := time.Now()
 	source, err := streamSource(externalSourceID)
 	if err != nil {
@@ -300,6 +300,7 @@ func runSyncJSONL(ctx context.Context, storePath, externalSourceID string, input
 		return err
 	}
 	defer store.Close()
+	store = store.WithActivity(directActivity(why))
 	if err := store.RequireDocumentSource(ctx, source.ID); err != nil {
 		return err
 	}
@@ -349,13 +350,13 @@ func runSyncJSONL(ctx context.Context, storePath, externalSourceID string, input
 // runSyncEndpoint streams the same records to the served store, one request
 // per row and no retry of an unknown outcome. A failure after a committed
 // prefix says exactly how many rows the service confirmed.
-func runSyncEndpoint(ctx context.Context, client *nativeClient, externalSourceID string, input io.Reader, segmentPolicy string) error {
+func runSyncEndpoint(ctx context.Context, client *nativeClient, externalSourceID string, input io.Reader, segmentPolicy string, why string) error {
 	started := time.Now()
 	result := syncResult{Source: externalSourceID, Input: inputJSONL, SegmentPolicy: segmentPolicy}
 	committed := 0
 	scanErr := scanItemStream(ctx, input, func(line int, raw []byte, record itemRecord) error {
 		response, err := client.post(ctx, "/v1/documents", nativeDocument{
-			nativeLabels: nativeLabels{Client: client.metadata},
+			nativeLabels: nativeLabels{Client: client.metadata, Why: why},
 			Source:       externalSourceID, Record: json.RawMessage(raw), SegmentPolicy: segmentPolicy,
 		})
 		if err != nil {
@@ -382,7 +383,7 @@ func runSyncEndpoint(ctx context.Context, client *nativeClient, externalSourceID
 // runSyncDirectoryEndpoint applies a directory selection through the document
 // endpoint, then deletes the source items the selection no longer names. The
 // local directory read happens once up front; a selection error sends nothing.
-func runSyncDirectoryEndpoint(ctx context.Context, client *nativeClient, root string, options directoryOptions, segmentPolicy string) error {
+func runSyncDirectoryEndpoint(ctx context.Context, client *nativeClient, root string, options directoryOptions, segmentPolicy string, why string) error {
 	started := time.Now()
 	_, absolute, err := directorySource(root)
 	if err != nil {
@@ -405,7 +406,7 @@ func runSyncDirectoryEndpoint(ctx context.Context, client *nativeClient, root st
 	}
 	post := func(id string, raw json.RawMessage) error {
 		response, err := client.post(ctx, "/v1/documents", nativeDocument{
-			nativeLabels: nativeLabels{Client: client.metadata},
+			nativeLabels: nativeLabels{Client: client.metadata, Why: why},
 			Directory:    absolute, Record: raw, SegmentPolicy: segmentPolicy,
 		})
 		if err != nil {

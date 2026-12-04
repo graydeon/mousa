@@ -264,12 +264,13 @@ func TestMigrateSchema9DocumentDates(t *testing.T) {
 	wantActivated, trailID := schema9RestoredActivationProof(t, fixture)
 
 	tables := []string{"item_changes", "log", "notes", "note_citations", "trails", "request_admissions", "request_outcomes"}
+	legacyColumns := map[string][]string{"log": {"seq", "kind", "record_id", "source_id", "leaf_hash"}}
 	before := make(map[string]struct {
 		count  int
 		digest string
 	})
 	for _, table := range tables {
-		count, digest := tableDigest(t, fixture, table)
+		count, digest := tableDigest(t, fixture, table, legacyColumns[table]...)
 		before[table] = struct {
 			count  int
 			digest string
@@ -277,14 +278,14 @@ func TestMigrateSchema9DocumentDates(t *testing.T) {
 	}
 
 	_, migrated := run.run(false, "migrate", "--offline")
-	if migrated["schema"] != float64(11) {
-		t.Fatalf("migrate = %v, want schema 11", migrated)
+	if migrated["schema"] != float64(12) {
+		t.Fatalf("migrate = %v, want schema 12", migrated)
 	}
 	run.run(false, "verify")
 	run.run(false, "verify", "--trail", trailID)
 
 	for _, table := range tables {
-		count, digest := tableDigest(t, fixture, table)
+		count, digest := tableDigest(t, fixture, table, legacyColumns[table]...)
 		want := before[table]
 		if count != want.count || digest != want.digest {
 			t.Fatalf("%s changed across migration: %d rows %s -> %d rows %s", table, want.count, want.digest, count, digest)

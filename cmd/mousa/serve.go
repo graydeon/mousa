@@ -261,6 +261,7 @@ type nativeError struct {
 // The labels are stored verbatim and never marked verified.
 type nativeLabels struct {
 	Client mousa.ClientMetadata `json:"client,omitzero"`
+	Why    string               `json:"why,omitempty"`
 }
 
 func (labels nativeLabels) clientLabels() mousa.ClientMetadata { return labels.Client }
@@ -659,6 +660,13 @@ func (s *nativeService) requestDetail(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "internal")
 		return
 	}
+	agent := ""
+	if principal, failure := s.authenticate(r); failure == nil {
+		agent = principal.id
+	}
+	if r.Method != http.MethodHead {
+		logReads(s.store.Path(), agent, r.URL.Query().Get("why"), content.ReadItems)
+	}
 	_ = s.writeReply(w, http.StatusOK, requestID, struct {
 		sqlite.RequestHistoryDetail
 		Content sqlite.RequestContent `json:"content"`
@@ -693,6 +701,9 @@ func (s *nativeService) recheckTrail(w http.ResponseWriter, r *http.Request) {
 		}
 		fail(http.StatusInternalServerError, "internal")
 		return
+	}
+	if r.Method != http.MethodHead {
+		logReads(s.store.Path(), principal.id, r.URL.Query().Get("why"), result.ReadItems)
 	}
 	_ = s.writeReply(w, http.StatusOK, requestID, result, nil)
 }
@@ -887,6 +898,7 @@ func (s *nativeService) handleQuery(ctx context.Context, admission mousa.Request
 		return nil, "", err
 	}
 	state, _ := mousa.RequestTrailState(queried.Trail)
+	logReads(store.Path(), admission.Principal, request.Why, passageReadItems(queried.Passages))
 	return nativeQueryResult{Trail: queried.Trail.CallerView(), Passages: queried.Passages}, state, nil
 }
 
@@ -908,6 +920,7 @@ func (s *nativeService) handleNote(ctx context.Context, admission mousa.RequestA
 		return nil, "", &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
 	text := []byte(request.Text)
+	store = store.WithActivity(sqlite.Activity{Agent: admission.Principal, Why: request.Why})
 	note, created, err := store.RememberAdmitted(ctx, source.ID, text, request.Citations, request.Supersedes, request.Path, admission,
 		func(scoped *sqlite.Store, itemID string, createdAtUsec int64) error {
 			_, err := applyItem(ctx, scoped, source, itemInput{ID: itemID, Content: text, Captured: createdAtUsec, Path: request.Path, Actor: admission.Principal}, mousa.TextSegmentNoteV1)
@@ -957,6 +970,7 @@ func (s *nativeService) handleDocument(ctx context.Context, admission mousa.Requ
 		item.Content = []byte(*record.Text)
 	}
 	result := nativeDocumentResult{SourceID: source.ID, ItemID: record.ID}
+	store = store.WithActivity(sqlite.Activity{Agent: admission.Principal, Why: request.Why})
 	committed, err := store.ApplyRequestDocument(ctx, admission, source.ID, record.ID, record.Path, func(scoped *sqlite.Store) (string, error) {
 		action, err := applyItem(ctx, scoped, source, item, policy)
 		if err != nil {
@@ -1003,6 +1017,7 @@ func (s *nativeService) handleMove(ctx context.Context, admission mousa.RequestA
 		}
 		selector.NoteID = id
 	}
+	store = store.WithActivity(sqlite.Activity{Agent: admission.Principal, Why: request.Why})
 	entries, err := store.Move(ctx, source.ID, selector, admission.Principal, &admission)
 	if err != nil {
 		return nil, "", err

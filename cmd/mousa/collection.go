@@ -8,7 +8,11 @@ import (
 )
 
 func collectionCommand(ctx context.Context, path string, args []string) error {
-	if len(args) == 1 && args[0] == "list" {
+	if len(args) >= 1 && args[0] == "list" {
+		flags := newCommandFlags("collection list")
+		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
+			return usageError{"collection list takes no arguments"}
+		}
 		store, err := sqlite.OpenReadOnly(ctx, path)
 		if err != nil {
 			return err
@@ -55,6 +59,9 @@ func collectionCommand(ctx context.Context, path string, args []string) error {
 		return err
 	}
 	defer store.Close()
+	if op != "create" {
+		store = store.WithActivity(directActivity(commandWhy(flags)))
+	}
 	if op == "create" {
 		err = store.CreateCollection(ctx, name)
 	} else {

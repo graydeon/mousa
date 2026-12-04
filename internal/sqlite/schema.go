@@ -26,13 +26,19 @@ var historySQL string
 //go:embed grants.sql
 var grantsSQL string
 
+const activitySQL = `
+ALTER TABLE log ADD COLUMN change_agent TEXT NOT NULL DEFAULT '';
+ALTER TABLE log ADD COLUMN change_at_usec INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE log ADD COLUMN change_why TEXT NOT NULL DEFAULT '';
+`
+
 const (
 	// applicationID ("MOSA" in the SQLite header) marks a store written with schema.sql.
 	applicationID = 0x4D4F5341
 	// preReworkApplicationID ("MOUS") marks a store written by the earlier numbered migrations.
 	preReworkApplicationID = 0x4D4F5553
 	// schemaVersion is stored in user_version. A store at any other version is refused.
-	SchemaVersion = 11
+	SchemaVersion = 12
 	schemaVersion = SchemaVersion
 	// migratableVersion is the oldest version `mousa migrate` upgrades in place.
 	migratableVersion = 7
@@ -160,7 +166,7 @@ func createSchema(ctx context.Context, db *sql.DB) error {
 			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
 	}()
-	statements := schemaSQL + logSQL + pathsSQL + historySQL + grantsSQL + fmt.Sprintf("\nPRAGMA application_id = %d;\nPRAGMA user_version = %d;\n", applicationID, schemaVersion)
+	statements := schemaSQL + logSQL + pathsSQL + historySQL + grantsSQL + activitySQL + fmt.Sprintf("\nPRAGMA application_id = %d;\nPRAGMA user_version = %d;\n", applicationID, schemaVersion)
 	if _, err := conn.ExecContext(ctx, statements); err != nil {
 		return startupError("apply schema", err)
 	}

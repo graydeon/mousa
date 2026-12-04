@@ -11,11 +11,12 @@ import (
 )
 
 type RecheckResult struct {
-	ID       mousa.SHA256        `json:"id"`
-	AsOf     uint64              `json:"as_of,omitempty"`
-	Status   string              `json:"status"`
-	Stale    []NoteStale         `json:"stale"`
-	Released *[]RecheckedSegment `json:"released,omitempty"`
+	ID        mousa.SHA256        `json:"id"`
+	AsOf      uint64              `json:"as_of,omitempty"`
+	Status    string              `json:"status"`
+	Stale     []NoteStale         `json:"stale"`
+	Released  *[]RecheckedSegment `json:"released,omitempty"`
+	ReadItems []mousa.ReadItem    `json:"-"`
 	TrailVerificationLimits
 }
 
@@ -29,6 +30,21 @@ type RecheckedSegment struct {
 	Extract       bool             `json:"extract,omitzero"`
 	Range         *mousa.ByteRange `json:"range,omitempty"`
 	ContentSHA256 *mousa.SHA256    `json:"content_sha256,omitempty"`
+}
+
+// segmentReadItem resolves the logical item for a read-log row. Metadata
+// damage or retirement must not revoke text the read has already verified.
+func segmentReadItem(ctx context.Context, q queryer, segment mousa.Segment, source mousa.SourceID) mousa.ReadItem {
+	item := mousa.ReadItem{SourceID: source}
+	paths, err := queryEvidencePaths(ctx, q, segment)
+	if err != nil {
+		return item
+	}
+	logical, _, err := queryPassageItem(ctx, q, paths, source)
+	if err == nil {
+		item.ItemID = logical
+	}
+	return item
 }
 
 func (store *Store) RecheckNote(ctx context.Context, source mousa.SourceID, id mousa.SHA256) (RecheckResult, error) {
@@ -138,6 +154,13 @@ func (store *Store) recheckTrailOnce(ctx context.Context, id mousa.SourceTrailID
 				text, status, err := currentOrKeptText(ctx, q, segment)
 				if err != nil && !errors.Is(err, errTextGone) {
 					return "", nil, err
+				}
+				if err == nil {
+					var source mousa.SourceID
+					if len(candidate.SourceIDs) != 0 {
+						source = candidate.SourceIDs[0]
+					}
+					result.ReadItems = append(result.ReadItems, segmentReadItem(ctx, q, segment, source))
 				}
 				entry := RecheckedSegment{SegmentID: candidate.SegmentID, Status: status}
 				if candidate.Packed == "full" {

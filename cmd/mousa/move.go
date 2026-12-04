@@ -31,7 +31,7 @@ func migrateCommand(ctx context.Context, storePath string, args []string) error 
 			return err
 		}
 	}
-	if err := sqlite.Migrate(ctx, storePath, events); err != nil {
+	if err := sqlite.Migrate(ctx, storePath, events, directActivity(commandWhy(flags))); err != nil {
 		return err
 	}
 	return emit(struct {
@@ -108,7 +108,7 @@ func moveCommand(ctx context.Context, storePath string, client *nativeClient, ar
 			return usageError{"endpoint move requires --source <external-id>; directory moves stay offline"}
 		}
 		result, err := client.post(ctx, "/v1/moves", nativeMove{
-			nativeLabels: nativeLabels{Client: client.metadata},
+			nativeLabels: nativeLabels{Client: client.metadata, Why: commandWhy(flags)},
 			Source:       *sourceID, Note: *note, Item: *item, Prefix: *prefix, To: *to,
 		})
 		if err != nil {
@@ -125,6 +125,7 @@ func moveCommand(ctx context.Context, storePath string, client *nativeClient, ar
 		return err
 	}
 	defer store.Close()
+	store = store.WithActivity(directActivity(commandWhy(flags)))
 	entries, err := store.Move(ctx, source.ID, selector, accessActor, nil)
 	if err != nil {
 		return err

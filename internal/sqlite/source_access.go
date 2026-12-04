@@ -63,7 +63,7 @@ func (store *Store) setSourceAccess(ctx context.Context, sourceID mousa.SourceID
 			}
 			return classify("set source access", err)
 		}
-		if err := appendLog(ctx, conn, mousa.LogKindAccessEvent, event.ID[:], sourceID[:], data); err != nil {
+		if err := store.activity.appendLog(ctx, conn, mousa.LogKindAccessEvent, event.ID[:], sourceID[:], data); err != nil {
 			return err
 		}
 		stored, err := currentAccessEvent(ctx, conn, sourceID)

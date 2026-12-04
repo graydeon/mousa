@@ -12,7 +12,7 @@ import (
 
 const logIndexSQL = `SELECT coalesce(max(seq), 0) FROM log`
 
-func appendItemChange(ctx context.Context, conn *sql.Conn, source mousa.SourceID, item string, previous, current *mousa.RepresentationID, creationPath string) error {
+func appendItemChange(ctx context.Context, conn *sql.Conn, source mousa.SourceID, item string, previous, current *mousa.RepresentationID, creationPath string, activity Activity) error {
 	var tail uint64
 	if err := conn.QueryRowContext(ctx, logIndexSQL).Scan(&tail); err != nil {
 		return classify("read item change index", err)
@@ -36,7 +36,7 @@ func appendItemChange(ctx context.Context, conn *sql.Conn, source mousa.SourceID
 		change.ID[:], source[:], data); err != nil {
 		return classify("write item change", err)
 	}
-	if err := appendLog(ctx, conn, mousa.LogKindItemChange, change.ID[:], source[:], data); err != nil {
+	if err := activity.appendLog(ctx, conn, mousa.LogKindItemChange, change.ID[:], source[:], data); err != nil {
 		return err
 	}
 	var seq uint64

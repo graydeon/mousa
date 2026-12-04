@@ -16,10 +16,12 @@ func trailCommand(ctx context.Context, storePath string, args []string) error {
 	if len(args) != 0 && args[0] == "list" {
 		return trailListCommand(ctx, storePath, args[1:])
 	}
-	if len(args) != 1 {
+	flags := newCommandFlags("trail")
+	positional, err := parseQueryFlags(flags, args)
+	if err != nil || len(positional) != 1 {
 		return usageError{"trail requires a trail ID"}
 	}
-	id, err := mousa.ParseSourceTrailID(args[0])
+	id, err := mousa.ParseSourceTrailID(positional[0])
 	if err != nil {
 		return usageError{err.Error()}
 	}

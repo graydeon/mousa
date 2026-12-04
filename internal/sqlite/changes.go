@@ -14,15 +14,25 @@ import (
 
 const changePageSize = 256
 
+const changeRecordSQL = logRecordColumns + `, l.change_agent, l.change_at_usec, l.change_why` + logRecordFrom
+
 type Change struct {
-	Seq      uint64                  `json:"seq"`
-	Kind     string                  `json:"kind"`
-	SourceID mousa.SourceID          `json:"source_id"`
-	RecordID mousa.SHA256            `json:"record_id"`
-	ItemID   string                  `json:"item_id,omitempty"`
-	Previous *mousa.RepresentationID `json:"previous,omitempty"`
-	Current  *mousa.RepresentationID `json:"current,omitempty"`
-	Access   mousa.SourceAccess      `json:"access,omitempty"`
+	Seq        uint64                       `json:"seq"`
+	Kind       string                       `json:"kind"`
+	SourceID   mousa.SourceID               `json:"source_id,omitzero"`
+	RecordID   mousa.SHA256                 `json:"record_id"`
+	ItemID     string                       `json:"item_id,omitempty"`
+	Previous   *mousa.RepresentationID      `json:"previous,omitempty"`
+	Current    *mousa.RepresentationID      `json:"current,omitempty"`
+	Access     mousa.SourceAccess           `json:"access,omitempty"`
+	Agent      string                       `json:"agent,omitempty"`
+	AtUsec     int64                        `json:"at_usec,omitempty"`
+	Why        string                       `json:"why,omitempty"`
+	Moves      []mousa.PathMoveEntry        `json:"moves,omitempty"`
+	History    *bool                        `json:"history,omitempty"`
+	Grant      *mousa.GrantEvent            `json:"grant,omitempty"`
+	Membership *mousa.CollectionMemberEvent `json:"membership,omitempty"`
+	Supersedes []mousa.SHA256               `json:"supersedes,omitempty"`
 }
 
 type ChangePage struct {
@@ -31,9 +41,20 @@ type ChangePage struct {
 	More      bool     `json:"more"`
 }
 
+const ownerWriteKinds = `'ingest_receipt','access_event','item_change','source_withdrawal','note','path_move','source_history','grant','collection_member'`
+
 // Changes reads one page from a snapshot. A withdrawn but access-allowed
 // source contributes withdrawal notices only, never its item history.
 func (store *Store) Changes(ctx context.Context, since uint64, scope mousa.Scope, grants map[mousa.SourceID]bool) (ChangePage, error) {
+	return store.changes(ctx, since, scope, grants, false)
+}
+
+// Activity reads owner-visible write metadata without a source scope.
+func (store *Store) Activity(ctx context.Context, since uint64) (ChangePage, error) {
+	return store.changes(ctx, since, mousa.Scope{}, nil, true)
+}
+
+func (store *Store) changes(ctx context.Context, since uint64, scope mousa.Scope, grants map[mousa.SourceID]bool, ownerActivity bool) (ChangePage, error) {
 	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return ChangePage{}, classify("begin changes", err)
@@ -46,29 +67,37 @@ func (store *Store) Changes(ctx context.Context, since uint64, scope mousa.Scope
 	if since > page.NextIndex {
 		return ChangePage{}, wrap(CodeInvalidQuery, "changes", errors.New("since exceeds the store's log index"))
 	}
-	sources, err := changeScope(ctx, tx, scope, grants)
-	if err != nil {
-		return ChangePage{}, err
-	}
-	var allowed, withdrawn []mousa.SourceID
-	for _, id := range sources {
-		decision, err := currentSourceDecision(ctx, tx, id)
+	if ownerActivity {
+		if since < page.NextIndex {
+			if err := readChangePage(ctx, tx, since, nil, nil, true, &page); err != nil {
+				return ChangePage{}, err
+			}
+		}
+	} else {
+		sources, err := changeScope(ctx, tx, scope, grants)
 		if err != nil {
 			return ChangePage{}, err
 		}
-		switch {
-		case decision.Outcome == "allow":
-			allowed = append(allowed, id)
-		case decision.Access == mousa.SourceAccessAllow && decision.WithdrawalID != nil:
-			withdrawn = append(withdrawn, id)
+		var allowed, withdrawn []mousa.SourceID
+		for _, id := range sources {
+			decision, err := currentSourceDecision(ctx, tx, id)
+			if err != nil {
+				return ChangePage{}, err
+			}
+			switch {
+			case decision.Outcome == "allow":
+				allowed = append(allowed, id)
+			case decision.Access == mousa.SourceAccessAllow && decision.WithdrawalID != nil:
+				withdrawn = append(withdrawn, id)
+			}
 		}
-	}
-	if len(allowed)+len(withdrawn) > 30_000 {
-		return ChangePage{}, wrap(CodeResourceLimit, "changes", errors.New("too many sources; select a collection"))
-	}
-	if len(allowed)+len(withdrawn) != 0 && since < page.NextIndex {
-		if err := readChangePage(ctx, tx, since, allowed, withdrawn, &page); err != nil {
-			return ChangePage{}, err
+		if len(allowed)+len(withdrawn) > 30_000 {
+			return ChangePage{}, wrap(CodeResourceLimit, "changes", errors.New("too many sources; select a collection"))
+		}
+		if len(allowed)+len(withdrawn) != 0 && since < page.NextIndex {
+			if err := readChangePage(ctx, tx, since, allowed, withdrawn, false, &page); err != nil {
+				return ChangePage{}, err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -117,21 +146,25 @@ func changeScope(ctx context.Context, q queryer, scope mousa.Scope, grants map[m
 	return sources, requireSourceGrants(sources, fullSourceGrants(grants))
 }
 
-func readChangePage(ctx context.Context, q queryer, since uint64, allowed, withdrawn []mousa.SourceID, page *ChangePage) error {
+func readChangePage(ctx context.Context, q queryer, since uint64, allowed, withdrawn []mousa.SourceID, ownerActivity bool, page *ChangePage) error {
 	args := []any{since, page.NextIndex}
 	var filters []string
-	add := func(sources []mousa.SourceID, kinds string) {
-		if len(sources) != 0 {
-			filters = append(filters, `(l.kind IN (`+kinds+`) AND l.source_id IN (`+strings.Repeat("?,", len(sources)-1)+`?))`)
-			for _, id := range sources {
-				args = append(args, id[:])
+	if ownerActivity {
+		filters = append(filters, `l.kind IN (`+ownerWriteKinds+`)`)
+	} else {
+		add := func(sources []mousa.SourceID, kinds string) {
+			if len(sources) != 0 {
+				filters = append(filters, `(l.kind IN (`+kinds+`) AND l.source_id IN (`+strings.Repeat("?,", len(sources)-1)+`?))`)
+				for _, id := range sources {
+					args = append(args, id[:])
+				}
 			}
 		}
+		add(allowed, `'item_change', 'source_withdrawal', 'access_event'`)
+		add(withdrawn, `'source_withdrawal'`)
 	}
-	add(allowed, `'item_change', 'source_withdrawal', 'access_event'`)
-	add(withdrawn, `'source_withdrawal'`)
 	args = append(args, changePageSize+1)
-	rows, err := q.QueryContext(ctx, logRecordSQL+` WHERE l.seq > ? AND l.seq <= ? AND (`+
+	rows, err := q.QueryContext(ctx, changeRecordSQL+` WHERE l.seq > ? AND l.seq <= ? AND (`+
 		strings.Join(filters, ` OR `)+`) ORDER BY l.seq LIMIT ?`, args...)
 	if err != nil {
 		return classify("read changes", err)
@@ -146,13 +179,16 @@ func readChangePage(ctx context.Context, q queryer, since uint64, allowed, withd
 		var entry Change
 		var kind string
 		var id, source, hash, data, recordSource []byte
-		if err := rows.Scan(&entry.Seq, &kind, &id, &source, &hash, &data, &recordSource); err != nil {
+		if err := rows.Scan(&entry.Seq, &kind, &id, &source, &hash, &data, &recordSource, &entry.Agent, &entry.AtUsec, &entry.Why); err != nil {
 			return classify("read log change", err)
 		}
-		if len(id) != len(entry.RecordID) || len(source) != len(entry.SourceID) {
+		if len(id) != len(entry.RecordID) || (len(source) != 0 && len(source) != len(entry.SourceID)) {
 			return integrity("read log change", "invalid source or record ID")
 		}
-		entry.RecordID, entry.SourceID = mousa.SHA256(id), mousa.SourceID(source)
+		entry.RecordID = mousa.SHA256(id)
+		if len(source) != 0 {
+			entry.SourceID = mousa.SourceID(source)
+		}
 		if err := checkLeaf(kind, source, hash, data, recordSource); err != nil {
 			return wrap(CodeIntegrity, "read log change", err)
 		}
@@ -189,6 +225,41 @@ func readChangePage(ctx context.Context, q queryer, since uint64, allowed, withd
 				return integrity("read change access", "access event disagrees with log record")
 			}
 			entry.Kind, entry.Access = "access_changed", event.Access
+		case mousa.LogKindPathMove:
+			move, err := decodePathMoveLeaf(entry.Seq, kind, id, source, hash, data, recordSource)
+			if err != nil {
+				return err
+			}
+			entry.Kind, entry.Moves = "moved", move.Records
+		case logKindSourceHistory:
+			event, err := decodeSourceHistoryEvent(entry.Seq, id, source, data)
+			if err != nil {
+				return err
+			}
+			entry.Kind, entry.History = "history_changed", &event.Enabled
+		case mousa.LogKindNote:
+			note, err := mousa.DecodeNote(data)
+			if err != nil {
+				return wrap(CodeIntegrity, "read change note", err)
+			}
+			if note.ID != entry.RecordID || note.SourceID != entry.SourceID {
+				return integrity("read change note", "note disagrees with its leaf")
+			}
+			entry.Kind, entry.ItemID, entry.Supersedes = "note", note.ItemID, note.Supersedes
+		case mousa.LogKindIngestReceipt:
+			entry.Kind = "ingest_receipt"
+		case mousa.LogKindGrant:
+			event, err := mousa.DecodePermissionEvent[mousa.GrantEvent](data)
+			if err != nil || !validPermissionEventID(id, data) {
+				return integrity("read change grant", "invalid grant event")
+			}
+			entry.Kind, entry.Grant = "grant", &event
+		case mousa.LogKindCollectionMember:
+			event, err := mousa.DecodePermissionEvent[mousa.CollectionMemberEvent](data)
+			if err != nil || !validPermissionEventID(id, data) {
+				return integrity("read change collection member", "invalid collection member event")
+			}
+			entry.Kind, entry.SourceID, entry.Membership = "collection_member", event.SourceID, &event
 		default:
 			return integrity("read log change", "unexpected change kind")
 		}

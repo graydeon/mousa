@@ -226,7 +226,7 @@ func (store *Store) ActivateLocalItem(ctx context.Context, sourceID mousa.Source
 		// a new item takes its path at activation without a move leaf.
 		if action != "added" && path != nil && previous.Path != *path {
 			if _, err := appendPathMove(ctx, conn, sourceID,
-				[]mousa.PathMoveEntry{{ItemID: itemID, OldPath: previous.Path, NewPath: *path}}, moveActor(actor)); err != nil {
+				[]mousa.PathMoveEntry{{ItemID: itemID, OldPath: previous.Path, NewPath: *path}}, moveActor(actor), store.activity); err != nil {
 				return err
 			}
 			if action == "unchanged" {
@@ -266,7 +266,7 @@ func (store *Store) ActivateLocalItem(ctx context.Context, sourceID mousa.Source
 		if action == "added" {
 			creationPath = initial
 		}
-		return appendItemChange(ctx, conn, sourceID, itemID, prior, &representationID, creationPath)
+		return appendItemChange(ctx, conn, sourceID, itemID, prior, &representationID, creationPath, store.activity)
 	})
 	if err != nil {
 		return "", err
@@ -302,7 +302,7 @@ func (store *Store) DeleteLocalItem(ctx context.Context, sourceID mousa.SourceID
 			return classify("deactivate local item", err)
 		}
 		action = "deleted"
-		return appendItemChange(ctx, conn, sourceID, itemID, &item.RepresentationID, nil, "")
+		return appendItemChange(ctx, conn, sourceID, itemID, &item.RepresentationID, nil, "", store.activity)
 	})
 	if err != nil {
 		return "", err

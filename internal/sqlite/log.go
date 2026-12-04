@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
@@ -13,8 +14,16 @@ import (
 // appendLog appends one leaf for a record written in the same transaction. The sequence is one
 // past the current maximum, so it has no gaps while every write goes through here.
 func appendLog(ctx context.Context, conn *sql.Conn, kind string, recordID, sourceID, record []byte) error {
+	return (Activity{}).appendLog(ctx, conn, kind, recordID, sourceID, record)
+}
+
+func (activity Activity) appendLog(ctx context.Context, conn *sql.Conn, kind string, recordID, sourceID, record []byte) error {
 	leaf := mousa.LogLeafHash(record)
-	result, err := conn.ExecContext(ctx, `INSERT INTO log(seq, kind, record_id, source_id, leaf_hash) SELECT coalesce(max(seq), 0) + 1, ?, ?, ?, ? FROM log`, kind, recordID, nullableBytes(sourceID), leaf[:])
+	var at int64
+	if activity != (Activity{}) {
+		at = time.Now().UnixMicro()
+	}
+	result, err := conn.ExecContext(ctx, `INSERT INTO log(seq, kind, record_id, source_id, leaf_hash, change_agent, change_at_usec, change_why) SELECT coalesce(max(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ? FROM log`, kind, recordID, nullableBytes(sourceID), leaf[:], activity.Agent, at, activity.Why)
 	if err != nil {
 		if sqliteConstraint(err) {
 			return integrity("append log", "record already has a log leaf")
@@ -25,7 +34,9 @@ func appendLog(ctx context.Context, conn *sql.Conn, kind string, recordID, sourc
 }
 
 // logRecordSQL selects each leaf with the stored bytes and source of the record it names.
-const logRecordSQL = `SELECT l.seq, l.kind, l.record_id, l.source_id, l.leaf_hash,
+const logRecordSQL = logRecordColumns + logRecordFrom
+
+const logRecordColumns = `SELECT l.seq, l.kind, l.record_id, l.source_id, l.leaf_hash,
   CASE l.kind
     WHEN 'request_admission' THEN (SELECT record_json FROM request_admissions WHERE id = l.record_id)
     WHEN 'request_outcome' THEN (SELECT record_json FROM request_outcomes WHERE id = l.record_id)
@@ -33,7 +44,9 @@ const logRecordSQL = `SELECT l.seq, l.kind, l.record_id, l.source_id, l.leaf_has
     WHEN 'collection_member' THEN (SELECT record_json FROM collection_member_events WHERE id = l.record_id)
     ELSE coalesce(r.record_json, a.record_json, i.record_json, w.record_json, n.record_json, t.record_json, p.record_json, h.record_json)
   END,
-  coalesce(r.source_id, a.source_id, i.source_id, w.source_id, n.source_id, p.source_id, h.source_id)
+  coalesce(r.source_id, a.source_id, i.source_id, w.source_id, n.source_id, p.source_id, h.source_id)`
+
+const logRecordFrom = `
 FROM log l
 LEFT JOIN ingest_receipts r ON l.kind = 'ingest_receipt' AND r.observation_id = l.record_id
 LEFT JOIN access_events a ON l.kind = 'access_event' AND a.id = l.record_id

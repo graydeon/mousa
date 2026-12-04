@@ -253,14 +253,14 @@ open the source read-only, return JSON `record_counts` on success, and fail
 with a non-zero exit on damage. Whole-store verification checks an isolated
 SQLite page copy because the FTS5 integrity command requires write permission.
 
-A store written by a schema-7 through schema-10 binary must be migrated
+A store written by a schema-7 through schema-11 binary must be migrated
 before use. Stop any daemon using the store and keep a verified backup.
-For a served store, run `./mousa -store STORE migrate --principals PRINCIPALS.json`
-to preserve existing grants. For a store without principals, use
-`./mousa -store STORE migrate --offline`. Migration logs existing collection
-membership and imported grants, preserves notes, citations, trails and request
-history, and prints `{"schema": 11}`. Run `verify` afterwards. Stores older
-than schema 7 must be rebuilt by re-syncing.
+For schema 11, run `./mousa -store STORE migrate`. For schema 7 through 10,
+use `./mousa -store STORE migrate --principals PRINCIPALS.json` to import
+legacy grants, or `./mousa -store STORE migrate --offline` if there are no
+principals. Migration preserves notes, citations, trails, request history
+and existing log identities, and prints `{"schema": 12}`. Run `verify`
+afterwards. Stores older than schema 7 must be rebuilt by re-syncing.
 
 For signed log prefixes, see [signed checkpoints](CHECKPOINTS.md).
 
@@ -496,6 +496,21 @@ trail records the `supersession` effects it used, so a trail taken before a
 replacement still verifies afterwards. Export and
 import carry the edges inside each canonical note record, in any line order.
 
+## Read log and operation reasons
+
+Commands that release text accept `--why TEXT`. Direct reads use
+`MOUSA_HARNESS` as the actor when it is set; served reads use the token
+principal. A successful text release appends one line per unique source item to
+`reads-YYYY-MM.log` (UTC month) beside the store, with Unix time, actor, item
+and reason fields, space-separated. Missing fields use `-`. In actor and item
+fields, `%`, whitespace, controls and invalid UTF-8 bytes are percent-encoded
+by byte; a lone `-` is `%2D`. In the
+reason, each whitespace or control rune becomes `-`; ordinary human text is
+otherwise unchanged. A logging failure is reported on stderr and does not fail
+the completed read. Native HTTP writes and queries accept JSON `"why"`; native
+GET text reads accept `?why=`. Write commands store the exact reason as
+unaudited log-row metadata. Do not put secrets in reasons.
+
 ## Changes and recheck
 
 ```sh
@@ -508,7 +523,14 @@ import carry the edges inside each canonical note record, in any line order.
 `changes` returns up to 256 entries in log order, with no passage text.
 Save `next_index` and pass it as the next `--since` for the same scope.
 If `more` is true, call again to finish the page sequence. Without a scope
-flag the CLI reads all allowed sources.
+flag the CLI reads all allowed sources. `changes --activity` is owner-only:
+it cannot combine with `--source` or `--collection`, and returns write rows
+including ingest receipts, item changes, notes, moves, access/history events,
+withdrawals, grants and collection membership. Attributed rows carry `agent`,
+`at_usec` and, when supplied, the exact write `why` as metadata. This metadata
+is not part of canonical records, receipts, checkpoints or their hashes. No row
+is written for configuration, key, backup or collection-create operations, or
+for a no-op write.
 
 An `updated` item entry names both the retired and newly current revision.
 A denied source contributes nothing; a withdrawn source that still has

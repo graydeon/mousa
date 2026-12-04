@@ -610,7 +610,7 @@ func TestMigrateSchema8(t *testing.T) {
 
 	tables := []string{"log", "local_items", "path_moves", "note_supersessions", "notes",
 		"note_citations", "trails", "request_admissions", "request_outcomes", "segments"}
-	legacyColumns := map[string][]string{"local_items": {"source_id", "item_id", "representation_id", "active", "path"}}
+	legacyColumns := map[string][]string{"log": {"seq", "kind", "record_id", "source_id", "leaf_hash"}, "local_items": {"source_id", "item_id", "representation_id", "active", "path"}}
 	before := make(map[string]struct {
 		count  int
 		digest string
@@ -628,8 +628,8 @@ func TestMigrateSchema8(t *testing.T) {
 		t.Fatalf("verify on schema 8 stderr = %q", stderr)
 	}
 	_, migrated := run.run(false, "migrate", "--offline")
-	if migrated["schema"] != float64(11) {
-		t.Fatalf("migrate = %v, want schema 11", migrated)
+	if migrated["schema"] != float64(12) {
+		t.Fatalf("migrate = %v, want schema 12", migrated)
 	}
 	run.run(false, "verify")
 

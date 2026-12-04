@@ -159,7 +159,7 @@ func (store *Store) SetSourceHistory(ctx context.Context, source mousa.SourceID,
 			}
 			return classify("set source history", err)
 		}
-		if err := appendLog(ctx, conn, logKindSourceHistory, id[:], source[:], data); err != nil {
+		if err := store.activity.appendLog(ctx, conn, logKindSourceHistory, id[:], source[:], data); err != nil {
 			return err
 		}
 		stored, err := sourceHistoryAt(ctx, conn, source, maxHistorySeq)

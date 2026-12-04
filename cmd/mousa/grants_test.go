@@ -536,7 +536,7 @@ func TestMigrateSchema10Grants(t *testing.T) {
 		{"id":"writer","token_sha256":%q,"read_sources":["second"],"write_sources":["second"]}
 	]}`, tokenHash("reader-token"), tokenHash("writer-token")))
 	_, migration := run.run(false, "migrate", "--principals", config)
-	if migration["schema"] != float64(11) {
+	if migration["schema"] != float64(12) {
 		t.Fatalf("unexpected schema: %v", migration)
 	}
 	run.run(false, "migrate")

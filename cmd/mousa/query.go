@@ -34,6 +34,7 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 	includeSuperseded := flags.Bool("include-superseded", false, "pack superseded passages instead of omitting them")
 	full := flags.Bool("full", false, "show the full trail and passage metadata")
 	positional, err := parseQueryFlags(flags, args)
+	why := commandWhy(flags)
 	if err != nil {
 		return usageError{err.Error()}
 	}
@@ -47,7 +48,7 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 		return usageError{"query requires a source and query text"}
 	}
 	if client != nil {
-		return runEndpointQuery(ctx, client, externalSources, *collection, *budget, *limit, *includeSuperseded, *full, positional)
+		return runEndpointQuery(ctx, client, externalSources, *collection, *budget, *limit, *includeSuperseded, *full, positional, why)
 	}
 	var sources []mousa.SourceID
 	for _, external := range externalSources {
@@ -92,6 +93,7 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 	if err != nil {
 		return err
 	}
+	logReads(store.Path(), directAgent(), why, passageReadItems(result.Passages))
 	if *full {
 		return emit(result)
 	}
@@ -132,7 +134,7 @@ func parseQueryFlags(flags *flag.FlagSet, args []string) ([]string, error) {
 
 // runEndpointQuery sends the query to the served store. Directory scopes have
 // no external identifier and stay offline.
-func runEndpointQuery(ctx context.Context, client *nativeClient, externalSources []string, collection string, budget uint64, limit int, includeSuperseded, full bool, positional []string) error {
+func runEndpointQuery(ctx context.Context, client *nativeClient, externalSources []string, collection string, budget uint64, limit int, includeSuperseded, full bool, positional []string, why string) error {
 	scope := nativeScope{Collection: collection}
 	switch {
 	case collection != "" || len(externalSources) != 0:
@@ -148,7 +150,7 @@ func runEndpointQuery(ctx context.Context, client *nativeClient, externalSources
 		return usageError{"endpoint query requires --source or --collection; directory scopes stay offline"}
 	}
 	result, err := client.post(ctx, "/v1/query", nativeQuery{
-		nativeLabels: nativeLabels{Client: client.metadata},
+		nativeLabels: nativeLabels{Client: client.metadata, Why: why},
 		Scope:        scope, Text: positional[len(positional)-1], BudgetBytes: budget,
 		Limit:             limit,
 		IncludeSuperseded: includeSuperseded,

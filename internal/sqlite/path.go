@@ -120,7 +120,7 @@ func resolveNoteLocation(ctx context.Context, q queryer, source mousa.SourceID, 
 // appendPathMove writes one move's record and log leaf inside an existing
 // write transaction and applies the projection update. It returns the sealed
 // record identity so callers can bind it as request evidence.
-func appendPathMove(ctx context.Context, conn *sql.Conn, sourceID mousa.SourceID, entries []mousa.PathMoveEntry, actor string) (mousa.SHA256, error) {
+func appendPathMove(ctx context.Context, conn *sql.Conn, sourceID mousa.SourceID, entries []mousa.PathMoveEntry, actor string, activity Activity) (mousa.SHA256, error) {
 	var tail uint64
 	if err := conn.QueryRowContext(ctx, logIndexSQL).Scan(&tail); err != nil {
 		return mousa.SHA256{}, classify("read path move index", err)
@@ -146,7 +146,7 @@ func appendPathMove(ctx context.Context, conn *sql.Conn, sourceID mousa.SourceID
 	if _, err := conn.ExecContext(ctx, `INSERT INTO path_moves(id, source_id, record_json) VALUES(?, ?, ?)`, id[:], sourceID[:], data); err != nil {
 		return mousa.SHA256{}, classify("write path move", err)
 	}
-	if err := appendLog(ctx, conn, mousa.LogKindPathMove, id[:], sourceID[:], data); err != nil {
+	if err := activity.appendLog(ctx, conn, mousa.LogKindPathMove, id[:], sourceID[:], data); err != nil {
 		return mousa.SHA256{}, err
 	}
 	stored, err := readPathMove(ctx, conn, id)
@@ -392,7 +392,7 @@ func (store *Store) SetDocumentPath(ctx context.Context, sourceID mousa.SourceID
 			return nil
 		}
 		if _, err := appendPathMove(ctx, conn, sourceID,
-			[]mousa.PathMoveEntry{{ItemID: itemID, OldPath: old, NewPath: newPath}}, moveActor(actor)); err != nil {
+			[]mousa.PathMoveEntry{{ItemID: itemID, OldPath: old, NewPath: newPath}}, moveActor(actor), store.activity); err != nil {
 			return err
 		}
 		moved = true
@@ -466,7 +466,7 @@ func (store *Store) Move(ctx context.Context, sourceID mousa.SourceID, selector 
 			}
 			return nil
 		}
-		moveID, err := appendPathMove(ctx, conn, sourceID, entries, moveActor(actor))
+		moveID, err := appendPathMove(ctx, conn, sourceID, entries, moveActor(actor), store.activity)
 		if err != nil {
 			return err
 		}

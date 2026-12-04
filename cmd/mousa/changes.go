@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/url"
 	"strconv"
 
 	"github.com/graydeon/mousa/internal/mousa"
@@ -13,12 +14,13 @@ func changesCommand(ctx context.Context, path string, args []string) error {
 	sinceArg := flags.String("since", "", "last log index already seen (required)")
 	source := flags.String("source", "", "external source ID")
 	collection := flags.String("collection", "", "named collection")
+	activity := flags.Bool("activity", false, "show store-owner write activity")
 	if err := flags.Parse(args); err != nil {
 		return usageError{err.Error()}
 	}
 	since, err := strconv.ParseUint(*sinceArg, 10, 53)
-	if err != nil || flags.NArg() != 0 || (*source != "" && *collection != "") {
-		return usageError{"changes requires --since SEQ and optional --source ID or --collection NAME"}
+	if err != nil || flags.NArg() != 0 || (*source != "" && *collection != "") || (*activity && (*source != "" || *collection != "")) {
+		return usageError{"changes requires --since SEQ and optional --activity, --source ID or --collection NAME"}
 	}
 	scope := mousa.Scope{Collection: *collection}
 	if *source != "" {
@@ -33,7 +35,12 @@ func changesCommand(ctx context.Context, path string, args []string) error {
 		return err
 	}
 	defer store.Close()
-	page, err := store.Changes(ctx, since, scope, nil)
+	var page sqlite.ChangePage
+	if *activity {
+		page, err = store.Activity(ctx, since)
+	} else {
+		page, err = store.Changes(ctx, since, scope, nil)
+	}
 	if err != nil {
 		return err
 	}
@@ -41,22 +48,19 @@ func changesCommand(ctx context.Context, path string, args []string) error {
 }
 
 func recheckCommand(ctx context.Context, path string, client *nativeClient, args []string) error {
-	// The flag package stops at the first positional argument; accept the
-	// spelled-out `--trail ID --text` form by hoisting a trailing literal.
-	if n := len(args); n >= 2 && args[n-1] == "--text" {
-		args = append([]string{"--text"}, args[:n-1]...)
-	}
 	flags := newCommandFlags("recheck")
 	trail := flags.Bool("trail", false, "recheck a trail rather than a note")
 	text := flags.Bool("text", false, "release each packed segment's text when available; requires --trail")
 	source := flags.String("source", "", "external source ID of a note")
-	if err := flags.Parse(args); err != nil {
+	positional, err := parseQueryFlags(flags, args)
+	why := commandWhy(flags)
+	if err != nil {
 		return usageError{err.Error()}
 	}
-	if flags.NArg() != 1 || (*trail == (*source != "")) || (*text && !*trail) {
+	if len(positional) != 1 || (*trail == (*source != "")) || (*text && !*trail) {
 		return usageError{"recheck requires --trail TRAIL_ID [--text] or --source SOURCE_ID NOTE_ID"}
 	}
-	id, err := mousa.ParseSHA256(flags.Arg(0))
+	id, err := mousa.ParseSHA256(positional[0])
 	if err != nil || id == (mousa.SHA256{}) {
 		return usageError{"recheck requires a nonzero lowercase SHA-256 ID"}
 	}
@@ -64,7 +68,11 @@ func recheckCommand(ctx context.Context, path string, client *nativeClient, args
 		if !*trail || !*text {
 			return usageError{"a served store supports only recheck --trail TRAIL_ID --text"}
 		}
-		result, err := client.get(ctx, "/v1/recheck/"+id.String())
+		route := "/v1/recheck/" + id.String()
+		if why != "" {
+			route += "?why=" + url.QueryEscape(why)
+		}
+		result, err := client.get(ctx, route)
 		if err != nil {
 			return err
 		}
@@ -91,5 +99,6 @@ func recheckCommand(ctx context.Context, path string, client *nativeClient, args
 	if err != nil {
 		return err
 	}
+	logReads(store.Path(), directAgent(), why, result.ReadItems)
 	return emit(result)
 }

@@ -464,6 +464,7 @@ type RequestContent struct {
 	Previous        *string               `json:"previous,omitempty"`
 	Current         *string               `json:"current,omitempty"`
 	PreviousNotKept bool                  `json:"previous_not_kept,omitempty"`
+	ReadItems       []mousa.ReadItem      `json:"-"`
 }
 
 // RequestContent reads the content behind one completed request's evidence.
@@ -505,6 +506,13 @@ func (store *Store) requestContent(ctx context.Context, requestID string) (Reque
 			if err != nil {
 				continue
 			}
+			if candidate.Packed == "full" || len(candidate.Extracts) != 0 {
+				var source mousa.SourceID
+				if len(candidate.SourceIDs) != 0 {
+					source = candidate.SourceIDs[0]
+				}
+				content.ReadItems = append(content.ReadItems, segmentReadItem(ctx, tx, segment, source))
+			}
 			if candidate.Packed == "full" {
 				content.Returned = append(content.Returned, text)
 			}
@@ -526,6 +534,7 @@ func (store *Store) requestContent(ctx context.Context, requestID string) (Reque
 			return RequestContent{}, err
 		}
 		content.Note = text
+		content.ReadItems = append(content.ReadItems, mousa.ReadItem{SourceID: mousa.SourceID(rawSource), ItemID: itemID})
 	case evidence.PathMoveID != nil:
 		move, err := readPathMove(ctx, tx, *evidence.PathMoveID)
 		if err != nil {
@@ -573,6 +582,9 @@ func (store *Store) requestContent(ctx context.Context, requestID string) (Reque
 			if err != nil {
 				return RequestContent{}, err
 			}
+		}
+		if content.Previous != nil || content.Current != nil {
+			content.ReadItems = append(content.ReadItems, mousa.ReadItem{SourceID: change.SourceID, ItemID: change.ItemID})
 		}
 	}
 	return content, nil

@@ -156,8 +156,8 @@ commands:
                             query a named collection
   collection create|list|add|remove
                             manage a named set of sources; add/remove take --source ID NAME
-  changes --since SEQ [--source ID|--collection NAME]
-                            read new events for allowed sources
+  changes --since SEQ [--activity|--source ID|--collection NAME]
+                            read new events for allowed sources, or owner write activity
   recheck --trail TRAIL_ID [--text]
                             check whether a trail's released evidence is still
                             current; --text also releases each packed segment's
@@ -176,7 +176,7 @@ commands:
   verify [--log | --trail <trail-id> | --stdin | --against FILE]
                             verify the store, log, or named trails locally, without an endpoint (JSON)
   migrate [--principals FILE | --offline]
-                            upgrade a schema-7 through schema-10 store in place;
+                            upgrade a schema-7 through schema-11 store in place;
                             pass the principal file to preserve served grants
   version                   print this binary's source commit (JSON)
   move <dir> | --source <id> --note ID|--item ID|--prefix P --to DEST
@@ -215,6 +215,10 @@ commands:
                             --read TARGET and --write TARGET
                                     targets: source:ID, collection:NAME, path:SOURCE:PREFIX or all
   agent show NAME           show granted targets and effective read and write sets
+
+operation reasons:
+  --why TEXT                 record a reason when releasing text or writing a change;
+                            collection create accepts it but writes no change record
 
 client configuration ($MOUSA_CONFIG, else <user config dir>/mousa/client.json):
   {"endpoint": "http://127.0.0.1:8787", "token_file": "PATH"}
@@ -260,7 +264,18 @@ func (e usageError) Error() string { return e.message }
 func newCommandFlags(name string) *flag.FlagSet {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	flags.String("why", "", "reason for the operation")
 	return flags
+}
+
+func commandWhy(flags *flag.FlagSet) string { return flags.Lookup("why").Value.String() }
+
+func directActivity(why string) sqlite.Activity {
+	agent := directAgent()
+	if agent == "" {
+		agent = "-"
+	}
+	return sqlite.Activity{Agent: agent, Why: why}
 }
 
 // syncCommand selects the input form: a directory root, or an explicit
@@ -290,36 +305,36 @@ func syncCommand(ctx context.Context, storePath string, client *nativeClient, ar
 			}
 			directoryOption := false
 			flags.Visit(func(option *flag.Flag) {
-				if option.Name != "source" && option.Name != "segment-policy" && option.Name != "allow" {
+				if option.Name != "source" && option.Name != "segment-policy" && option.Name != "allow" && option.Name != "why" {
 					directoryOption = true
 				}
 			})
 			if directoryOption {
 				return usageError{"directory selection flags cannot be used with --source"}
 			}
-			return runSyncEndpoint(ctx, client, *sourceID, os.Stdin, *segmentPolicy)
+			return runSyncEndpoint(ctx, client, *sourceID, os.Stdin, *segmentPolicy, commandWhy(flags))
 		}
 		if len(rest) != 1 {
 			return usageError{"endpoint sync takes one directory argument, or --source <external-id> with JSONL records on stdin"}
 		}
 		if options.Preview {
 			// Preview returns before the store is opened, so it never contacts the service.
-			return runSyncDirectory(ctx, "", rest[0], *options, *segmentPolicy, false)
+			return runSyncDirectory(ctx, "", rest[0], *options, *segmentPolicy, false, "")
 		}
-		return runSyncDirectoryEndpoint(ctx, client, rest[0], *options, *segmentPolicy)
+		return runSyncDirectoryEndpoint(ctx, client, rest[0], *options, *segmentPolicy, commandWhy(flags))
 	case *sourceID == "" && len(rest) == 1:
-		return runSyncDirectory(ctx, storePath, rest[0], *options, *segmentPolicy, *allow)
+		return runSyncDirectory(ctx, storePath, rest[0], *options, *segmentPolicy, *allow, commandWhy(flags))
 	case *sourceID != "" && len(rest) == 0:
 		directoryOption := false
 		flags.Visit(func(option *flag.Flag) {
-			if option.Name != "source" && option.Name != "segment-policy" && option.Name != "allow" {
+			if option.Name != "source" && option.Name != "segment-policy" && option.Name != "allow" && option.Name != "why" {
 				directoryOption = true
 			}
 		})
 		if directoryOption {
 			return usageError{"directory selection flags cannot be used with --source"}
 		}
-		return runSyncJSONL(ctx, storePath, *sourceID, os.Stdin, *segmentPolicy, *allow)
+		return runSyncJSONL(ctx, storePath, *sourceID, os.Stdin, *segmentPolicy, *allow, commandWhy(flags))
 	default:
 		return usageError{"sync takes one directory argument, or --source <external-id> with JSONL records on stdin"}
 	}
@@ -656,7 +671,7 @@ func sourceStatus(ctx context.Context, store *sqlite.Store, source mousa.Source,
 
 // runSyncDirectory applies the complete selected set. Scope exclusions deactivate
 // old items just like removal; selection errors leave the store untouched.
-func runSyncDirectory(ctx context.Context, storePath, root string, options directoryOptions, segmentPolicy string, allow bool) error {
+func runSyncDirectory(ctx context.Context, storePath, root string, options directoryOptions, segmentPolicy string, allow bool, why string) error {
 	if options.Preview && allow {
 		return usageError{"--allow cannot be used with --preview"}
 	}
@@ -681,6 +696,7 @@ func runSyncDirectory(ctx context.Context, storePath, root string, options direc
 		return err
 	}
 	defer store.Close()
+	store = store.WithActivity(directActivity(why))
 	if err := store.RequireDocumentSource(ctx, source.ID); err != nil {
 		return err
 	}

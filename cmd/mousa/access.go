@@ -25,7 +25,7 @@ func accessCommand(ctx context.Context, storePath string, args []string) error {
 		}
 	})
 	if historySet {
-		return historyCommand(ctx, storePath, *sourceID, *history, flags.Args(), *create)
+		return historyCommand(ctx, storePath, *sourceID, *history, flags.Args(), *create, commandWhy(flags))
 	}
 	positional := flags.Args()
 	if len(positional) == 0 {
@@ -47,6 +47,7 @@ func accessCommand(ctx context.Context, storePath string, args []string) error {
 		return err
 	}
 	defer store.Close()
+	store = store.WithActivity(directActivity(commandWhy(flags)))
 	if _, err := store.GetSource(ctx, source.ID); err != nil {
 		if !*create || !sqlite.IsCode(err, sqlite.CodeNotFound) {
 			return err
@@ -69,7 +70,7 @@ func accessCommand(ctx context.Context, storePath string, args []string) error {
 
 // historyCommand sets whether an existing source retains retiring segment
 // text. It grants no access: --history never takes allow, deny, or --create.
-func historyCommand(ctx context.Context, storePath, sourceID, setting string, positional []string, create bool) error {
+func historyCommand(ctx context.Context, storePath, sourceID, setting string, positional []string, create bool, why string) error {
 	if sourceID == "" || len(positional) != 0 || create || (setting != "on" && setting != "off") {
 		return usageError{"access requires exactly --source ID --history on|off"}
 	}
@@ -82,6 +83,7 @@ func historyCommand(ctx context.Context, storePath, sourceID, setting string, po
 		return err
 	}
 	defer store.Close()
+	store = store.WithActivity(directActivity(why))
 	id, changed, err := store.SetSourceHistory(ctx, source.ID, setting == "on", accessActor)
 	if err != nil {
 		return err
@@ -124,6 +126,7 @@ func withdrawCommand(ctx context.Context, storePath string, args []string) error
 		return err
 	}
 	defer store.Close()
+	store = store.WithActivity(directActivity(commandWhy(flags)))
 	state, err := store.GetIngestState(ctx, source.ID)
 	if err != nil {
 		return err

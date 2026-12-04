@@ -149,7 +149,8 @@ func agentCommand(ctx context.Context, storePath string, args []string) error {
 		return usageError{nativePrincipalIDShape}
 	}
 	if op == "show" {
-		if len(args) != 2 {
+		showFlags := newCommandFlags("agent show")
+		if err := showFlags.Parse(args[2:]); err != nil || showFlags.NArg() != 0 {
 			return usageError{"agent show takes one agent name"}
 		}
 		store, err := sqlite.OpenReadOnly(ctx, storePath)
@@ -211,13 +212,14 @@ func agentCommand(ctx context.Context, storePath string, args []string) error {
 		return usageError{"too many grant targets"}
 	}
 	if op == "add" {
-		return addAgent(ctx, storePath, name, configPath, tokenFile, operator, events)
+		return addAgent(ctx, storePath, name, configPath, tokenFile, operator, events, commandWhy(flags))
 	}
 	store, err := sqlite.Open(ctx, storePath)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
+	store = store.WithActivity(directActivity(commandWhy(flags)))
 	if err := store.SetGrants(ctx, events); err != nil {
 		return err
 	}
@@ -227,7 +229,7 @@ func agentCommand(ctx context.Context, storePath string, args []string) error {
 	}{ID: name, Events: len(events)})
 }
 
-func addAgent(ctx context.Context, storePath, name, configPath, tokenFile string, operator bool, events []mousa.GrantEvent) error {
+func addAgent(ctx context.Context, storePath, name, configPath, tokenFile string, operator bool, events []mousa.GrantEvent, why string) error {
 	var config nativeConfig
 	existing, err := os.ReadFile(configPath)
 	switch {
@@ -262,6 +264,7 @@ func addAgent(ctx context.Context, storePath, name, configPath, tokenFile string
 		return err
 	}
 	defer store.Close()
+	store = store.WithActivity(directActivity(why))
 
 	result := map[string]any{"id": name, "restart_serve": true}
 	wroteToken := false

@@ -14,10 +14,17 @@ import (
 	"github.com/graydeon/mousa/internal/mousa"
 )
 
+// Activity is write-attribution metadata kept outside canonical records.
+type Activity struct {
+	Agent string
+	Why   string
+}
+
 // Store owns one physical SQLite write connection and, for a writable
 // store, a pool of read-only connections that read query snapshots in
 // parallel under WAL.
 type Store struct {
+	activity Activity
 	db       *sql.DB
 	reads    *sql.DB
 	readOnly bool
@@ -41,6 +48,16 @@ func Open(ctx context.Context, path string) (*Store, error) {
 // OpenReadOnly opens an existing canonical record store without mutating it.
 func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
 	return open(ctx, path, true)
+}
+
+// Path returns the absolute store path this Store opened.
+func (store *Store) Path() string { return store.path }
+
+// WithActivity attributes writes through a copy, including scoped transactions.
+func (store *Store) WithActivity(activity Activity) *Store {
+	scoped := *store
+	scoped.activity = activity
+	return &scoped
 }
 
 func open(ctx context.Context, path string, readOnly bool) (*Store, error) {

@@ -563,7 +563,7 @@ func (store *Store) writeNote(ctx context.Context, conn *sql.Conn, note mousa.No
 			return classify("write note supersession", err)
 		}
 	}
-	if err := appendLog(ctx, conn, mousa.LogKindNote, note.ID[:], sourceID[:], data); err != nil {
+	if err := store.activity.appendLog(ctx, conn, mousa.LogKindNote, note.ID[:], sourceID[:], data); err != nil {
 		return err
 	}
 	written, _, err := getNote(ctx, conn, sourceID, note.ItemID)

@@ -120,3 +120,17 @@ query trails, request history, and restored document activation. The same
 binary also ran `access --source second --create allow`, `collection create
 sample`, and `collection add --source second sample` before compression
 with `gzip -n`. No principal or token is stored in the fixture.
+
+## Schema-11 fixture
+
+`schema11_fixture.sqlite.gz` is the synthetic schema-10 fixture upgraded by the
+unmodified `3233133` binary. Generation used a `git archive` of that commit in
+fresh scratch, decompressed `schema10_fixture.sqlite.gz`, then ran:
+
+    mousa -store STORE migrate --offline
+    mousa -store STORE agent grant fixture-reader --read source:fixture-docs
+    mousa -store STORE verify
+
+Verification reported nonzero note, trail, request, grant and collection-member
+counts. The closed store was compressed with `gzip -n -c`; no SQLite CLI or live
+store was used.

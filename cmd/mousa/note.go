@@ -92,7 +92,7 @@ func rememberCommand(ctx context.Context, storePath string, client *nativeClient
 			return errors.New("note text must be valid UTF-8")
 		}
 		result, err := client.post(ctx, "/v1/notes", nativeNote{
-			nativeLabels: nativeLabels{Client: client.metadata},
+			nativeLabels: nativeLabels{Client: client.metadata, Why: commandWhy(flags)},
 			Scope:        nativeScope{Source: *sourceID}, Text: string(text), Citations: citations,
 			Path: notePath, Supersedes: supersedes,
 		})
@@ -106,6 +106,7 @@ func rememberCommand(ctx context.Context, storePath string, client *nativeClient
 		return err
 	}
 	defer store.Close()
+	store = store.WithActivity(directActivity(commandWhy(flags)))
 	note, err := rememberNote(ctx, store, source, accessActor, text, citations, supersedes, nil, notePath)
 	if err != nil {
 		return err
@@ -170,7 +171,7 @@ func notesCommand(ctx context.Context, storePath string, args []string) error {
 		return err
 	}
 	if operation == "import" {
-		return runNotesImport(ctx, storePath, source)
+		return runNotesImport(ctx, storePath, source, commandWhy(flags))
 	}
 	store, err := sqlite.OpenReadOnly(ctx, storePath)
 	if err != nil {
@@ -181,18 +182,21 @@ func notesCommand(ctx context.Context, storePath string, args []string) error {
 	if err != nil {
 		return err
 	}
+	items := make([]mousa.ReadItem, 0, len(notes))
+	defer func() { logReads(store.Path(), directAgent(), commandWhy(flags), items) }()
 	encoder := json.NewEncoder(os.Stdout)
 	for _, note := range notes {
 		if err := encoder.Encode(note); err != nil {
 			return err
 		}
+		items = append(items, mousa.ReadItem{SourceID: note.SourceID, ItemID: note.ItemID})
 	}
 	return nil
 }
 
 // runNotesImport validates every stdin record before the batch write begins, so
 // a malformed line never becomes a partial import.
-func runNotesImport(ctx context.Context, storePath string, source mousa.Source) error {
+func runNotesImport(ctx context.Context, storePath string, source mousa.Source, why string) error {
 	data, err := readBoundedInput(os.Stdin, 16<<20, "notes import")
 	if err != nil {
 		return err
@@ -267,6 +271,7 @@ func runNotesImport(ctx context.Context, storePath string, source mousa.Source) 
 		return err
 	}
 	defer store.Close()
+	store = store.WithActivity(directActivity(why))
 	created, err := store.ImportNotes(ctx, source.ID, notes, func(scoped *sqlite.Store, exported sqlite.ExportedNote) error {
 		var path *string
 		if exported.Path != "" {

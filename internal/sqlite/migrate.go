@@ -33,13 +33,13 @@ WHERE li.source_id = head.source_id AND li.item_id = head.item_id AND li.active 
   AND json_extract(CAST(a.record_json AS TEXT), '$.operation') = 'document'
   AND json_extract(CAST(o.record_json AS TEXT), '$.finished_at_usec') > json_extract(CAST(a.record_json AS TEXT), '$.received_at_usec')`
 
-// Migrate upgrades a schema-7 through schema-10 store to the current schema in
+// Migrate upgrades a schema-7 through schema-11 store to the current schema in
 // place. The whole migration is one immediate transaction: the header still
 // names its old version on any failure, so a partial upgrade is impossible. A
 // store at the current version is a no-op; any older Mousa store keeps the
 // re-sync refusal; a missing file is never created. An upgrade from before
 // schema 11 requires non-nil grants, which may be empty for an offline store.
-func Migrate(ctx context.Context, path string, grants []mousa.GrantEvent) error {
+func Migrate(ctx context.Context, path string, grants []mousa.GrantEvent, activity Activity) error {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return wrap(CodeInternal, "resolve database path", err)
@@ -135,37 +135,42 @@ func Migrate(ctx context.Context, path string, grants []mousa.GrantEvent) error 
 		}
 		statements = append(statements, historySQL)
 	}
-	statements = append(statements,
-		`ALTER TABLE log RENAME TO log_old`,
-		`DROP INDEX log_source_kind_seq_idx`,
-		`DROP INDEX log_source_seq_idx`,
-		logSQL,
-		`INSERT INTO log SELECT * FROM log_old ORDER BY seq`,
-		`DROP TABLE log_old`,
-		grantsSQL)
+	if version < 11 {
+		statements = append(statements,
+			`ALTER TABLE log RENAME TO log_old`,
+			`DROP INDEX log_source_kind_seq_idx`,
+			`DROP INDEX log_source_seq_idx`,
+			logSQL,
+			`INSERT INTO log SELECT * FROM log_old ORDER BY seq`,
+			`DROP TABLE log_old`,
+			grantsSQL)
+	}
 	if version < 10 {
 		statements = append(statements,
 			`ALTER TABLE local_items ADD COLUMN activation_seq INTEGER REFERENCES log(seq) CHECK (activation_seq IS NULL OR (activation_seq > 0 AND active = 1))`,
 			legacyActivationBackfillSQL)
 	}
+	statements = append(statements, activitySQL)
 	for _, statement := range statements {
 		if _, err := conn.ExecContext(ctx, statement); err != nil {
 			return startupError("migrate store", err)
 		}
 	}
-	sets, err := readCollections(ctx, conn, "")
-	if err != nil {
-		return err
-	}
-	for _, set := range sets {
-		for _, id := range set.Sources {
-			if err := appendCollectionMember(ctx, conn, set.Name, id, mousa.EventOn, "migration"); err != nil {
-				return err
+	if version < 11 {
+		sets, err := readCollections(ctx, conn, "")
+		if err != nil {
+			return err
+		}
+		for _, set := range sets {
+			for _, id := range set.Sources {
+				if err := appendCollectionMember(ctx, conn, set.Name, id, mousa.EventOn, "migration", activity); err != nil {
+					return err
+				}
 			}
 		}
-	}
-	if err := appendGrants(ctx, conn, grants, "migration"); err != nil {
-		return err
+		if err := appendGrants(ctx, conn, grants, "migration", activity); err != nil {
+			return err
+		}
 	}
 	var invalid int
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)`).Scan(&invalid); err != nil {
