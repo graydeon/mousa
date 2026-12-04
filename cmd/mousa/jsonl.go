@@ -289,7 +289,7 @@ func scanItemStream(ctx context.Context, input io.Reader, visit func(line int, r
 	return nil
 }
 
-func runSyncJSONL(ctx context.Context, storePath, externalSourceID string, input io.Reader, segmentPolicy string, allow bool, why string) error {
+func runSyncJSONL(ctx context.Context, storePath, externalSourceID string, input io.Reader, segmentPolicy string, _ bool, why string) error {
 	started := time.Now()
 	source, err := streamSource(externalSourceID)
 	if err != nil {
@@ -337,11 +337,6 @@ func runSyncJSONL(ctx context.Context, storePath, externalSourceID string, input
 		return scanErr
 	}
 	result.TotalItems = len(lineOf)
-	if allow {
-		if err := allowAfterSync(ctx, store, source.ID, &result); err != nil {
-			return err
-		}
-	}
 	result.StoreBytes = store.MainFileBytes()
 	result.ElapsedSecs = time.Since(started).Seconds()
 	return emit(result)

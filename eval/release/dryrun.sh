@@ -65,7 +65,7 @@ cat "$out/first/SHA256SUMS"
 
 binary=$out/first/mousa-linux-amd64
 printf '%s\n' '{"id":"inspection","text":"The harbor inspection uses dry dock 3."}' |
-	"$binary" -store "$out/smoke.sqlite" sync --allow --source release-smoke > /dev/null
+	"$binary" -store "$out/smoke.sqlite" sync --source release-smoke > /dev/null
 "$binary" -store "$out/smoke.sqlite" query --source release-smoke 'harbor inspection' > "$out/answer.json"
 "$binary" version > "$out/version.json"
 python3 - "$out/answer.json" "$out/version.json" "$source_commit" "$release_version" <<'PY'

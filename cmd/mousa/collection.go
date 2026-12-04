@@ -59,9 +59,6 @@ func collectionCommand(ctx context.Context, path string, args []string) error {
 		return err
 	}
 	defer store.Close()
-	if op != "create" {
-		store = store.WithActivity(directActivity(commandWhy(flags)))
-	}
 	if op == "create" {
 		err = store.CreateCollection(ctx, name)
 	} else {

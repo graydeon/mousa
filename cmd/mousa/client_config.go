@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
-	"github.com/graydeon/mousa/internal/sqlite"
 )
 
 // The client configuration lets an agent run plain `mousa query` against a
@@ -140,96 +139,27 @@ func expandHarness(value string) (string, error) {
 }
 
 // agentCommand edits the serve configuration offline. It needs no store.
-func agentCommand(ctx context.Context, storePath string, args []string) error {
-	if storePath == "" || len(args) < 2 || (args[0] != "add" && args[0] != "grant" && args[0] != "revoke" && args[0] != "show") {
-		return usageError{"agent requires -store STORE and add, grant, revoke or show NAME"}
+func agentCommand(_ context.Context, _ string, args []string) error {
+	if len(args) < 2 || args[0] != "add" {
+		return usageError{"agent requires add NAME --config FILE"}
 	}
-	op, name := args[0], args[1]
+	name := args[1]
 	if !mousa.ValidPrincipalID(name) {
 		return usageError{nativePrincipalIDShape}
 	}
-	if op == "show" {
-		showFlags := newCommandFlags("agent show")
-		if err := showFlags.Parse(args[2:]); err != nil || showFlags.NArg() != 0 {
-			return usageError{"agent show takes one agent name"}
-		}
-		store, err := sqlite.OpenReadOnly(ctx, storePath)
-		if err != nil {
-			return err
-		}
-		defer store.Close()
-		grants, err := store.AgentGrants(ctx, name)
-		if err != nil {
-			return err
-		}
-		return emit(grants)
-	}
-	flags := newCommandFlags("agent " + op)
-	var configPath, tokenFile string
-	var operator bool
-	if op == "add" {
-		flags.StringVar(&configPath, "config", "", "serve configuration file (required); created if absent")
-		flags.StringVar(&tokenFile, "token-file", "", "write the token to a new 0600 file instead of printing it")
-		flags.BoolVar(&operator, "operator", false, "let the principal read request history and the stage stream")
-	}
-	state := mousa.EventOn
-	if op == "revoke" {
-		state = mousa.EventOff
-	}
-	var events []mousa.GrantEvent
-	seen := make(map[mousa.GrantEvent]bool)
-	add := func(target string, directions ...mousa.GrantDirection) error {
-		if _, _, _, err := mousa.ParseGrantTarget(target); err != nil {
-			return err
-		}
-		for _, direction := range directions {
-			event := mousa.GrantEvent{Principal: name, Direction: direction, Target: target, State: state}
-			if !seen[event] {
-				seen[event] = true
-				events = append(events, event)
-			}
-		}
-		return nil
-	}
-	all := flags.Bool("all", false, "read and write every source")
-	flags.Func("source", "read and write this source; repeatable", func(s string) error {
-		return add("source:"+s, mousa.GrantRead, mousa.GrantWrite)
-	})
-	flags.Func("read", "read grant target; repeatable", func(target string) error { return add(target, mousa.GrantRead) })
-	flags.Func("write", "write grant target; repeatable", func(target string) error { return add(target, mousa.GrantWrite) })
+	flags := newCommandFlags("agent add")
+	configPath := flags.String("config", "", "serve configuration file (required); created if absent")
+	tokenFile := flags.String("token-file", "", "write the token to a new 0600 file instead of printing it")
 	if err := flags.Parse(args[2:]); err != nil {
 		return usageError{err.Error()}
 	}
-	if *all {
-		if err := add("all", mousa.GrantRead, mousa.GrantWrite); err != nil {
-			return err
-		}
+	if flags.NArg() != 0 || *configPath == "" {
+		return usageError{"agent add requires --config FILE"}
 	}
-	if flags.NArg() != 0 || (op == "add" && configPath == "") || (op != "add" && len(events) == 0) {
-		return usageError{"agent add requires --config FILE; grant and revoke require grant targets"}
-	}
-	if len(events) > nativeMaxGrantEntries {
-		return usageError{"too many grant targets"}
-	}
-	if op == "add" {
-		return addAgent(ctx, storePath, name, configPath, tokenFile, operator, events, commandWhy(flags))
-	}
-	store, err := sqlite.Open(ctx, storePath)
-	if err != nil {
-		return err
-	}
-	defer store.Close()
-	store = store.WithActivity(directActivity(commandWhy(flags)))
-	if err := store.SetGrants(ctx, events); err != nil {
-		return err
-	}
-	return emit(struct {
-		ID     string `json:"id"`
-		Events int    `json:"events"`
-	}{ID: name, Events: len(events)})
+	return addAgent(name, *configPath, *tokenFile)
 }
 
-func addAgent(ctx context.Context, storePath, name, configPath, tokenFile string, operator bool, events []mousa.GrantEvent, why string) error {
+func addAgent(name, configPath, tokenFile string) error {
 	var config nativeConfig
 	existing, err := os.ReadFile(configPath)
 	switch {
@@ -247,7 +177,6 @@ func addAgent(ctx context.Context, storePath, name, configPath, tokenFile string
 	sum := sha256.Sum256([]byte(token))
 	config.Principals = append(config.Principals, nativePrincipalConfig{
 		ID: name, TokenSHA256: hex.EncodeToString(sum[:]),
-		Operator: operator,
 	})
 	updated, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
@@ -258,13 +187,6 @@ func addAgent(ctx context.Context, storePath, name, configPath, tokenFile string
 	if _, err := parseNativeConfig(updated); err != nil {
 		return err
 	}
-
-	store, err := sqlite.Open(ctx, storePath)
-	if err != nil {
-		return err
-	}
-	defer store.Close()
-	store = store.WithActivity(directActivity(why))
 
 	result := map[string]any{"id": name, "restart_serve": true}
 	wroteToken := false
@@ -288,16 +210,10 @@ func addAgent(ctx context.Context, storePath, name, configPath, tokenFile string
 		}
 		result["token_file"] = tokenFile
 	}
-	if err := store.AddAgentGrants(ctx, name, events); err != nil {
-		return err
-	}
 	if err := replaceFile(configPath, updated); err != nil {
 		return err
 	}
 	wroteToken = false
-	if len(events) == 0 {
-		fmt.Fprintln(os.Stderr, "Agent has no grants.")
-	}
 	return emit(result)
 }
 

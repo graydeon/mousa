@@ -29,10 +29,8 @@ func (store *Store) SetCollectionSource(ctx context.Context, name string, id mou
 			return nil
 		}
 		if !add {
-			if _, err := conn.ExecContext(ctx, `DELETE FROM collection_sources WHERE collection = ? AND source_id = ?`, name, id[:]); err != nil {
-				return classify("remove collection source", err)
-			}
-			return appendCollectionMember(ctx, conn, name, id, mousa.EventOff, "cli", store.activity)
+			_, err := conn.ExecContext(ctx, `DELETE FROM collection_sources WHERE collection = ? AND source_id = ?`, name, id[:])
+			return classify("remove collection source", err)
 		}
 		if len(sources) == mousa.MaxScopeSources {
 			return wrap(CodeResourceLimit, "add collection source", errors.New("collection source limit reached"))
@@ -40,10 +38,8 @@ func (store *Store) SetCollectionSource(ctx context.Context, name string, id mou
 		if _, err := getSource(ctx, conn, id); err != nil {
 			return err
 		}
-		if _, err := conn.ExecContext(ctx, `INSERT INTO collection_sources(collection, source_id) VALUES(?, ?)`, name, id[:]); err != nil {
-			return classify("add collection source", err)
-		}
-		return appendCollectionMember(ctx, conn, name, id, mousa.EventOn, "cli", store.activity)
+		_, err = conn.ExecContext(ctx, `INSERT INTO collection_sources(collection, source_id) VALUES(?, ?)`, name, id[:])
+		return classify("add collection source", err)
 	})
 }
 

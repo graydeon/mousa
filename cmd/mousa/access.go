@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"flag"
 	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
@@ -12,66 +11,18 @@ import (
 
 func accessCommand(ctx context.Context, storePath string, args []string) error {
 	flags := newCommandFlags("access")
-	sourceID := flags.String("source", "", "external source ID instead of a directory root")
-	create := flags.Bool("create", false, "register the explicit JSONL source first; requires --source and allow")
+	sourceID := flags.String("source", "", "external source ID")
 	history := flags.String("history", "", "retain retired segment text: on or off")
 	if err := flags.Parse(args); err != nil {
 		return usageError{err.Error()}
 	}
-	var historySet bool
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "history" {
-			historySet = true
-		}
-	})
-	if historySet {
-		return historyCommand(ctx, storePath, *sourceID, *history, flags.Args(), *create, commandWhy(flags))
-	}
-	positional := flags.Args()
-	if len(positional) == 0 {
-		return usageError{"access requires a source and allow or deny"}
-	}
-	access := mousa.SourceAccess(positional[len(positional)-1])
-	if access.Validate() != nil {
-		return usageError{"access effect must be allow or deny"}
-	}
-	if *create && (*sourceID == "" || access != mousa.SourceAccessAllow) {
-		return usageError{"access --create requires --source <external-id> and allow"}
-	}
-	source, label, err := selectSource(*sourceID, positional[:len(positional)-1], "access")
-	if err != nil {
-		return err
-	}
-	store, err := sqlite.Open(ctx, storePath)
-	if err != nil {
-		return err
-	}
-	defer store.Close()
-	store = store.WithActivity(directActivity(commandWhy(flags)))
-	if _, err := store.GetSource(ctx, source.ID); err != nil {
-		if !*create || !sqlite.IsCode(err, sqlite.CodeNotFound) {
-			return err
-		}
-		if err := store.PutSource(ctx, source); err != nil {
-			return err
-		}
-	}
-	event, changed, err := store.SetSourceAccess(ctx, source.ID, access, accessActor)
-	if err != nil {
-		return err
-	}
-	return emit(struct {
-		Source        string              `json:"source"`
-		Access        mousa.SourceAccess  `json:"access"`
-		AccessEventID mousa.AccessEventID `json:"access_event_id"`
-		Changed       bool                `json:"changed"`
-	}{label, event.Access, event.ID, changed})
+	return historyCommand(ctx, storePath, *sourceID, *history, flags.Args(), commandWhy(flags))
 }
 
 // historyCommand sets whether an existing source retains retiring segment
 // text. It grants no access: --history never takes allow, deny, or --create.
-func historyCommand(ctx context.Context, storePath, sourceID, setting string, positional []string, create bool, why string) error {
-	if sourceID == "" || len(positional) != 0 || create || (setting != "on" && setting != "off") {
+func historyCommand(ctx context.Context, storePath, sourceID, setting string, positional []string, why string) error {
+	if sourceID == "" || len(positional) != 0 || (setting != "on" && setting != "off") {
 		return usageError{"access requires exactly --source ID --history on|off"}
 	}
 	source, label, err := selectSource(sourceID, nil, "access")

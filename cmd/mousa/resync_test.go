@@ -27,7 +27,7 @@ func TestDirectoryResyncAfterGrowth(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "m.md", "Marmosets stay unchanged.")
 	writeFile(t, root, "z.md", "Zebrafish swim in the first revision.")
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 
 	writeResyncRepro(t, root)
 	_, second := run.run(false, "sync", root)
@@ -59,7 +59,7 @@ func TestDirectoryResyncNewFileSortOrder(t *testing.T) {
 			writeFile(t, root, "m.md", "Marmosets stay unchanged.")
 			writeFile(t, root, "s.md", "Salamanders stay unchanged.")
 			writeFile(t, root, "t.md", "Toucans sit in the first revision.")
-			run.run(false, "sync", "--allow", root)
+			run.run(false, "sync", root)
 
 			writeFile(t, root, test.firstNew, "Newcomer notes join the folder.")
 			writeFile(t, root, test.secondNew, "Newcomer notes join the folder.")
@@ -85,7 +85,7 @@ func TestDirectoryResyncRemovalsAndAdditions(t *testing.T) {
 	writeFile(t, root, "delta.md", "Dingoes stay unchanged.")
 	writeFile(t, root, "epsilon.md", "Emus stay unchanged.")
 	writeFile(t, root, "gamma.md", "Geckos sit in the first revision.")
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 
 	if err := os.Remove(filepath.Join(root, "beta.md")); err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestDirectoryResyncAcrossBatchBoundary(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		writeFile(t, root, fmt.Sprintf("f%02d.md", i), fmt.Sprintf("Filler file number %d stays unchanged.", i))
 	}
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 
 	// One addition and one edit sort below the batch boundary, one of each above.
 	writeFile(t, root, "f05x.md", "Newcomer below the batch boundary.")
@@ -150,7 +150,7 @@ func TestDirectoryResyncTwiceUnchangedWritesNothing(t *testing.T) {
 	writeFile(t, root, "a.md", "Aardvarks stay unchanged.")
 	writeFile(t, root, "m.md", "Marmosets stay unchanged.")
 	writeFile(t, root, "z.md", "Zebrafish stay unchanged.")
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	db := openRawStore(t, run.store)
 	receiptsBefore := countRows(t, db, "ingest_receipts")
 	observationsBefore := countRows(t, db, "observations")
@@ -171,7 +171,7 @@ func TestDirectoryResyncTwiceUnchangedWritesNothing(t *testing.T) {
 
 func TestDirectoryResyncThroughServer(t *testing.T) {
 	run, root := setup(t)
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	endpoint, token := startServedDirectoryTest(t, run)
 
 	writeFile(t, root, "m.md", "Marmosets stay unchanged.")
@@ -228,7 +228,7 @@ func TestDirectoryResyncRecordsNoSequence(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "m.md", "Marmosets stay unchanged.")
 	writeFile(t, root, "z.md", "Zebrafish swim in the first revision.")
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	writeResyncRepro(t, root)
 	run.run(false, "sync", root)
 	sequences := directoryReceiptSequences(t, run.store)
@@ -273,7 +273,7 @@ func seedNumberedReceipt(t *testing.T, store *sqlite.Store, source mousa.Source,
 // numbers when their content returns, and new revisions carry none.
 func TestDirectoryResyncKeepsOldNumberedReceipts(t *testing.T) {
 	run, root := setup(t)
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	source, _, err := directorySource(root)
 	if err != nil {
 		t.Fatal(err)

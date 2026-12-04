@@ -15,7 +15,7 @@ import (
 // CLI with no flags and no token in the environment.
 func TestAgentAddAndClientConfig(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "memory", "--create", "allow")
+	run.run(false, "sync", "--source", "bootstrap")
 	dir := t.TempDir()
 	serveConfig := filepath.Join(dir, "principals.json")
 	cli := func(env []string, args ...string) (string, error) {
@@ -31,9 +31,9 @@ func TestAgentAddAndClientConfig(t *testing.T) {
 	// file, and never prints it.
 	tokenFile := filepath.Join(dir, "codex.token")
 	agent := func(args ...string) (string, error) {
-		return cli(nil, append([]string{"-store", run.store, "agent"}, args...)...)
+		return cli(nil, append([]string{"agent"}, args...)...)
 	}
-	out, err := agent("add", "codex", "--config", serveConfig, "--source", "memory", "--token-file", tokenFile)
+	out, err := agent("add", "codex", "--config", serveConfig, "--token-file", tokenFile)
 	if err != nil {
 		t.Fatalf("agent add failed: %s", out)
 	}
@@ -48,7 +48,7 @@ func TestAgentAddAndClientConfig(t *testing.T) {
 		t.Fatalf("agent add --token-file printed the wrong thing: %s", out)
 	}
 	// Without --token-file the token is printed once.
-	out, err = agent("add", "devin", "--config", serveConfig, "--read", "source:memory")
+	out, err = agent("add", "devin", "--config", serveConfig)
 	var printed struct{ Token string }
 	if err != nil || json.Unmarshal([]byte(out), &printed) != nil || printed.Token == "" {
 		t.Fatalf("agent add did not print a token: %v %s", err, out)
@@ -57,9 +57,9 @@ func TestAgentAddAndClientConfig(t *testing.T) {
 	// leave the configuration as it was.
 	before, _ := os.ReadFile(serveConfig)
 	for _, args := range [][]string{
-		{"add", "codex", "--config", serveConfig, "--source", "memory"},
-		{"add", "../x", "--config", serveConfig, "--source", "memory"},
-		{"add", "reader", "--config", serveConfig, "--source", "memory", "--token-file", tokenFile},
+		{"add", "codex", "--config", serveConfig},
+		{"add", "../x", "--config", serveConfig},
+		{"add", "reader", "--config", serveConfig, "--token-file", tokenFile},
 	} {
 		if out, err := agent(args...); err == nil {
 			t.Fatalf("%v should fail: %s", args, out)
@@ -93,9 +93,10 @@ func TestAgentAddAndClientConfig(t *testing.T) {
 	if out, err := cli(commandEnv, "query", "--source", "memory", "otters"); err != nil || !strings.Contains(out, "Otters hold hands") {
 		t.Fatalf("token_command query failed: %v %s", err, out)
 	}
-	// MOUSA_TOKEN wins over the configured source: devin may only read.
-	if out, err := cli(append(fileEnv, "MOUSA_TOKEN="+printed.Token), "remember", "--source", "memory", "x"); err == nil {
-		t.Fatalf("read-only token wrote a note: %s", out)
+	// An environment credential overrides the configured token file, even with an invalid harness path.
+	overrideEnv := []string{fileEnv[0], "MOUSA_HARNESS=../codex", "MOUSA_TOKEN=" + printed.Token}
+	if out, err := cli(overrideEnv, "remember", "--source", "memory", "The second agent can write, too."); err != nil {
+		t.Fatalf("environment token did not override the configured token file: %v %s", err, out)
 	}
 	// A harness name cannot walk out of the token directory, and offline
 	// commands are refused instead of falling back to a store.

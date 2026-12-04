@@ -356,7 +356,6 @@ class ClaudeCodeEndToEndTests(unittest.TestCase):
                 "sync",
                 "--source",
                 "sessions",
-                "--allow",
             ],
             input=adapter.stdout,
             stdout=subprocess.PIPE,
@@ -417,11 +416,22 @@ class ClaudeCodeEndToEndTests(unittest.TestCase):
             root, store, principals = tmp / "sessions", tmp / "s.sqlite", tmp / "principals.json"
             rows = small_session_rows() + [user_line("u-wide", "2026-11-02T10:00:09.000Z", '<"&\\\n' * 400_000)]
             write_jsonl(root, "proj-a/sess-1", rows)
-            mousa = lambda *args, **kw: subprocess.run([self.mousa, "-store", str(store), *args], check=True,
-                                                       stdout=subprocess.PIPE, **kw)
-            mousa("access", "--source", "sessions", "--create", "allow")
-            mousa("agent", "add", "ingest", "--config", str(principals), "--source", "sessions",
-                  "--token-file", str(tmp / "token"))
+            subprocess.run([self.mousa, "-store", str(store), "sync", "--source", "sessions"],
+                           input=b"", check=True, stdout=subprocess.PIPE)
+            subprocess.run(
+                [
+                    self.mousa,
+                    "agent",
+                    "add",
+                    "ingest",
+                    "--config",
+                    str(principals),
+                    "--token-file",
+                    str(tmp / "token"),
+                ],
+                check=True,
+                stdout=subprocess.PIPE,
+            )
             serve = subprocess.Popen([self.mousa, "-store", str(store), "serve", "--listen", "127.0.0.1:0",
                                       "--config", str(principals)], stdout=subprocess.PIPE, text=True)
             self.addCleanup(serve.stdout.close)

@@ -28,26 +28,16 @@ func TestSourceAccessAllowDenyAndWithdrawal(t *testing.T) {
 	}
 	document := addEnforcedDocument(t, store, batch.Observation, "access-body", "harbor access evidence")
 	sourceID := batch.Source.ID
-	search := func() (mousa.SourceDecision, []mousa.Passage) {
+	search := func(want mousa.SourceAccess) []mousa.Passage {
 		t.Helper()
 		result, err := store.Query(ctx, auditRequest(sourceID))
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || result.Access != want {
+			t.Fatalf("query = %+v, %v, want access %q", result, err, want)
 		}
-		return result.Trail.Sources[0], result.Passages
-	}
-	requireReasons := func(decision mousa.SourceDecision, outcome string, access mousa.SourceAccess, reasons ...string) {
-		t.Helper()
-		if decision.Outcome != outcome || decision.Access != access || !reflect.DeepEqual(decision.Reasons, reasons) {
-			t.Fatalf("decision = %s %s %v, want %s %s %v", decision.Outcome, decision.Access, decision.Reasons, outcome, access, reasons)
-		}
+		return result.Passages
 	}
 
-	decision, candidates := search()
-	requireReasons(decision, "deny", "default", "access_default")
-	if decision.AccessEventID != nil {
-		t.Fatalf("default decision cited an event: %v", decision.AccessEventID)
-	}
+	candidates := search(mousa.SourceAccessDeny)
 	if len(candidates) != 0 {
 		t.Fatalf("default-denied source released candidates: %#v", candidates)
 	}
@@ -56,11 +46,7 @@ func TestSourceAccessAllowDenyAndWithdrawal(t *testing.T) {
 	if err != nil || !changed || allowEvent.Access != mousa.SourceAccessAllow {
 		t.Fatalf("SetSourceAccess(allow) = %#v, %v, %v", allowEvent, changed, err)
 	}
-	decision, candidates = search()
-	requireReasons(decision, "allow", mousa.SourceAccessAllow, "allow")
-	if decision.AccessEventID == nil || *decision.AccessEventID != allowEvent.ID {
-		t.Fatalf("allow decision cited %v, want %v", decision.AccessEventID, allowEvent.ID)
-	}
+	candidates = search("")
 	if len(candidates) != 1 || candidates[0].SegmentID != document.segments[0].ID {
 		t.Fatalf("allowed candidates = %#v", candidates)
 	}
@@ -81,11 +67,7 @@ func TestSourceAccessAllowDenyAndWithdrawal(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM access_events WHERE source_id = ?`, sourceID[:]).Scan(&eventRows); err != nil || eventRows != 2 {
 		t.Fatalf("access_events rows = %d, %v, want 2", eventRows, err)
 	}
-	decision, candidates = search()
-	requireReasons(decision, "deny", mousa.SourceAccessDeny, "access_denied")
-	if decision.AccessEventID == nil || *decision.AccessEventID != denyEvent.ID {
-		t.Fatalf("deny decision cited %v, want %v", decision.AccessEventID, denyEvent.ID)
-	}
+	candidates = search(mousa.SourceAccessDeny)
 	if len(candidates) != 0 {
 		t.Fatalf("denied source released candidates: %#v", candidates)
 	}
@@ -93,8 +75,7 @@ func TestSourceAccessAllowDenyAndWithdrawal(t *testing.T) {
 	if _, changed, err := store.SetSourceAccess(ctx, sourceID, mousa.SourceAccessAllow, "test"); err != nil || !changed {
 		t.Fatalf("SetSourceAccess(allow) = %v, %v", changed, err)
 	}
-	decision, candidates = search()
-	requireReasons(decision, "allow", mousa.SourceAccessAllow, "allow")
+	candidates = search("")
 	if len(candidates) != 1 {
 		t.Fatalf("re-allowed source candidates = %#v", candidates)
 	}
@@ -107,8 +88,7 @@ func TestSourceAccessAllowDenyAndWithdrawal(t *testing.T) {
 	if err := store.WithdrawSource(ctx, withdrawal); err != nil {
 		t.Fatalf("WithdrawSource: %v", err)
 	}
-	decision, candidates = search()
-	requireReasons(decision, "deny", mousa.SourceAccessAllow, "source_withdrawn")
+	candidates = search(mousa.SourceAccessDeny)
 	if len(candidates) != 0 {
 		t.Fatalf("withdrawn source released candidates: %#v", candidates)
 	}
@@ -207,7 +187,7 @@ func (f *accessOrderFixture) requireRefused(t *testing.T) {
 		t.Fatalf("refused query released %#v", result)
 	}
 	other, err := f.query(t, f.other)
-	if err != nil || other.Trail.Sources[0].Access != mousa.SourceAccessAllow {
+	if err != nil || other.Access != "" {
 		t.Fatalf("other source query = %v, %v, want the allow access setting", other, err)
 	}
 }
