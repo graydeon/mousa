@@ -8,6 +8,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
+from test_codex import message, meta
 from test_devin_grok import write_jsonl
 
 UNIQUE_PI_PROSE = "bounded reader selection prose 4f7f0d2d"
@@ -55,6 +56,24 @@ class CheckReadersTests(unittest.TestCase):
             self.assertEqual(0, proc.returncode, proc.stderr)
             self.assertIn("pi: no sessions", proc.stdout)
 
+    def test_codex_retries_when_recent_rollouts_are_guardian_reviews(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            sessions = home / ".codex/sessions"
+            for i in range(3):
+                path = write_jsonl(sessions / f"rollout-review-{i}.jsonl", [
+                    meta(f"Review-{i}", thread_source="guardian_review"), message("user", "Automatic review."),
+                ])
+                os.utime(path, (2 + i, 2 + i))
+            empty = run_check(home)
+            self.assertEqual(1, empty.returncode, empty.stderr)
+            self.assertIn("codex: no records", empty.stderr)
+            older = write_jsonl(sessions / "rollout-ordinary.jsonl", [meta("Ordinary"), message("user", "Older prose.")])
+            os.utime(older, (1, 1))
+            proc = run_check(home)
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            self.assertIn("codex: ok (1 records)", proc.stdout)
+
     def test_valid_pi_session_is_ok_without_copying_prose(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -82,17 +101,22 @@ class CheckReadersTests(unittest.TestCase):
             finally:
                 project.chmod(0o700)
 
-    def test_newer_header_only_pi_sessions_leave_valid_older_one_unread(self):
+    def test_recent_pi_prose_keeps_the_read_bounded(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             root = home / ".pi/agent/sessions"
+            pi_file(root, "header-only.jsonl", [PI_HEADER], 1)
+            empty = run_check(home)
+            self.assertEqual(1, empty.returncode, empty.stderr)
+            self.assertIn("pi: no records", empty.stderr)
+
             write_pi_message(root, "z-oldest.jsonl", 1_000_000_000)
             for index in range(3):
-                pi_file(root, f"a-header-{index}.jsonl", [PI_HEADER], 2_000_000_000 + index)
+                write_pi_message(root, f"a-recent-{index}.jsonl", 2_000_000_000 + index)
 
             proc = run_check(home)
-            self.assertEqual(1, proc.returncode)
-            self.assertIn("pi: no records", proc.stderr)
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            self.assertIn("pi: ok (3 records)", proc.stdout)
             self.assertNotIn(UNIQUE_PI_PROSE, proc.stdout)
             self.assertNotIn(UNIQUE_PI_PROSE, proc.stderr)
 
@@ -109,7 +133,7 @@ class CheckReadersTests(unittest.TestCase):
             self.assertIn("claude-code: reader failed", proc.stderr)
             self.assertIn("pi: ok", proc.stdout)
 
-    def test_hermes_bounded_database_selection_and_empty_database(self):
+    def test_hermes_retries_when_recent_database_sessions_are_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             db_path = home / ".hermes/state.db"
@@ -135,8 +159,8 @@ class CheckReadersTests(unittest.TestCase):
                 )
 
             proc = run_check(home)
-            self.assertEqual(1, proc.returncode)
-            self.assertIn("hermes: no records", proc.stderr)
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            self.assertIn("hermes: ok (1 records)", proc.stdout)
             self.assertNotIn(UNIQUE_PI_PROSE, proc.stdout)
             self.assertNotIn(UNIQUE_PI_PROSE, proc.stderr)
 

@@ -29,13 +29,19 @@ def check_directories(harness, root):
                 pass
 
 
+def read_records(reader, root, options, limit):
+    counts = new_counts()
+    counts["read_errors"] = 0
+    for _ in reader.all_records(root, counts=counts, limit=limit, **options):
+        pass
+    return counts
+
+
 def main():
     failed = False
     with open(os.devnull, "w") as diagnostics:
         for harness, script, default, _ in READERS:
             root = Path(default).expanduser()
-            counts = new_counts()
-            counts["read_errors"] = 0
             try:
                 try:
                     with os.scandir(root):
@@ -47,8 +53,9 @@ def main():
                 with redirect_stderr(diagnostics):
                     reader = import_module(Path(script).stem)
                     options = {"tool_calls": False} if harness in ("claude-code", "codex", "hermes", "omp") else {}
-                    for _ in reader.all_records(root, counts=counts, limit=3, **options):
-                        pass
+                    counts = read_records(reader, root, options, 3)
+                    if counts["files"] and not counts["records"] and not counts["read_errors"]:
+                        counts = read_records(reader, root, options, None)
             except Exception as error:
                 print(f"{harness}: reader failed ({type(error).__name__})", file=sys.stderr)
                 failed = True
