@@ -37,11 +37,10 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test ./... -count=1
-      - name: Client acceptance
-        run: |
-          python3 -m unittest discover -s eval/milestone
-          go build -o mousa ./cmd/mousa
-          python3 eval/local/workflow_test.py --mousa ./mousa
+      - name: Build CLI
+        run: go build -o mousa ./cmd/mousa
+      - name: Session adapters
+        run: MOUSA="$PWD/mousa" python3 -m unittest discover -s adapters/sessions
       - name: Check documented commands
         run: python3 eval/check_doc_commands.py ./mousa README.md docs/USAGE.md
 

@@ -14,6 +14,5 @@ docs/agents/
 .claude/
 .codex/
 
-# Optional local evaluation dependencies and bytecode
-/eval/local/qmd/node_modules/
+# Python bytecode
 __pycache__/
