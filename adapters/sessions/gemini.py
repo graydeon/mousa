@@ -4,12 +4,13 @@
     python3 gemini.py --root ~/.gemini/tmp \
       | python3 sync_batches.py -- mousa sync --source sessions --allow
 
-Reads ROOT/<project>/chats/session-*.json and session-*.jsonl read-only; a current
-.jsonl wins over a same-stem legacy .json without changing logical IDs. One record per
-user or gemini message that has visible text; info messages, thoughts, images and tool
-calls are not copied. User displayContent is the visible text when present, as in
-Gemini CLI's UI. In current JSONL the latest valid visible full row for an ID wins in
-first-seen order; header, $set, $patch and $rewindTo rows are context, not replayed.
+Reads ROOT/<project>/chats/session-*.json and session-*.jsonl read-only. During
+migration both may exist: legacy JSON is read first, current JSONL wins per valid
+visible message ID, and logical IDs do not change. One record per user or gemini
+message that has visible text; info messages, thoughts, images and tool calls are not
+copied. User displayContent is the visible text when present, as in Gemini CLI's UI.
+The latest valid visible full row for an ID wins in first-seen order; header, $set,
+$patch and $rewindTo rows are context, not replayed.
 """
 import argparse
 import json
@@ -74,11 +75,12 @@ def source_rows(path, counts):
         yield f"{path.name}:messages[{index}]", message
 
 
-def records(path, counts):
-    """JSON lines for one Gemini CLI session. Bad rows are reported and skipped."""
-    file_id = f"{path.parent.parent.name}/{path.stem}"
+def records(session, paths, counts):
+    """JSON lines for one logical Gemini CLI session. Bad rows are reported and skipped."""
+    file_id = f"{session.parent.parent.name}/{session.name}"
     turns = {}
-    for where, message in source_rows(path, counts):
+    rows = (row for path in paths for row in source_rows(path, counts))
+    for where, message in rows:
         try:
             if not isinstance(message, dict):
                 raise ValueError("not an object")
@@ -119,15 +121,14 @@ def records(path, counts):
 
 def all_records(root, counts):
     paths = sorted((*root.glob("*/chats/session-*.json"), *root.glob("*/chats/session-*.jsonl")))
+    sessions = {}
     for path in paths:
         if path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink() or not path.is_file():
             continue
-        if path.suffix == ".json":
-            current = path.with_suffix(".jsonl")
-            if current.is_file() and not current.is_symlink():
-                continue
         counts["files"] += 1
-        yield from records(path, counts)
+        sessions.setdefault(path.with_suffix(""), []).append(path)
+    for session, paths in sessions.items():
+        yield from records(session, paths, counts)
 
 
 def main(argv):

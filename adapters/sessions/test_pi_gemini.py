@@ -346,6 +346,52 @@ class GeminiReaderTests(unittest.TestCase):
             appended = json.loads(lines(appended_run)[-1])
             self.assertEqual("project/session-current/later", appended["origin_id"])
 
+
+    def test_interrupted_jsonl_migration_preserves_legacy_only_turns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "gemini"
+            first = {"type": "user", "id": "first", "timestamp": "2026-01-02T03:04:00Z", "content": "legacy first"}
+            second = {**first, "id": "second", "content": "legacy second"}
+            legacy = root / "project/chats/session-partial.json"
+            current = legacy.with_suffix(".jsonl")
+            write_json(legacy, {"messages": [first, second]})
+            old = run_reader("gemini.py", root)
+            write_jsonl(current, [{"sessionId": "synthetic"}, {**first, "content": "current first"}])
+
+            combined = run_reader("gemini.py", root)
+            records, summary, _ = parse_reader(combined)
+
+            self.assertEqual(["project/session-partial/first", "project/session-partial/second"],
+                             [record["origin_id"] for record in records])
+            self.assertEqual(["current first", "legacy second"], [record["text"] for record in records])
+            self.assertEqual(2, summary["files"])
+
+            tree = Path(tmp) / "tree"
+            legacy_only = subprocess.run(
+                [sys.executable, str(WRITER), str(tree), "--raw", f"gemini-cli={root}"],
+                input=old.stdout,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual(1, writer_summary(legacy_only)["written"])
+            output = tree / "gemini-cli/2026-01/project/session-partial.md"
+            markdown = output.read_text(encoding="utf-8")
+            self.assertIn(f"raw: {current}\nraw legacy: {legacy}\n", markdown)
+            self.assertIn("legacy second", markdown)
+
+            merged = subprocess.run(
+                [sys.executable, str(WRITER), str(tree), "--raw", f"gemini-cli={root}"],
+                input=combined.stdout,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual(1, writer_summary(merged)["written"])
+            markdown = output.read_text(encoding="utf-8")
+            self.assertEqual(2, markdown.count("\n## "))
+            self.assertIn("current first", markdown)
+            self.assertIn("legacy second", markdown)
+            self.assertNotIn("legacy first", markdown)
+
     def test_jsonl_migration_keeps_session_identity_and_traces_correct_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "gemini"
@@ -360,7 +406,9 @@ class GeminiReaderTests(unittest.TestCase):
 
             first_reader, first_writer = run_writer("gemini.py", root, tree, "gemini-cli")
             output = tree / "gemini-cli" / "2026-01" / "project" / "session-migrated.md"
-            self.assertIn(f"raw: {root}/project/chats/session-migrated.json\n", output.read_text(encoding="utf-8"))
+            self.assertIn(f"raw: {root}/project/chats/session-migrated.jsonl\n"
+                          f"raw legacy: {root}/project/chats/session-migrated.json\n",
+                          output.read_text(encoding="utf-8"))
             self.assertEqual(1, writer_summary(first_writer)["written"])
 
             second_row = {
@@ -377,14 +425,16 @@ class GeminiReaderTests(unittest.TestCase):
             records, summary, _ = parse_reader(second_reader)
             self.assertEqual(["project/session-migrated/turn-id", "project/session-migrated/new-turn"],
                              [record["origin_id"] for record in records])
-            self.assertEqual(1, summary["files"])
+            self.assertEqual(2, summary["files"])
             self.assertEqual(2, summary["records"])
             markdown = list((tree / "gemini-cli").rglob("*.md"))
             self.assertEqual(1, len(markdown))
             text = output.read_text(encoding="utf-8")
-            self.assertIn(f"raw: {root}/project/chats/session-migrated.jsonl\n", text)
-            self.assertIn("trace: Match the heading ID to the latest valid full row with that id and visible text. "
-                          "Metadata and context edits are ignored.\n", text)
+            self.assertIn(f"raw: {root}/project/chats/session-migrated.jsonl\n"
+                          f"raw legacy: {root}/project/chats/session-migrated.json\n", text)
+            self.assertIn("trace: Match the heading ID to the latest valid visible JSONL message row. "
+                          "If none, match messages[].id in legacy JSON. Compare the heading time and scrubbed text "
+                          "if a source has changed.\n", text)
 
             rerun = subprocess.run(
                 [sys.executable, str(WRITER), str(tree), "--raw", f"gemini-cli={root}"],
@@ -404,8 +454,11 @@ class GeminiReaderTests(unittest.TestCase):
             reader, first = run_writer("gemini.py", root, tree, "gemini-cli")
             output = tree / "gemini-cli" / "2026-01" / "project" / "session-harbor.md"
             text = output.read_text(encoding="utf-8")
-            self.assertIn(f"raw: {root}/project/chats/session-harbor.json\n", text)
-            self.assertIn("trace: Match the heading ID to messages[].id.\n", text)
+            self.assertIn(f"raw: {root}/project/chats/session-harbor.jsonl\n"
+                          f"raw legacy: {root}/project/chats/session-harbor.json\n", text)
+            self.assertIn("trace: Match the heading ID to the latest valid visible JSONL message row. "
+                          "If none, match messages[].id in legacy JSON. Compare the heading time and scrubbed text "
+                          "if a source has changed.\n", text)
             self.assertIn("author: Gemini CLI labels user messages by type; the type does not identify who sent them. "
                           "Assistant labels use model or assistant.\n", text)
             self.assertIn("## 2026-01-02T03:04Z user u-01", text)

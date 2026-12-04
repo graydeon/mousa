@@ -96,15 +96,12 @@ def source_header(system, file_id, line_id, raw_templates):
                 "Assistant labels use message.model or assistant.\n")
     if system == "gemini-cli":
         root = os.path.abspath(raw_templates.get(system) or os.path.expanduser("~/.gemini/tmp"))
-        raw = f"{root}/{project}/chats/{rest}.json"
-        if os.path.isfile(raw + "l") and not os.path.islink(raw + "l"):
-            raw += "l"
-            trace = ("Match the heading ID to the latest valid full row with that id and visible text. "
-                     "Metadata and context edits are ignored.")
-        else:
-            trace = "Match the heading ID to messages[].id."
-        return (f"raw: {raw}\n"
-                f"trace: {trace}\n"
+        base = f"{root}/{project}/chats/{rest}"
+        return (f"raw: {base}.jsonl\n"
+                f"raw legacy: {base}.json\n"
+                "trace: Match the heading ID to the latest valid visible JSONL message row. "
+                "If none, match messages[].id in legacy JSON. Compare the heading time and scrubbed text "
+                "if a source has changed.\n"
                 "author: Gemini CLI labels user messages by type; the type does not identify who sent them. "
                 "Assistant labels use model or assistant.\n")
     if system in ("codex", "hermes"):

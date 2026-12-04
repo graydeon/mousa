@@ -128,7 +128,7 @@ class TestRefresh(unittest.TestCase):
         self.assertIn(f"raw: {pi}\n", pi_markdown)
         gemini_markdown = (self.tree / "gemini-cli/2026-01/project/session-example.md").read_text()
         self.assertIn("Gemini prose.", gemini_markdown)
-        self.assertIn(f"raw: {gemini}\n", gemini_markdown)
+        self.assertIn(f"raw: {gemini.with_suffix('.jsonl')}\nraw legacy: {gemini}\n", gemini_markdown)
 
 
 if __name__ == "__main__":
