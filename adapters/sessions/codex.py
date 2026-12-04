@@ -11,8 +11,9 @@ results and agent-to-agent messages are not copied. A forked subagent session st
 a copy of its parent's history; those lines are skipped, the parent's file holds them.
 With --tool-calls, each tool call also becomes one short record.
 
-origin_id is <session id>/<message id>, or <session id>/L<line number> for a line with
-no id, so it does not change when Codex archives or compresses the file.
+origin_id is <project>/<session id>/<message id> (<project> is the last folder of the
+session's cwd, "-" if none; L<line number> for a line with no id), so it does not change
+when Codex archives or compresses the file.
 """
 import glob
 import json
@@ -155,11 +156,11 @@ def records(path, counts, tool_calls, seen_ids):
             malformed(counts, f"{name}:{index + 1}", error)
             continue
         for suffix, author, text in found:
-            origin_id = f"{session}/{suffix}"
+            origin_id = f"{project}/{session}/{suffix}"
             if origin_id in seen_ids:
                 continue
             seen_ids.add(origin_id)
-            yield record_line(text, ORIGIN_SYSTEM, origin_id, f"{project}/{origin_id}", time, author, counts)
+            yield record_line(text, ORIGIN_SYSTEM, origin_id, origin_id, time, author, counts)
 
 
 def texts_of_item(payload, index, model, fixed_author, tool_calls):

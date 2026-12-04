@@ -102,14 +102,14 @@ class CodexAdapterTests(unittest.TestCase):
             expected_record(
                 "Open the map.",
                 "codex/toy-project/toy-session/msg_u",
-                "Toy-Session/msg_U",
+                "Toy-Project/Toy-Session/msg_U",
                 1_250_000,
                 "user",
             ),
             expected_record(
                 "North.\n\nSouth.",
                 "codex/toy-project/toy-session/l5",
-                "Toy-Session/L5",
+                "Toy-Project/Toy-Session/L5",
                 2_500_000,
                 "model-a",
             ),
@@ -125,7 +125,7 @@ class CodexAdapterTests(unittest.TestCase):
                 expected_record(
                     'Shell: {"cmd": "ls map"}',
                     "codex/toy-project/toy-session/call-1",
-                    "Toy-Session/Call-1",
+                    "Toy-Project/Toy-Session/Call-1",
                     3_750_000,
                     "model-a",
                 )
@@ -177,18 +177,18 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual(
             {record["origin_id"]: record["author"] for record in records},
             {
-                "Toy-Session/msg_text": "user",
-                "Toy-Session/msg_image": "user",
-                "Toy-Session/msg_rules": "harness:agents-md-instructions",
-                "Toy-Session/msg_env": "harness:environment-context",
-                "Toy-Session/msg_old": "user",
-                "Toy-Session/msg_before": "assistant",
-                "Toy-Session/msg_a": "model-a",
-                "Toy-Session/msg_b": "model-b",
-                "Fork/msg_child": "parent-agent",
-                "Review/msg_review": "harness:guardian-review",
-                "Exec/msg_exec": "sdk",
-                "Exec/msg_exec_rules": "harness:agents-md-instructions",
+                "Toy-Project/Toy-Session/msg_text": "user",
+                "Toy-Project/Toy-Session/msg_image": "user",
+                "Toy-Project/Toy-Session/msg_rules": "harness:agents-md-instructions",
+                "Toy-Project/Toy-Session/msg_env": "harness:environment-context",
+                "Toy-Project/Toy-Session/msg_old": "user",
+                "Toy-Project/Toy-Session/msg_before": "assistant",
+                "Toy-Project/Toy-Session/msg_a": "model-a",
+                "Toy-Project/Toy-Session/msg_b": "model-b",
+                "Toy-Project/Fork/msg_child": "parent-agent",
+                "Toy-Project/Review/msg_review": "harness:guardian-review",
+                "Toy-Project/Exec/msg_exec": "sdk",
+                "Toy-Project/Exec/msg_exec_rules": "harness:agents-md-instructions",
             },
         )
 
@@ -202,7 +202,7 @@ class CodexAdapterTests(unittest.TestCase):
         )
 
         _, records, _ = self.run_adapter()
-        self.assertEqual([record["origin_id"] for record in records], ["Fork/msg_boundary", "Fork/msg_new"])
+        self.assertEqual([record["origin_id"] for record in records], ["Toy-Project/Fork/msg_boundary", "Toy-Project/Fork/msg_new"])
 
     @unittest.skipUnless(shutil.which("zstd"), "zstd not on PATH")
     def test_compressed_archive_matches_plain_and_deduplicates(self):
@@ -210,7 +210,7 @@ class CodexAdapterTests(unittest.TestCase):
         plain_proc, plain_records, plain_counts = self.run_adapter()
         self.assertEqual(plain_counts["files"], 1)
         self.assertEqual(plain_counts["records"], 1)
-        self.assertEqual(plain_records[0]["origin_id"], "Toy-Session/L2")
+        self.assertEqual(plain_records[0]["origin_id"], "Toy-Project/Toy-Session/L2")
 
         saved = self.root / "saved.jsonl"
         plain.rename(saved)
@@ -222,21 +222,21 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual(archived_proc.stdout, plain_proc.stdout)
         self.assertEqual(archived_counts["files"], 1)
         self.assertEqual(archived_counts["records"], 1)
-        self.assertEqual(archived_records[0]["origin_id"], "Toy-Session/L2")
+        self.assertEqual(archived_records[0]["origin_id"], "Toy-Project/Toy-Session/L2")
 
         plain.write_bytes(saved.read_bytes())
         duplicate_proc, duplicate_records, duplicate_counts = self.run_adapter()
         self.assertEqual(duplicate_proc.stdout, plain_proc.stdout)
         self.assertEqual(duplicate_counts["files"], 2)
         self.assertEqual(duplicate_counts["records"], 1)
-        self.assertEqual(duplicate_records[0]["origin_id"], "Toy-Session/L2")
+        self.assertEqual(duplicate_records[0]["origin_id"], "Toy-Project/Toy-Session/L2")
 
     def test_replay_and_growth_preserve_earlier_records(self):
         self.write(SESSION, meta(), message("user", "Before.", "msg_1"))
         first, first_records, _ = self.run_adapter()
         second, _, _ = self.run_adapter()
         self.assertEqual(first.stdout, second.stdout)
-        self.assertEqual(first_records[0]["origin_id"], "Toy-Session/msg_1")
+        self.assertEqual(first_records[0]["origin_id"], "Toy-Project/Toy-Session/msg_1")
 
         self.write(SESSION, message("user", "Second.", "msg_2"), message("user", "Third.", "msg_3"), mode="a")
         after, after_records, _ = self.run_adapter()
@@ -244,7 +244,7 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual(after_records[:1], first_records)
         self.assertEqual(
             [(record["origin_id"], record["text"]) for record in after_records[1:]],
-            [("Toy-Session/msg_2", "Second."), ("Toy-Session/msg_3", "Third.")],
+            [("Toy-Project/Toy-Session/msg_2", "Second."), ("Toy-Project/Toy-Session/msg_3", "Third.")],
         )
 
     def test_synthetic_credentials_never_reach_stdout(self):
@@ -278,7 +278,7 @@ class CodexAdapterTests(unittest.TestCase):
             session.write('{"type":"response_item"')
 
         proc, records, counts = self.run_adapter()
-        self.assertEqual([record["origin_id"] for record in records], ["Toy-Session/msg_first", "Toy-Session/msg_after"])
+        self.assertEqual([record["origin_id"] for record in records], ["Toy-Project/Toy-Session/msg_first", "Toy-Project/Toy-Session/msg_after"])
         self.assertEqual(counts, {"files": 1, "records": 2, "malformed": 2, "cut": 0})
         stderr = proc.stderr.decode()
         self.assertIn("malformed: rollout-toy.jsonl:3:", stderr)
@@ -292,7 +292,7 @@ class CodexAdapterTests(unittest.TestCase):
         _, records, counts = self.run_adapter()
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["text"], text)
-        self.assertEqual(records[0]["origin_id"], "Toy-Session/msg_sep")
+        self.assertEqual(records[0]["origin_id"], "Toy-Project/Toy-Session/msg_sep")
         self.assertEqual(counts, {"files": 1, "records": 1, "malformed": 0, "cut": 0})
 
 
@@ -309,7 +309,7 @@ class CodexAdapterTests(unittest.TestCase):
                            json.dumps(bad), message("user", "After.", "msg_after"))
                 proc, records, counts = self.run_adapter()
                 self.assertEqual([r["origin_id"] for r in records],
-                                 ["Toy-Session/msg_before", "Toy-Session/msg_after"])
+                                 ["Toy-Project/Toy-Session/msg_before", "Toy-Project/Toy-Session/msg_after"])
                 self.assertEqual(counts["malformed"], 1)
                 self.assertIn(b"malformed: rollout-toy.jsonl:3:", proc.stderr)
 
@@ -317,14 +317,14 @@ class CodexAdapterTests(unittest.TestCase):
         self.write(SESSION, meta(42), meta(source="exec"), message("user", "After.", "msg_after"))
         _, records, counts = self.run_adapter()
         self.assertEqual(counts["malformed"], 1)
-        self.assertEqual([(r["origin_id"], r["author"]) for r in records], [("Toy-Session/msg_after", "sdk")])
+        self.assertEqual([(r["origin_id"], r["author"]) for r in records], [("Toy-Project/Toy-Session/msg_after", "sdk")])
 
     def test_stale_archive_does_not_hide_active_turns(self):
         prefix = [meta(), message("user", "Before.", "msg_before")]
         self.write("archived_sessions/rollout-toy.jsonl", *prefix)
         self.write(SESSION, *prefix, message("assistant", "New answer.", "msg_new"))
         _, records, counts = self.run_adapter()
-        self.assertEqual([r["origin_id"] for r in records], ["Toy-Session/msg_before", "Toy-Session/msg_new"])
+        self.assertEqual([r["origin_id"] for r in records], ["Toy-Project/Toy-Session/msg_before", "Toy-Project/Toy-Session/msg_new"])
         self.assertEqual(counts["records"], 2)
 
     def test_unreadable_rollout_does_not_block_next_file(self):
@@ -336,7 +336,7 @@ class CodexAdapterTests(unittest.TestCase):
             self.skipTest("cannot deny access to JSONL fixture")
 
         proc, records, counts = self.run_adapter()
-        self.assertEqual([r["origin_id"] for r in records], ["Toy-Session/msg_after"])
+        self.assertEqual([r["origin_id"] for r in records], ["Toy-Project/Toy-Session/msg_after"])
         self.assertEqual(counts["malformed"], 1)
         self.assertIn(b"malformed: rollout-a.jsonl:", proc.stderr)
 
@@ -351,7 +351,7 @@ class CodexAdapterTests(unittest.TestCase):
         self.write(SESSION, meta(), message("user", "After.", "msg_after"))
 
         _, records, counts = self.run_adapter()
-        self.assertEqual([r["origin_id"] for r in records], ["Compressed/msg_ok", "Toy-Session/msg_after"])
+        self.assertEqual([r["origin_id"] for r in records], ["Toy-Project/Compressed/msg_ok", "Toy-Project/Toy-Session/msg_after"])
         self.assertEqual(counts["malformed"], 1)
 
     def test_naive_timestamp_does_not_depend_on_host_zone(self):
@@ -371,8 +371,19 @@ class CodexAdapterTests(unittest.TestCase):
         self.write("archived_sessions/notes.jsonl", meta("Notes"), message("user", "Unrelated notes.", "msg_notes"))
         self.write(SESSION, meta(), message("user", "Question.", "msg_a"))
         _, records, counts = self.run_adapter()
-        self.assertEqual([r["origin_id"] for r in records], ["Toy-Session/msg_a"])
+        self.assertEqual([r["origin_id"] for r in records], ["Toy-Project/Toy-Session/msg_a"])
         self.assertEqual(counts["files"], 1)
+
+    def test_records_are_accepted_by_the_session_file_writer(self):
+        self.write(SESSION, meta(), message("user", "Hello.", "msg_1"), message("assistant", "Hi.", "msg_2"))
+        proc, _, _ = self.run_adapter()
+        with tempfile.TemporaryDirectory() as out:
+            writer = subprocess.run(
+                [sys.executable, str(Path(__file__).with_name("session_files.py")), out],
+                input=proc.stdout, capture_output=True,
+            )
+            self.assertEqual(writer.returncode, 0, writer.stderr.decode())
+            self.assertEqual(len(list(Path(out).rglob("*.md"))), 1)
 
 
 if __name__ == "__main__":

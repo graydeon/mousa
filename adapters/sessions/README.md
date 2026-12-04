@@ -47,7 +47,7 @@ The other readers use the same fields and author values:
 
 | Reader | `origin_id` | Who typed a turn | Assistant author |
 |---|---|---|---|
-| `codex.py` | `<session id>/<message id>` (`L<line>` if none) | `content_item_kinds`: `user.*` is `user`, any other kind is `harness:<kind>`; session `source`: subagent is `parent-agent`, `exec` is `sdk`, guardian review is `harness:guardian-review`. Older files have no kinds: a leading `<tag>` is `harness:<tag>`. | `model` of the latest `turn_context` |
+| `codex.py` | `<cwd folder>/<session id>/<message id>` (`L<line>` if none) | `content_item_kinds`: `user.*` is `user`, any other kind is `harness:<kind>`; session `source`: subagent is `parent-agent`, `exec` is `sdk`, guardian review is `harness:guardian-review`. Older files have no kinds: a leading `<tag>` is `harness:<tag>`. | `model` of the latest `turn_context` |
 | `hermes.py` | `<profile>/<session id>/<message id>`; older JSON sessions `default/<session id>/L<n>` | Not recorded per message. `display_kind`, then session `source` (subagent, cron, oneshot), then known leading texts Hermes writes; otherwise `user`. | the session's `model` (not recorded per message) |
 | `omp.py` | `<project>/<file under the project>/<line id>`; a profile's project is `<project>@<profile>` | `attribution`, `synthetic`, `steering`; `developer` and `custom` roles are `harness:` | `message.model` |
 
