@@ -13,7 +13,8 @@ is the time of the session's first record in stream order. A session over PART_B
 continues in <name>-p01.md, <name>-p02.md and so on; the first part keeps its name, so a
 session that grows changes only its last part and adds new ones. --raw SYSTEM=TEMPLATE
 says where a harness keeps its raw files. Use a {id} template for Claude Code and OMP;
-for Codex and Hermes give the reader's ROOT (defaults to ~/.codex and ~/.hermes).
+for Codex, Hermes, Devin and Grok Build give the reader's ROOT (defaults to ~/.codex,
+~/.hermes, ~/.local/share/devin/cli/transcripts and ~/.grok/sessions).
 
 Writes only files whose bytes changed, each through a hidden temporary file in the same
 folder and a rename, so a reader never sees half a file. A session missing from the stream
@@ -76,6 +77,16 @@ def read_sessions(lines):
 def source_header(system, file_id, line_id, raw_templates):
     """Raw locator and the steps for finding a turn in it."""
     project, rest = file_id.split("/", 1)
+    if system == "devin":
+        root = os.path.abspath(raw_templates.get(system) or os.path.expanduser("~/.local/share/devin/cli/transcripts"))
+        return (f"raw: {root}/{rest}.json\n"
+                "trace: For heading S<n>, find n in steps[].step_id.\n")
+    if system == "grok-build":
+        root = os.path.abspath(raw_templates.get(system) or os.path.expanduser("~/.grok/sessions"))
+        return (f"raw: {root}/{rest}/chat_history.jsonl\n"
+                "trace: L<n> is physical line n; use sed -n '<n>p'.\n"
+                "time: Grok Build has no per-message time. Headings show session creation from summary.json; "
+                "1970-01-01T00:00Z is a placeholder when creation time is unavailable.\n")
     if system in ("codex", "hermes"):
         root = os.path.abspath(raw_templates.get(system) or os.path.expanduser(f"~/.{system}"))
     if system == "codex":
@@ -174,7 +185,7 @@ def main(argv):
     parser = argparse.ArgumentParser(description="Write one Markdown file per session from records on stdin.")
     parser.add_argument("out", help="tree root")
     parser.add_argument("--raw", action="append", default=[], metavar="SYSTEM=TEMPLATE",
-                        help="raw file template ({id} is the file id), or source root for Codex or Hermes")
+                        help="raw file template ({id} is the file id), or source root for Codex, Hermes, Devin or Grok Build")
     parser.add_argument("--allow-fewer", action="store_true",
                         help="replace a session even when the stream lacks turns its tree files hold")
     args = parser.parse_args(argv)

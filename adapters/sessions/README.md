@@ -1,6 +1,6 @@
 # Session adapters
 
-These scripts turn agent session files (Claude Code, Codex, Hermes, OMP) into portable memory JSONL (one JSON record per line) and feed it to `mousa sync --source sessions`. They read session files without changing them, and reruns are safe: identical lines write nothing.
+These scripts turn agent session files (Claude Code, Codex, Hermes, OMP, Devin, Grok Build) into portable memory JSONL (one JSON record per line) and feed it to `mousa sync --source sessions`. They read session files without changing them, and reruns are safe: identical lines write nothing.
 
 ## Run
 
@@ -12,7 +12,7 @@ python3 adapters/sessions/claude_code.py ~/.claude/projects \
   | python3 adapters/sessions/sync_batches.py -- mousa -store STORE sync --source sessions --allow
 ```
 
-The other readers run the same way: `codex.py ~/.codex`, `hermes.py ~/.hermes`, `omp.py ~/.omp`, each with the same `--tool-calls` switch. Codex's compressed `.jsonl.zst` files need the `zstd` binary on `PATH`. Codex skips automatic guardian review sessions by default; pass `--guardian-reviews` to include them.
+The other positional readers run the same way: `codex.py ~/.codex`, `hermes.py ~/.hermes`, `omp.py ~/.omp`, each with the same `--tool-calls` switch. Devin and Grok Build use `devin.py --root ~/.local/share/devin/cli/transcripts` and `grok.py --root ~/.grok/sessions`; omitting `--root` uses those default roots. Codex's compressed `.jsonl.zst` files need the `zstd` binary on `PATH`. Codex skips automatic guardian review sessions by default; pass `--guardian-reviews` to include them.
 
 With `pipefail`, the pipeline exits nonzero if either script fails; a partial run is safe to repeat because records already written replay as unchanged.
 For a served store, allow the source once offline with the server stopped (`mousa -store STORE access --source sessions --create allow`), then use `mousa -endpoint URL sync --source sessions` in place of `mousa -store STORE sync --source sessions --allow`; the server has no allow option. It sends one request per record, and each request is recorded, so a served rerun writes no items but still adds about 1 KB of request log per record.
@@ -34,8 +34,8 @@ A rerun writes only files whose content changed. A tree file stays after its sou
 
 Each record holds scrubbed `text` and these fields:
 
-- `origin_system`: `claude-code`.
-- `origin_id`: the relative file name without `.jsonl`, followed by the message UUID or tool call ID. It keeps the exact names.
+- `origin_system`: the reader's system (`claude-code`, `codex`, `hermes`, `omp`, `devin` or `grok-build`).
+- `origin_id`: the exact source identity. For Claude Code, the relative file name without `.jsonl`, followed by the message UUID or tool call ID.
 - `path`: the lowercased label shown in query hits, not the exact file name.
 - `time`: the session timestamp in Unix microseconds.
 - `author`: who produced the line, based on fields in the session file:
@@ -50,8 +50,15 @@ The other readers use the same fields and author values:
 | `codex.py` | `<cwd folder>/<session id>/<message id>` (`L<line>` if none) | `content_item_kinds`: `user.*` is `user`, any other kind is `harness:<kind>`; session `source`: subagent is `parent-agent`, `exec` is `sdk`, guardian review is `harness:guardian-review`. Older files have no kinds: a leading `<tag>` is `harness:<tag>`. | `model` of the latest `turn_context` |
 | `hermes.py` | `<profile>/<session id>/<message id>`; older JSON sessions `default/<session id>/L<n>` | Not recorded per message. `display_kind`, then session `source` (subagent, cron, oneshot), then known leading texts Hermes writes; otherwise `user`. | the session's `model` (not recorded per message) |
 | `omp.py` | `<project>/<file under the project>/<line id>`; a profile's project is `<project>@<profile>` | `attribution`, `synthetic`, `steering`; `developer` and `custom` roles are `harness:` | `message.model` |
+| `devin.py` | `transcripts/<file stem>/S<steps[].step_id>` | `source: user` is `user`; the source label is not proof of who typed it | step `model_name`, then transcript `agent.model_name`, then `assistant` |
+| `grok.py` | `sessions/<session folder>/L<physical line>` | a user row without `synthetic_reason` is `user`; the type label is not proof of who typed it | row `model_id`, or `assistant` if missing or blank |
 
 Codex leaves out developer messages (its own instructions to the model), reasoning, and agent-to-agent messages (encrypted, or a copy of the subagent's own reply), and skips the parent history a forked subagent session starts with. Hermes's older `session_*.json` files have no per-message time; their records carry the session start, written as local time with no zone and read in the local zone (`TZ`).
+Devin copies only the plain message text of user and agent steps; system steps, observations, reasoning and tool calls stay out.
+
+Grok Build copies only plain visible text from user and assistant rows; system, reasoning and tool-result rows and tool calls stay out, exact `<user_info>` blocks are omitted, and exact `<user_query>` wrappers are unwrapped. Grok Build has no per-message time: records use the sibling `summary.json` creation time, or the positive placeholder 1 microsecond when creation time is unavailable. Use the parent sessions directory for Grok Build, not an individual session directory. If summary.json becomes available on a later run, the writer places the session under its creation month and retains the old 1970-01 file, like any other file absent from the stream.
+
+Grok Build headings point to physical lines; a source rewrite or rewind can change what those line numbers refer to.
 
 Keep the author rule fixed once a store holds these items: Mousa treats the same text with a different author as a conflict.
 
@@ -80,7 +87,7 @@ A resumed session copies earlier lines into the new session file; those lines (a
 Add one Python file beside `claude_code.py` for the new harness. Print records with the same fields to stdout, one per line. `common.py` holds the shared part: `record_line` scrubs the text with `scrub.py`, builds the path and fits the 1 MiB limit. `sync_batches.py` feeds the records to Mousa.
 
 ```sh
-cd adapters/sessions && python3 -m unittest test_scrub test_sync_batches test_claude_code test_codex test_hermes test_omp
+cd adapters/sessions && python3 -m unittest test_scrub test_sync_batches test_claude_code test_codex test_hermes test_omp test_devin_grok
 ```
 
 The end-to-end tests build Mousa with Go. Set `MOUSA=<binary>` to use an existing binary instead.
