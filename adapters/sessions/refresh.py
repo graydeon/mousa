@@ -3,9 +3,11 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
+import time
 
 HERE = Path(__file__).resolve().parent
 # Harness, reader, default root, and writer locator relative to that root.
@@ -19,14 +21,110 @@ READERS = (
     ("pi", "pi.py", "~/.pi/agent/sessions", ""),
     ("gemini-cli", "gemini.py", "~/.gemini/tmp", ""),
 )
+SECOND = 1_000_000_000
+
+WATCH = {
+    "claude-code": ("*/", "*/*.jsonl", "*/*/", "*/*/subagents/", "*/*/subagents/*.jsonl"),
+    "codex": (),
+    "hermes": ("sessions/", "sessions/session_*.json", "profiles/", "profiles/*/",
+               "state.db", "state.db-wal", "state.db-journal",
+               "profiles/*/state.db", "profiles/*/state.db-wal", "profiles/*/state.db-journal"),
+    "omp": ("agent/", "profiles/", "profiles/*/", "profiles/*/agent/"),
+    "devin": ("*.json",),
+    "grok-build": (),
+    "pi": ("*/", "*/*.jsonl"),
+    "gemini-cli": ("*/", "*/chats/", "*/chats/session-*.json", "*/chats/session-*.jsonl"),
+}
+WALK = {
+    "codex": ("sessions", "archived_sessions"),
+    "omp": ("agent/sessions", "profiles/*/agent/sessions"),
+    "grok-build": (".",),
+}
+
+
+def raise_error(error):
+    raise error
+
+
+def subtree(path):
+    # Readers differ on directory links. An ambiguous walk forces a full scan.
+    if path.is_symlink():
+        raise OSError("directory link")
+    for folder, dirs, files in os.walk(path, onerror=raise_error):
+        folder = Path(folder)
+        yield folder
+        for name in dirs:
+            if (folder / name).is_symlink():
+                raise OSError("directory link")
+        for name in files:
+            yield folder / name
+
+
+def source_paths(harness, source, root, script):
+    yield source  # Check the default root link too, if one is in use.
+    yield root
+    for name in ("refresh.py", script, "session_files.py", "common.py", "scrub.py"):
+        yield HERE / name
+    for pattern in WATCH[harness]:
+        yield from root.glob(pattern)
+    for pattern in WALK.get(harness, ()):
+        for folder in (root.glob(pattern) if pattern != "." else (root,)):
+            yield from subtree(folder)
+
+
+def changed(path, cutoff):
+    info = path.lstat()
+    if max(info.st_mtime_ns, info.st_ctime_ns) >= cutoff:
+        return True
+    if stat.S_ISLNK(info.st_mode):
+        if path.parent / path.readlink() != path.resolve(strict=True):
+            return True
+        info = path.stat()
+        return max(info.st_mtime_ns, info.st_ctime_ns) >= cutoff
+    return False
+
+
+def can_seal(harness, source, resolved):
+    # An ancestor link can move to an older tree without touching either leaf.
+    if source.parent.resolve() != source.parent:
+        return False
+    if source.is_symlink() and source.parent / source.readlink() != resolved:
+        return False
+    # Codex reports missing zstd as malformed input, not a failed process.
+    return harness != "codex" or shutil.which("zstd") is not None
+
+
+def unchanged(harness, source, root, script, output, started):
+    try:
+        info = output.lstat()
+        cutoff = info.st_mtime_ns
+        if not (stat.S_ISDIR(info.st_mode) and 0 < cutoff < info.st_ctime_ns <= started
+                and cutoff % SECOND == 0):
+            return False
+        if any(changed(path, cutoff) for path in source_paths(harness, source, root, script)):
+            return False
+        # The seal's ctime is when the writer finished. A later output edit also needs a scan.
+        return not any(changed(path, info.st_ctime_ns + 1) for path in subtree(output) if path != output)
+    except (OSError, RuntimeError):
+        return False
+
+
+def mark(output, when):
+    try:
+        info = output.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            os.utime(output, ns=(info.st_atime_ns, when), follow_symlinks=False)
+    except FileNotFoundError:
+        pass  # A successful reader can have no Markdown output.
 
 
 def main(argv):
     parser = argparse.ArgumentParser(description="Refresh the Markdown session tree.")
     parser.add_argument("tree", help="private output folder")
+    parser.add_argument("--force", action="store_true", help="rescan every source")
     for harness, _, default, _ in READERS:
         option = harness.removesuffix("-build").removesuffix("-cli")
-        parser.add_argument(f"--{option}-root", dest=harness, default=default,
+        parser.add_argument(f"--{option}-root", dest=harness,
                             metavar="DIR", help=f"{harness} source, default: {default}")
     args = parser.parse_args(argv)
     try:
@@ -35,8 +133,9 @@ def main(argv):
         parser.error(f"tree: {error}")
     active = []
     failed = False
-    for harness, script, _, raw_suffix in READERS:
-        root = Path(os.path.expanduser(getattr(args, harness)))
+    for harness, script, default, raw_suffix in READERS:
+        override = getattr(args, harness)
+        root = Path(os.path.expanduser(override if override is not None else default))
         try:
             resolved = root.resolve(strict=True)
             if not stat.S_ISDIR(resolved.stat().st_mode):
@@ -50,10 +149,18 @@ def main(argv):
             continue
         if tree.is_relative_to(resolved) or resolved.is_relative_to(tree):
             parser.error(f"tree overlaps {harness} source: {resolved}")
-        active.append((harness, script, str(resolved), raw_suffix))
+        active.append((harness, script, root, resolved, raw_suffix, override is not None))
 
-    for harness, script, root, raw_suffix in active:
+    for harness, script, source, resolved, raw_suffix, override in active:
         try:
+            output = tree / harness
+            started = time.time_ns()
+            sealable = not override and can_seal(harness, source, resolved)
+            if sealable and not args.force and unchanged(harness, source, resolved, script, output, started):
+                print(f"{harness}: skipped, unchanged", file=sys.stderr)
+                continue
+            mark(output, 0)  # Do not leave a valid seal after an interrupted or failed scan.
+            root = str(resolved)
             command = [sys.executable, str(HERE / script)]
             if harness in ("devin", "grok-build", "pi", "gemini-cli"):
                 command.append("--root")
@@ -69,6 +176,8 @@ def main(argv):
             if reader_code or writer.returncode:
                 print(f"{harness}: reader exit {reader_code}, writer exit {writer.returncode}", file=sys.stderr)
                 failed = True
+            elif sealable:
+                mark(output, started - started % SECOND)
         except OSError as error:
             print(f"{harness}: {error}", file=sys.stderr)
             failed = True
