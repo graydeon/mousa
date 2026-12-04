@@ -18,7 +18,7 @@ from pathlib import Path
 import re
 import sys
 
-from common import malformed, microseconds, new_counts, record_line, write_lines
+from common import malformed, microseconds, newest, new_counts, record_line, write_lines
 
 ORIGIN_SYSTEM = "gemini-cli"
 MAX_TIME = 2**53 - 1
@@ -119,15 +119,15 @@ def records(session, paths, counts):
         yield record_line(text, ORIGIN_SYSTEM, origin_id, origin_id, when, author, counts)
 
 
-def all_records(root, counts):
+def all_records(root, counts, *, limit=None):
     paths = sorted((*root.glob("*/chats/session-*.json"), *root.glob("*/chats/session-*.jsonl")))
     sessions = {}
     for path in paths:
         if path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink() or not path.is_file():
             continue
-        counts["files"] += 1
         sessions.setdefault(path.with_suffix(""), []).append(path)
-    for session, paths in sessions.items():
+    for session, paths in newest(sessions.items(), limit, lambda entry: max(path.stat().st_mtime_ns for path in entry[1])):
+        counts["files"] += len(paths)
         yield from records(session, paths, counts)
 
 

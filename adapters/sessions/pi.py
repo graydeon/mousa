@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import sys
 
-from common import malformed, new_counts, record_line, write_lines
+from common import malformed, newest, new_counts, record_line, write_lines
 
 ORIGIN_SYSTEM = "pi"
 MAX_TIME = 2**53 - 1
@@ -76,10 +76,10 @@ def records(path, counts):
         malformed(counts, path.name, error)
 
 
-def all_records(root, counts):
-    for path in sorted(root.glob("*/*.jsonl")):
-        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
-            continue
+def all_records(root, counts, *, limit=None):
+    paths = (path for path in sorted(root.glob("*/*.jsonl"))
+             if not path.is_symlink() and not path.parent.is_symlink() and path.is_file())
+    for path in newest(paths, limit, lambda path: path.stat().st_mtime_ns):
         counts["files"] += 1
         yield from records(path, counts)
 

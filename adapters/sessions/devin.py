@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 import sys
 
-from common import malformed, microseconds, new_counts, record_line, write_lines
+from common import malformed, microseconds, newest, new_counts, record_line, write_lines
 
 ORIGIN_SYSTEM = "devin"
 MAX_TIME = 2**53 - 1
@@ -66,10 +66,9 @@ def records(path, counts):
         yield record_line(text, ORIGIN_SYSTEM, origin_id, origin_id, time, author, counts)
 
 
-def all_records(root, counts):
-    for path in sorted(root.glob("*.json")):
-        if path.is_symlink() or not path.is_file():
-            continue
+def all_records(root, counts, *, limit=None):
+    paths = (path for path in sorted(root.glob("*.json")) if not path.is_symlink() and path.is_file())
+    for path in newest(paths, limit, lambda path: path.stat().st_mtime_ns):
         counts["files"] += 1
         yield from records(path, counts)
 

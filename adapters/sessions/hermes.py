@@ -25,7 +25,7 @@ import sys
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import malformed, new_counts, record_line, tool_call_text, write_lines
+from common import malformed, newest, new_counts, record_line, tool_call_text, write_lines
 
 ORIGIN_SYSTEM = "hermes"
 
@@ -103,17 +103,35 @@ def databases(root):
     return [(profile, path) for profile, path in found if os.path.exists(path)]
 
 
-def database_records(profile, path, counts, tool_calls, seen_sessions):
-    """Record lines for every message in one state.db, ordered by session and message id."""
+def database_records(profile, path, counts, tool_calls, seen_sessions, *, limit=None):
+    """Record lines for messages in one state.db, ordered by session and message id."""
     con = sqlite3.connect(f"file:{urllib.request.pathname2url(path)}?mode=ro", uri=True)
     try:
         columns = {row[1] for row in con.execute("pragma table_info(messages)")}
         display = "m.display_kind" if "display_kind" in columns else "NULL"
-        seen_sessions.update(row[0] for row in con.execute("select id from sessions"))
+        ids = ()
+        if limit is None:
+            seen_sessions.update(row[0] for row in con.execute("select id from sessions"))
+        else:
+            session_columns = {row[1] for row in con.execute("pragma table_info(sessions)")}
+            if "started_at" in session_columns:
+                selected = "SELECT id FROM sessions ORDER BY started_at DESC, id DESC LIMIT ?"
+            else:
+                selected = ("SELECT s.id FROM sessions AS s LEFT JOIN (SELECT session_id, max(timestamp) AS latest"
+                            " FROM messages GROUP BY session_id) AS m ON s.id=m.session_id"
+                            " ORDER BY m.latest DESC, s.id DESC LIMIT ?")
+            ids = tuple(row[0] for row in con.execute(selected, (limit,)))
+            seen_sessions.update(ids)
+            counts["files"] += len(ids)
+            if not ids:
+                return
+        where = " where m.role in ('user', 'assistant')"
+        if limit is not None:
+            where += f" and m.session_id in ({','.join('?' for _ in ids)})"
         rows = con.execute(
             f"select m.session_id, m.id, m.role, m.content, m.timestamp, {display}, m.tool_calls,"
             " s.source, s.model from messages m left join sessions s on s.id = m.session_id"
-            " where m.role in ('user', 'assistant') order by m.session_id, m.id")
+            + where + " order by m.session_id, m.id", ids)
         for session, message_id, role, content, timestamp, display_kind, raw_calls, source, model in rows:
             try:
                 found = list(texts_of_message(source, model, role, content, display_kind, raw_calls, tool_calls))
@@ -160,15 +178,18 @@ def json_records(path, counts, tool_calls, seen_sessions):
             yield record_line(text, ORIGIN_SYSTEM, origin_id, origin_id, time, author, counts)
 
 
-def all_records(root, tool_calls, counts):
+def all_records(root, tool_calls, counts, *, limit=None):
     seen_sessions = set()
     for profile, path in databases(root):
-        counts["files"] += 1
+        if limit is None:
+            counts["files"] += 1
         try:
-            yield from database_records(profile, path, counts, tool_calls, seen_sessions)
+            yield from database_records(profile, path, counts, tool_calls, seen_sessions, limit=limit)
         except sqlite3.Error as error:  # a damaged or locked database; the others still run
-            malformed(counts, f"{profile}/state.db", error)
-    for path in sorted(glob.glob(os.path.join(root, "sessions", "session_*.json"))):
+            malformed(counts, f"{profile}/state.db", error, read_error=True)
+    legacy = newest(sorted(glob.glob(os.path.join(root, "sessions", "session_*.json"))), limit,
+                    lambda path: os.stat(path).st_mtime_ns)
+    for path in legacy:
         counts["files"] += 1
         yield from json_records(path, counts, tool_calls, seen_sessions)
 

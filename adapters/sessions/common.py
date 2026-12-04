@@ -109,10 +109,18 @@ def record_line(text, origin_system, origin_id, label, time, author, counts):
     return line
 
 
-def malformed(counts, where, error):
+def malformed(counts, where, error, *, read_error=False):
     """Report one unreadable line or row on stderr and count it."""
     print(f"malformed: {where}: {type(error).__name__}", file=sys.stderr)
     counts["malformed"] += 1
+    if "read_errors" in counts and (read_error or isinstance(error, OSError)):
+        counts["read_errors"] += 1
+
+
+def newest(sessions, limit, modified):
+    if limit is None:
+        return sessions
+    return sorted(sessions, key=modified)[-limit:]
 
 
 def new_counts():

@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 import sys
 
-from common import malformed, microseconds, new_counts, record_line, tool_call_text, write_lines
+from common import malformed, microseconds, newest, new_counts, record_line, tool_call_text, write_lines
 
 ORIGIN_SYSTEM = "omp"
 
@@ -100,8 +100,9 @@ def records(path, rel, tool_calls, counts):
                 yield record_line(text, ORIGIN_SYSTEM, origin_id, origin_id, time, author, counts)
 
 
-def all_records(root, tool_calls, counts):
-    for path, rel in session_files(root):
+def all_records(root, tool_calls, counts, *, limit=None):
+    files = newest(session_files(root), limit, lambda pair: pair[0].stat().st_mtime_ns)
+    for path, rel in files:
         counts["files"] += 1
         yield from records(path, rel, tool_calls, counts)
 

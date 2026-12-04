@@ -25,7 +25,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import malformed, microseconds, new_counts, record_line, tool_call_text, write_lines
+from common import malformed, microseconds, newest, new_counts, record_line, tool_call_text, write_lines
 
 ORIGIN_SYSTEM = "codex"
 TOOL_CALLS = ("function_call", "custom_tool_call", "local_shell_call")
@@ -50,7 +50,7 @@ def file_lines(path, counts):
         if path.endswith(".zst"):
             done = subprocess.run(["zstd", "-dcq", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
             if done.returncode != 0:
-                malformed(counts, name, RuntimeError("zstd exit " + str(done.returncode)))
+                malformed(counts, name, RuntimeError("zstd exit " + str(done.returncode)), read_error=True)
             text = done.stdout.decode("utf-8", "replace")
         else:
             with open(path, encoding="utf-8", errors="replace", newline="") as session:
@@ -192,9 +192,10 @@ def texts_of_item(payload, index, model, fixed_author, tool_calls):
         yield call_id, model, tool_call_text(payload.get("name") or item_type, arguments)
 
 
-def all_records(root, tool_calls, counts, guardian_reviews=False):
+def all_records(root, tool_calls, counts, guardian_reviews=False, *, limit=None):
     seen_ids = set()
-    for path in session_files(root):
+    files = newest(session_files(root), limit, lambda path: os.stat(path).st_mtime_ns)
+    for path in files:
         counts["files"] += 1
         yield from records(path, counts, tool_calls, seen_ids, guardian_reviews)
 
