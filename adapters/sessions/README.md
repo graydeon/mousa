@@ -15,6 +15,19 @@ python3 adapters/sessions/claude_code.py ~/.claude/projects \
 With `pipefail`, the pipeline exits nonzero if either script fails; a partial run is safe to repeat because records already written replay as unchanged.
 For a served store, allow the source once offline with the server stopped (`mousa -store STORE access --source sessions --create allow`), then use `mousa -endpoint URL sync --source sessions` in place of `mousa -store STORE sync --source sessions --allow`; the server has no allow option. It sends one request per record, and each request is recorded, so a served rerun writes no items but still adds about 1 KB of request log per record.
 
+## Session files
+
+`session_files.py` turns the same record stream into one Markdown file per session, for searching with `rg` and reading with plain shell tools. The tree is private: keep it outside any repository.
+
+```bash
+set -o pipefail
+python3 adapters/sessions/claude_code.py ~/.claude/projects \
+  | python3 adapters/sessions/session_files.py TREE --raw 'claude-code=~/.claude/projects/{id}.jsonl'
+```
+
+Files sit at `TREE/<harness>/<YYYY-MM>/<project>/<session>.md`, with `<session>-p01.md` and so on once a session passes 900 KB. Each turn starts with `## <UTC time> <author> <line id>`; the file header names the raw file, and `grep -n <line id> <raw file>` finds the raw line.
+A rerun writes only files whose content changed. The writer never deletes: a tree file stays after its source session is gone. Files are replaced through a hidden temporary file and a rename, so a reader never sees half a file.
+
 ## Records
 
 Each record holds scrubbed `text` and these fields:

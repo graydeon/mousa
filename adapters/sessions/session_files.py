@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Session record stream on stdin -> one Markdown file per raw session file under OUT.
+
+    python3 claude_code.py ~/.claude/projects \\
+      | python3 session_files.py OUT --raw 'claude-code=~/.claude/projects/{id}.jsonl'
+
+Reads the records any reader in this folder writes (text, time, author, origin_system,
+origin_id, path). The writer knows no harness: a record's origin_id is
+<project>/<raw file id ...>/<line id>, so origin_id without its last segment names one
+raw session file, its first segment is the project, and its last segment is a line id
+that `grep -n` finds in the raw file. Readers scrub the text; this script writes it as is.
+
+Layout: OUT/<origin_system>/<YYYY-MM>/<project>/<rest of the file id>.md, where the month
+is the time of the session's first record in stream order. A session over PART_BYTES
+continues in <name>-p01.md, <name>-p02.md and so on; the first part keeps its name, so a
+session that grows changes only its last part and adds new ones. --raw SYSTEM=TEMPLATE
+says where a harness keeps its raw files; {id} in TEMPLATE becomes the file id.
+
+Writes only files whose bytes changed, each through a hidden temporary file in the same
+folder and a rename, so a reader never sees half a file. Never deletes: a session missing
+from the stream, or parts beyond a shrunken session's new count, stay as they were.
+Folders are 0700 and files 0600. Reads the whole stream before writing anything, so a bad
+record stops the run with no file touched.
+"""
+import argparse
+import datetime
+import json
+import os
+import sys
+import tempfile
+
+PART_BYTES = 900_000
+TRACE = "trace: grep -n -m1 '<line id from a turn heading>' <raw file>\n"
+
+
+def session_key(record):
+    """(origin_system, file id, line id) of a record; refuses ids that would leave OUT."""
+    system, origin_id = record["origin_system"], record["origin_id"]
+    parts = origin_id.split("/")
+    if len(parts) < 3 or any(p in ("", ".", "..") for p in parts + [system]) or "/" in system:
+        raise ValueError(f"origin_id needs <project>/<file>/<line> with plain segments: {system} {origin_id!r}")
+    return system, "/".join(parts[:-1]), parts[-1]
+
+
+def minute(microseconds):
+    """Unix microseconds -> '2026-11-28T04:13Z'."""
+    moment = datetime.datetime.fromtimestamp(microseconds // 1_000_000, datetime.timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%MZ")
+
+
+def read_sessions(lines):
+    """{(system, file id): [(time, author, line id, text), ...]} in stream order."""
+    sessions = {}
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+            system, file_id, line_id = session_key(record)
+            turn = (int(record["time"]), record["author"], line_id, record["text"])
+        except (ValueError, KeyError, TypeError) as error:
+            sys.exit(f"stdin line {number}: {error}")
+        sessions.setdefault((system, file_id), []).append(turn)
+    return sessions
+
+
+def render(system, file_id, turns, raw_templates):
+    """{relative path: bytes} for one session's part files."""
+    project, rest = file_id.split("/", 1)
+    raw = raw_templates[system].replace("{id}", file_id) if system in raw_templates else f"{system}:{file_id}"
+    base = f"{system}/{minute(turns[0][0])[:7]}/{project}/{rest}"
+    parts, blocks, size = [], [], 0
+    for time, author, line_id, text in turns:
+        block = f"\n## {minute(time)} {author} {line_id}\n\n{text}\n".encode()
+        if blocks and size + len(block) > PART_BYTES:
+            parts.append(blocks)
+            blocks, size = [], 0
+        blocks.append(block)
+        size += len(block)
+    parts.append(blocks)
+    files = {}
+    for number, blocks in enumerate(parts):
+        header = f"# {system} session {rest} part {number + 1}\nproject: {project}\nraw: {raw}\n{TRACE}"
+        name = f"{base}.md" if number == 0 else f"{base}-p{number:02d}.md"
+        files[name] = header.encode() + b"".join(blocks)
+    return files
+
+
+def write_if_changed(path, data):
+    """Write data to path through a temporary file and a rename, unless path already holds it."""
+    try:
+        with open(path, "rb") as existing:
+            if existing.read() == data:
+                return False
+    except FileNotFoundError:
+        pass
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(dir=folder, prefix="." + os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+    return True
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description="Write one Markdown file per session from records on stdin.")
+    parser.add_argument("out", help="tree root")
+    parser.add_argument("--raw", action="append", default=[], metavar="SYSTEM=TEMPLATE",
+                        help="where SYSTEM keeps raw files; {id} becomes the file id")
+    args = parser.parse_args(argv)
+    raw_templates = {}
+    for pair in args.raw:
+        system, _, template = pair.partition("=")
+        raw_templates[system] = os.path.expanduser(template)
+    sys.stdin.reconfigure(encoding="utf-8")
+    sessions = read_sessions(sys.stdin)
+    os.umask(0o077)
+    os.makedirs(args.out, exist_ok=True)
+    os.chmod(args.out, 0o700)
+    counts = {"sessions": len(sessions), "written": 0, "unchanged": 0}
+    for (system, file_id), turns in sessions.items():
+        for name, data in render(system, file_id, turns, raw_templates).items():
+            changed = write_if_changed(os.path.join(args.out, name), data)
+            counts["written" if changed else "unchanged"] += 1
+    print(json.dumps(counts), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
