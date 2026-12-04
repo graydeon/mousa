@@ -40,8 +40,10 @@ def store_path(origin_system, label):
 
 
 def microseconds(iso_time):
-    """'2026-11-02T10:00:05.250Z' -> integer Unix microseconds."""
+    """'2026-11-02T10:00:05.250Z' -> integer Unix microseconds; a time with no zone is UTC."""
     moment = datetime.datetime.fromisoformat(iso_time.replace("Z", "+00:00"))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.timezone.utc)  # no zone: read as UTC on every host
     whole_seconds = int(moment.replace(microsecond=0).timestamp())
     return whole_seconds * 1_000_000 + moment.microsecond
 

@@ -1,6 +1,6 @@
 # Session adapters
 
-These scripts turn Claude Code session files into portable memory JSONL (one JSON record per line) and feed it to `mousa sync --source sessions`. They read session files without changing them, and reruns are safe: identical lines write nothing.
+These scripts turn agent session files (Claude Code, Codex, Hermes, OMP) into portable memory JSONL (one JSON record per line) and feed it to `mousa sync --source sessions`. They read session files without changing them, and reruns are safe: identical lines write nothing.
 
 ## Run
 
@@ -11,6 +11,8 @@ set -o pipefail
 python3 adapters/sessions/claude_code.py ~/.claude/projects \
   | python3 adapters/sessions/sync_batches.py -- mousa -store STORE sync --source sessions --allow
 ```
+
+The other readers run the same way: `codex.py ~/.codex`, `hermes.py ~/.hermes`, `omp.py ~/.omp`, each with the same `--tool-calls` switch. Codex's compressed `.jsonl.zst` files need the `zstd` binary on `PATH`.
 
 With `pipefail`, the pipeline exits nonzero if either script fails; a partial run is safe to repeat because records already written replay as unchanged.
 For a served store, allow the source once offline with the server stopped (`mousa -store STORE access --source sessions --create allow`), then use `mousa -endpoint URL sync --source sessions` in place of `mousa -store STORE sync --source sessions --allow`; the server has no allow option. It sends one request per record, and each request is recorded, so a served rerun writes no items but still adds about 1 KB of request log per record.
@@ -41,6 +43,16 @@ Each record holds scrubbed `text` and these fields:
   `harness:<kind>` (Claude Code injected a task notification, scheduled task, host-synthetic turn, system reminder, or local command output; determined by `turnOrigin`, `promptSource: system`, or the leading tag if neither field is present),
   or `sdk` (a program sent the turn through the SDK). For assistant lines, use the model ID from `message.model` (`harness:synthetic` for `<synthetic>`, `assistant` if absent).
 
+The other readers use the same fields and author values:
+
+| Reader | `origin_id` | Who typed a turn | Assistant author |
+|---|---|---|---|
+| `codex.py` | `<session id>/<message id>` (`L<line>` if none) | `content_item_kinds`: `user.*` is `user`, any other kind is `harness:<kind>`; session `source`: subagent is `parent-agent`, `exec` is `sdk`, guardian review is `harness:guardian-review`. Older files have no kinds: a leading `<tag>` is `harness:<tag>`. | `model` of the latest `turn_context` |
+| `hermes.py` | `<profile>/<session id>/<message id>`; older JSON sessions `default/<session id>/L<n>` | Not recorded per message. `display_kind`, then session `source` (subagent, cron, oneshot), then known leading texts Hermes writes; otherwise `user`. | the session's `model` (not recorded per message) |
+| `omp.py` | `<project>/<file under the project>/<line id>`; a profile's project is `<project>@<profile>` | `attribution`, `synthetic`, `steering`; `developer` and `custom` roles are `harness:` | `message.model` |
+
+Codex leaves out developer messages (its own instructions to the model), reasoning, and agent-to-agent messages (encrypted, or a copy of the subagent's own reply), and skips the parent history a forked subagent session starts with. Hermes's older `session_*.json` files have no per-message time; their records carry the session start, written as local time with no zone and read in the local zone (`TZ`).
+
 Keep the author rule fixed once a store holds these items: Mousa treats the same text with a different author as a conflict.
 
 ## Find the raw line
@@ -65,10 +77,10 @@ A resumed session copies earlier lines into the new session file; those lines (a
 
 ## Add and test an adapter
 
-Add one Python file beside `claude_code.py` for the new harness. Print records with the same fields to stdout, one per line. Reuse `scrub.py` to clean the text and `sync_batches.py` to feed the records to Mousa.
+Add one Python file beside `claude_code.py` for the new harness. Print records with the same fields to stdout, one per line. `common.py` holds the shared part: `record_line` scrubs the text with `scrub.py`, builds the path and fits the 1 MiB limit. `sync_batches.py` feeds the records to Mousa.
 
 ```sh
-cd adapters/sessions && python3 -m unittest test_scrub test_sync_batches test_claude_code
+cd adapters/sessions && python3 -m unittest test_scrub test_sync_batches test_claude_code test_codex test_hermes test_omp
 ```
 
 The end-to-end tests build Mousa with Go. Set `MOUSA=<binary>` to use an existing binary instead.
