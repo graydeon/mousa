@@ -84,6 +84,17 @@ class HermesAdapterTests(unittest.TestCase):
         counts = json.loads(proc.stderr.splitlines()[-1])
         return proc, records, counts
 
+
+    def render_sessions(self, *args):
+        proc, _, _ = self.run_adapter(*args, env={**os.environ, "TZ": "UTC0"})
+        with tempfile.TemporaryDirectory() as out:
+            writer = subprocess.run(
+                [sys.executable, str(Path(__file__).with_name("session_files.py")), out, "--raw", f"hermes={self.root}"],
+                input=proc.stdout, capture_output=True,
+            )
+            self.assertEqual(writer.returncode, 0, writer.stderr.decode())
+            return {path.stem: path.read_text(encoding="utf-8") for path in Path(out).rglob("*.md")}
+
     def test_exact_records_and_tool_call_switch(self):
         self.write_db(
             [("Toy-Session", "cli", "model-a")],
@@ -219,6 +230,47 @@ class HermesAdapterTests(unittest.TestCase):
             ],
         )
         self.assertEqual(counts, {"files": 3, "records": 3, "malformed": 0, "cut": 0})
+
+
+    def test_writer_traces_to_database_row_or_json_message(self):
+        db = self.write_db(
+            [("Stored", "cli", "model-a")],
+            [row(12, "Stored", "assistant", "Row text.", tool_calls=calls("paint"))],
+            rel="profiles/Example/state.db",
+        )
+        raw = self.write_json(
+            "older-file",
+            "Legacy",
+            {"role": "tool", "content": "Skipped."},
+            {"role": "assistant", "content": "Legacy text.", "tool_calls": json.loads(calls("paint"))},
+        )
+
+        sessions = self.render_sessions("--tool-calls")
+        self.assertIn(f"raw: {db}\n", sessions["Stored"])
+        self.assertIn("messages.id", sessions["Stored"])
+        self.assertIn("raw: " + str(raw.parent / "session_*.json") + " (session_id: Legacy)\n", sessions["Legacy"])
+        self.assertIn("messages[n-1]", sessions["Legacy"])
+        headings = {
+            name: [line.split()[-1] for line in text.splitlines() if line.startswith("## ")]
+            for name, text in sessions.items()
+        }
+        self.assertEqual(headings["Stored"], ["12", "12/Call-1"])
+        self.assertEqual(headings["Legacy"], ["L2", "L2/Call-1"])
+        self.assertEqual(set(sessions), {"Stored", "Legacy"})
+
+    def test_writer_qualifies_hermes_authors_and_legacy_times(self):
+        self.write_db([("Stored", "cli", "model-a")], [row(1, "Stored", "user", "From the database.")])
+        self.write_json("legacy", "Legacy", {"role": "user", "content": "Old prompt."}, {"role": "assistant", "content": "Old reply."})
+
+        sessions = self.render_sessions()
+        headers = {name: text.split("\n## ", 1)[0] for name, text in sessions.items()}
+        for header in headers.values():
+            self.assertIn("Hermes does not record a per-message author", header)
+            self.assertIn("user does not prove a person typed it", header)
+        self.assertIn("no per-message time", headers["Legacy"])
+        self.assertIn("session start", headers["Legacy"])
+        self.assertNotIn("no per-message time", headers["Stored"])
+        self.assertNotIn("session start", headers["Stored"])
 
     def test_replay_and_growth_preserve_earlier_records(self):
         db = self.write_db([("Main", "cli", "model-a")], [row(1, "Main", "user", "Before.")])

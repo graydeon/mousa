@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Codex sessions -> Mousa portable memory JSONL on stdout.
 
-    python3 codex.py ~/.codex [--tool-calls] | python3 sync_batches.py -- mousa sync --source sessions --allow
+    python3 codex.py ~/.codex [--tool-calls] [--guardian-reviews] | python3 sync_batches.py -- mousa sync --source sessions --allow
 
 Reads ROOT/sessions/YYYY/MM/DD/rollout-*.jsonl and ROOT/archived_sessions/**/rollout-*.jsonl
 read-only, plain or zstd-compressed (.jsonl.zst, read with the external `zstd` binary;
@@ -10,11 +10,13 @@ that has text. Developer messages (instructions Codex sends the model), reasonin
 results and agent-to-agent messages are not copied. A forked subagent session starts with
 a copy of its parent's history; those lines are skipped, the parent's file holds them.
 With --tool-calls, each tool call also becomes one short record.
+Guardian review sessions are skipped unless --guardian-reviews is given.
 
 origin_id is <project>/<session id>/<message id> (<project> is the last folder of the
 session's cwd, "-" if none; L<line number> for a line with no id), so it does not change
 when Codex archives or compresses the file.
 """
+import argparse
 import glob
 import json
 import os
@@ -112,7 +114,7 @@ def user_author(payload, text):
     return "user"
 
 
-def records(path, counts, tool_calls, seen_ids):
+def records(path, counts, tool_calls, seen_ids, guardian_reviews=False):
     """JSON lines for one session file. Bad lines are reported on stderr and counted.
 
     A session can sit in more than one file (sessions/ and archived_sessions/, plain and
@@ -139,6 +141,8 @@ def records(path, counts, tool_calls, seen_ids):
                 session = session_id
                 project = re.split(r"[\\/]", str(payload.get("cwd") or "").rstrip("\\/"))[-1] or "-"
                 fixed_author = session_author(payload)
+                if fixed_author == "harness:guardian-review" and not guardian_reviews:
+                    return
                 history_end = payload.get("subagent_history_start_ordinal") or 0
                 continue
             if kind == "turn_context" and isinstance(payload.get("model"), str) and payload["model"]:
@@ -188,18 +192,21 @@ def texts_of_item(payload, index, model, fixed_author, tool_calls):
         yield call_id, model, tool_call_text(payload.get("name") or item_type, arguments)
 
 
-def all_records(root, tool_calls, counts):
+def all_records(root, tool_calls, counts, guardian_reviews=False):
     seen_ids = set()
     for path in session_files(root):
         counts["files"] += 1
-        yield from records(path, counts, tool_calls, seen_ids)
+        yield from records(path, counts, tool_calls, seen_ids, guardian_reviews)
 
 
 def main(argv):
-    if len(argv) not in (1, 2) or (len(argv) == 2 and argv[1] != "--tool-calls"):
-        sys.exit("usage: codex.py ROOT [--tool-calls]")
+    parser = argparse.ArgumentParser(description="Read Codex sessions as JSONL.")
+    parser.add_argument("root")
+    parser.add_argument("--tool-calls", action="store_true", help="include tool calls")
+    parser.add_argument("--guardian-reviews", action="store_true", help="include automatic review sessions")
+    args = parser.parse_args(argv)
     counts = new_counts()
-    write_lines(all_records(argv[0], len(argv) == 2, counts), counts)
+    write_lines(all_records(args.root, args.tool_calls, counts, args.guardian_reviews), counts)
 
 
 if __name__ == "__main__":

@@ -4,17 +4,16 @@
     python3 claude_code.py ~/.claude/projects \\
       | python3 session_files.py OUT --raw 'claude-code=~/.claude/projects/{id}.jsonl'
 
-Reads the records any reader in this folder writes (text, time, author, origin_system,
-origin_id, path). The writer knows no harness: a record's origin_id is
-<project>/<raw file id ...>/<line id>, so origin_id without its last segment names one
-raw session file, its first segment is the project, and its last segment is a line id
-that `grep -n` finds in the raw file. Readers scrub the text; this script writes it as is.
+Reads the records any reader in this folder writes. Readers scrub the text; this script
+writes it as is. An origin_id starts with the project, followed by the session file ID
+and the turn ID.
 
 Layout: OUT/<origin_system>/<YYYY-MM>/<project>/<rest of the file id>.md, where the month
 is the time of the session's first record in stream order. A session over PART_BYTES
 continues in <name>-p01.md, <name>-p02.md and so on; the first part keeps its name, so a
 session that grows changes only its last part and adds new ones. --raw SYSTEM=TEMPLATE
-says where a harness keeps its raw files; {id} in TEMPLATE becomes the file id.
+says where a harness keeps its raw files. Use a {id} template for Claude Code and OMP;
+for Codex and Hermes give the reader's ROOT (defaults to ~/.codex and ~/.hermes).
 
 Writes only files whose bytes changed, each through a hidden temporary file in the same
 folder and a rename, so a reader never sees half a file. A session missing from the stream
@@ -46,6 +45,9 @@ def session_key(record):
     parts = origin_id.split("/")
     if len(parts) < 3 or any(p in ("", ".", "..") for p in parts + [system]) or "/" in system:
         raise ValueError(f"origin_id needs <project>/<file>/<line> with plain segments: {system} {origin_id!r}")
+    if system == "hermes":
+        # A Hermes tool call appends /<call id> to its parent message's origin ID.
+        return system, "/".join(parts[:2]), "/".join(parts[2:])
     return system, "/".join(parts[:-1]), parts[-1]
 
 
@@ -71,10 +73,40 @@ def read_sessions(lines):
     return sessions
 
 
+def source_header(system, file_id, line_id, raw_templates):
+    """Raw locator and the steps for finding a turn in it."""
+    project, rest = file_id.split("/", 1)
+    if system == "codex":
+        root = raw_templates.get(system) or os.path.expanduser("~/.codex")
+        return (
+            f"raw: rollout for session {rest} under {root}/sessions or {root}/archived_sessions\n"
+            "trace: Find a rollout-*.jsonl or rollout-*.jsonl.zst containing the session ID in its name. "
+            "If needed, match the ID in session_meta.payload.id (or session_id).\n"
+            "trace: For .zst, read with zstd -dc first. L<n> is physical line n; use sed -n '<n>p'. "
+            "Otherwise match the heading ID in payload.id or payload.call_id. "
+            "If both archived and active copies exist, check both.\n"
+        )
+    if system == "hermes":
+        root = raw_templates.get(system) or os.path.expanduser("~/.hermes")
+        if re.fullmatch(r"L[0-9]+", line_id.partition("/")[0]):
+            locator = (f"raw: {root}/sessions/session_*.json (session_id: {rest})\n"
+                       "trace: Match session_id, then read messages[n-1] for heading L<n>.\n"
+                       "time: This JSON has no per-message time; headings show the session start.\n")
+        else:
+            profile = root if project == "default" else f"{root}/profiles/{project}"
+            locator = (f"raw: {profile}/state.db\n"
+                       "trace: Match the heading ID to messages.id in the database (read-only).\n")
+        return (locator + "trace: For a tool call, use the heading ID before the slash.\n"
+                "author: Hermes does not record a per-message author; labels are inferred, "
+                "and user does not prove a person typed it. Assistant labels use the session model.\n")
+    raw = raw_templates[system].replace("{id}", file_id) if system in raw_templates else f"{system}:{file_id}"
+    return f"raw: {raw}\n{TRACE}"
+
+
 def render(system, file_id, turns, raw_templates):
     """{relative path: bytes} for one session's part files."""
     project, rest = file_id.split("/", 1)
-    raw = raw_templates[system].replace("{id}", file_id) if system in raw_templates else f"{system}:{file_id}"
+    source = source_header(system, file_id, turns[0][2], raw_templates)
     base = f"{system}/{minute(turns[0][0])[:7]}/{project}/{rest}"
     parts, blocks, size = [], [], 0
     for time, author, line_id, text in turns:
@@ -87,7 +119,7 @@ def render(system, file_id, turns, raw_templates):
     parts.append(blocks)
     files = {}
     for number, blocks in enumerate(parts):
-        header = f"# {system} session {rest} part {number + 1}\nproject: {project}\nraw: {raw}\n{TRACE}"
+        header = f"# {system} session {rest} part {number + 1}\nproject: {project}\n{source}"
         name = f"{base}.md" if number == 0 else f"{base}-p{number:02d}.md"
         files[name] = header.encode() + b"".join(blocks)
     return files
@@ -138,7 +170,7 @@ def main(argv):
     parser = argparse.ArgumentParser(description="Write one Markdown file per session from records on stdin.")
     parser.add_argument("out", help="tree root")
     parser.add_argument("--raw", action="append", default=[], metavar="SYSTEM=TEMPLATE",
-                        help="where SYSTEM keeps raw files; {id} becomes the file id")
+                        help="raw file template ({id} is the file id), or source root for Codex or Hermes")
     parser.add_argument("--allow-fewer", action="store_true",
                         help="replace a session even when the stream lacks turns its tree files hold")
     args = parser.parse_args(argv)

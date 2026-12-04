@@ -173,7 +173,7 @@ class CodexAdapterTests(unittest.TestCase):
             message("user", "Exec rules.", "msg_exec_rules", ["agents_md.instructions"]),
         )
 
-        _, records, _ = self.run_adapter()
+        _, records, _ = self.run_adapter("--guardian-reviews")
         self.assertEqual(
             {record["origin_id"]: record["author"] for record in records},
             {
@@ -191,6 +191,28 @@ class CodexAdapterTests(unittest.TestCase):
                 "Toy-Project/Exec/msg_exec_rules": "harness:agents-md-instructions",
             },
         )
+
+
+    def test_guardian_reviews_are_opt_in(self):
+        self.write(SESSION, meta(), message("user", "Keep this question."), call("normal"))
+        self.write(
+            "archived_sessions/rollout-review.jsonl",
+            meta("Review", thread_source="guardian_review"),
+            message("user", "Review request.", "req"),
+            event("turn_context", {"model": "review-model"}),
+            message("assistant", "Review answer.", "answer"),
+            call("review"),
+        )
+        def ids(*args):
+            return {record["origin_id"] for record in self.run_adapter(*args)[1]}
+        ordinary = {"Toy-Project/Toy-Session/L2"}
+        review = {"Toy-Project/Review/req", "Toy-Project/Review/answer"}
+        ordinary_call = {"Toy-Project/Toy-Session/Call-1"}
+        review_call = {"Toy-Project/Review/Call-1"}
+        self.assertEqual(ids(), ordinary)
+        self.assertEqual(ids("--tool-calls"), ordinary | ordinary_call)
+        self.assertEqual(ids("--guardian-reviews"), ordinary | review)
+        self.assertEqual(ids("--guardian-reviews", "--tool-calls"), ordinary | review | ordinary_call | review_call)
 
     def test_fork_omits_ordinals_before_history_start(self):
         self.write(
@@ -374,16 +396,27 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual([r["origin_id"] for r in records], ["Toy-Project/Toy-Session/msg_a"])
         self.assertEqual(counts["files"], 1)
 
-    def test_records_are_accepted_by_the_session_file_writer(self):
-        self.write(SESSION, meta(), message("user", "Hello.", "msg_1"), message("assistant", "Hi.", "msg_2"))
+    def test_writer_traces_to_rollout_line(self):
+        raw = self.write("sessions/2026/01/02/rollout-2026-01-02-Toy-Session.jsonl", meta(),
+                         message("user", "Use the physical line."), message("assistant", "Find this ID.", "msg_3"))
         proc, _, _ = self.run_adapter()
         with tempfile.TemporaryDirectory() as out:
             writer = subprocess.run(
-                [sys.executable, str(Path(__file__).with_name("session_files.py")), out],
+                [sys.executable, str(Path(__file__).with_name("session_files.py")), out, "--raw", f"codex={self.root}"],
                 input=proc.stdout, capture_output=True,
             )
             self.assertEqual(writer.returncode, 0, writer.stderr.decode())
-            self.assertEqual(len(list(Path(out).rglob("*.md"))), 1)
+            tree_file, = Path(out).rglob("*.md")
+            text = tree_file.read_text(encoding="utf-8")
+        self.assertIn(f"{self.root / 'sessions'} or {self.root / 'archived_sessions'}", text)
+        self.assertIn("Toy-Session", next(line for line in text.splitlines() if line.startswith("raw:")))
+        self.assertIn("zstd -dc", text)
+        self.assertIn("L<n> is physical line n", text)
+        self.assertIn("payload.id or payload.call_id", text)
+        headings = [line.split()[-1] for line in text.splitlines() if line.startswith("## ")]
+        raw_lines = [json.loads(line) for line in raw.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(headings, ["L2", raw_lines[2]["payload"]["id"]])
+        self.assertIn("Use the physical line.", str(raw_lines[int(headings[0][1:]) - 1]))
 
 
 if __name__ == "__main__":

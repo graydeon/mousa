@@ -12,7 +12,7 @@ python3 adapters/sessions/claude_code.py ~/.claude/projects \
   | python3 adapters/sessions/sync_batches.py -- mousa -store STORE sync --source sessions --allow
 ```
 
-The other readers run the same way: `codex.py ~/.codex`, `hermes.py ~/.hermes`, `omp.py ~/.omp`, each with the same `--tool-calls` switch. Codex's compressed `.jsonl.zst` files need the `zstd` binary on `PATH`.
+The other readers run the same way: `codex.py ~/.codex`, `hermes.py ~/.hermes`, `omp.py ~/.omp`, each with the same `--tool-calls` switch. Codex's compressed `.jsonl.zst` files need the `zstd` binary on `PATH`. Codex skips automatic guardian review sessions by default; pass `--guardian-reviews` to include them.
 
 With `pipefail`, the pipeline exits nonzero if either script fails; a partial run is safe to repeat because records already written replay as unchanged.
 For a served store, allow the source once offline with the server stopped (`mousa -store STORE access --source sessions --create allow`), then use `mousa -endpoint URL sync --source sessions` in place of `mousa -store STORE sync --source sessions --allow`; the server has no allow option. It sends one request per record, and each request is recorded, so a served rerun writes no items but still adds about 1 KB of request log per record.
@@ -27,7 +27,7 @@ python3 adapters/sessions/claude_code.py ~/.claude/projects \
   | python3 adapters/sessions/session_files.py TREE --raw 'claude-code=~/.claude/projects/{id}.jsonl'
 ```
 
-Files sit at `TREE/<harness>/<YYYY-MM>/<project>/<session>.md`, with `<session>-p01.md` and so on once a session passes 900 KB. Each turn starts with `## <UTC time> <author> <line id>` (a line in the text that starts the same way is written with one leading space, so only real headings start a line with `## `); the file header names the raw file, and `grep -n <line id> <raw file>` finds the raw line.
+Files sit at `TREE/<harness>/<YYYY-MM>/<project>/<session>.md`, with `<session>-p01.md` and so on once a session passes 900 KB. Each turn starts with `## <UTC time> <author> <line id>` (a line in the text that starts the same way is written with one leading space, so only real headings start a line with `## `). The header shows where the raw records live and how to find a turn. Use `--raw codex=ROOT` or `--raw hermes=ROOT` if the reader used a root other than `~/.codex` or `~/.hermes`. For Hermes, author labels are inferred. Legacy JSON headings show session start, not message time. A previously generated guardian review file stays in an existing tree; it simply no longer appears in the default stream.
 A rerun writes only files whose content changed. A tree file stays after its source session is gone. If the stream lacks a turn a session's tree files hold (a truncated source, a reader change), the writer keeps that session's files, names it on stderr with both turn counts and exits 1 after the other sessions; `--allow-fewer` replaces it on purpose. Part files beyond a session's new part count are removed only when the new parts hold every turn. Files are replaced through a hidden temporary file and a rename, so a reader never sees half a file.
 
 ## Records
