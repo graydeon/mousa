@@ -1,7 +1,6 @@
 package sqlite
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/graydeon/mousa/internal/checkpoint"
 	"github.com/graydeon/mousa/internal/mousa"
 )
 
@@ -216,32 +214,6 @@ func TestStageCrashAtEveryStep(t *testing.T) {
 				}
 				if outcome.State != want || (tt.answered && outcome.Evidence.TrailID == nil) {
 					t.Fatalf("outcome = %+v, want %s", outcome, want)
-				}
-			}
-			if tt.answered {
-				var raw []byte
-				if err := s.db.QueryRowContext(ctx, `SELECT record_id FROM log WHERE kind = 'trail'`).Scan(&raw); err != nil {
-					t.Fatal(err)
-				}
-				id := mousa.SourceTrailID(raw)
-				snapshot, err := s.CheckpointSnapshot(ctx, &id, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				// The receipt inputs: inclusion of the exact trail bytes and
-				// a leaf that follows the trail's snapshot.
-				proof, err := snapshot.Leaves.ProveInclusion(snapshot.TrailIndex)
-				if err != nil {
-					t.Fatal(err)
-				}
-				leaf := mousa.LogLeafHash(snapshot.TrailBytes)
-				if !bytes.Equal(proof.LeafHash[:], leaf[:]) || !checkpoint.VerifyInclusion(proof.LeafHash, proof.LeafIndex,
-					uint64(len(snapshot.Leaves)), proof.Path, snapshot.Leaves.Root()) {
-					t.Fatal("trail inclusion does not verify")
-				}
-				trail, err := mousa.DecodeTrail(snapshot.TrailBytes)
-				if err != nil || trail.AsOf > proof.LeafIndex {
-					t.Fatalf("trail as_of %d after leaf %d: %v", trail.AsOf, proof.LeafIndex, err)
 				}
 			}
 			if _, err := s.Verify(ctx); err != nil {

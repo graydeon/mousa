@@ -9,15 +9,12 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/graydeon/mousa/internal/mousa"
 )
 
 // TestServeStagesOnAnOldStore serves a store written before the request stage
 // existed. A served query's trail is readable by the read-only CLI once
-// folded (busy, never not-found, before that), a checkpoint taken while it is
-// staged stays a consistent prefix of a later one, the receipt verifies, the
-// stage is empty after shutdown, and the old trails still verify.
+// folded (busy, never not-found, before that) and the stage is empty after
+// shutdown. Old and new trails still verify.
 func TestServeStagesOnAnOldStore(t *testing.T) {
 	fixture := schema9Fixture(t)
 	run := testRun{t: t, binary: cliBinary, store: fixture}
@@ -32,7 +29,6 @@ func TestServeStagesOnAnOldStore(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	journal := filepath.Join(t.TempDir(), "checkpoints.jsonl")
 	seedTestGrants(t, fixture, configPath)
 	daemon := startDaemon(t, fixture, configPath)
 
@@ -46,8 +42,6 @@ func TestServeStagesOnAnOldStore(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &answer); err != nil || answer.Trail == "" {
 		t.Fatalf("served answer %q: %v", out, err)
 	}
-	// A checkpoint while the server runs may or may not include the trail.
-	run.run(false, "checkpoint", "--append-to", journal)
 	// The read-only CLI sees the trail once the server folds it.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -67,18 +61,6 @@ func TestServeStagesOnAnOldStore(t *testing.T) {
 		t.Fatalf("staged after shutdown = %d, %v", staged, err)
 	}
 
-	run.run(false, "checkpoint", "--append-to", journal)
-	_, wire, notice := run.runExit("receipt", "--trail", answer.Trail, "--against", journal)
-	receipt, err := mousa.ParseReceipt([]byte(wire))
-	if err != nil {
-		t.Fatalf("receipt: %v %s", err, notice)
-	}
-	if _, err := receipt.Verify(receipt.Checkpoint.PublicKey, receipt.Checkpoint.StoreID); err != nil {
-		t.Fatalf("receipt verify: %v", err)
-	}
-	// verify --against checks that every retained checkpoint, including the
-	// one taken while the trail was staged, is a prefix of the current log.
-	run.run(false, "verify", "--against", journal)
 	run.run(false, "verify", "--trail", oldTrail)
 	run.run(false, "verify", "--trail", answer.Trail)
 }

@@ -43,7 +43,6 @@ func main() {
 	command, rest := args[0], args[1:]
 	// With neither flag the client configuration names the served store, so
 	// an agent runs plain `mousa query`. An explicit -store never reads it.
-	// Verification is local, including store-free receipt verification.
 	var config clientConfig
 	if *storePath == "" && command != "agent" && command != "verify" && command != "version" {
 		var configErr error
@@ -69,7 +68,7 @@ func main() {
 	if *endpoint != "" {
 		switch command {
 		case "verify":
-			fmt.Fprintln(os.Stderr, "mousa: verify runs locally with -store or --receipt")
+			fmt.Fprintln(os.Stderr, "mousa: verify runs locally with -store")
 			os.Exit(2)
 		case "query", "remember", "sync", "move", "recheck":
 			var clientErr error
@@ -93,10 +92,6 @@ func main() {
 		err = queryCommand(ctx, *storePath, client, rest)
 	case "trail":
 		err = trailCommand(ctx, *storePath, rest)
-	case "checkpoint":
-		err = checkpointCommand(ctx, *storePath, rest)
-	case "receipt":
-		err = receiptCommand(ctx, *storePath, rest)
 	case "verify":
 		err = verifyCommand(ctx, *storePath, rest)
 	case "migrate":
@@ -145,7 +140,6 @@ func usage() {
        mousa [-endpoint <url>] sync <dir>
        mousa [-endpoint <url>] recheck --trail TRAIL_ID --text
        mousa -store <path> agent add <name> --config <file>
-       mousa verify --receipt FILE (--key PUBKEY [--store-id ID] | --against FILE)
 
 commands:
   sync <dir>                  import or re-sync a UTF-8/Markdown directory (JSON result)
@@ -169,11 +163,7 @@ commands:
   trail <trail-id>            inspect one recorded query trail, never text (JSON)
   trail list [--source ID] [--segment ID] [--since SEQ]
                             list owner-visible trail metadata in log order (JSONL)
-  checkpoint [--append-to FILE | --since FILE | --trail ID | --init-key]
-                            sign the audit log or produce a Merkle proof
-  receipt --trail ID [--against FILE]
-                            export an offline-verifiable trail receipt
-  verify [--log | --trail <trail-id> | --stdin | --against FILE]
+  verify [--log | --trail <trail-id> | --stdin]
                             verify the store, log, or named trails locally, without an endpoint (JSON)
   migrate [--principals FILE | --offline]
                             upgrade a schema-7 through schema-11 store in place;

@@ -185,6 +185,24 @@ func TestLocalSliceEndToEnd(t *testing.T) {
 	}
 }
 
+func TestSigningCommandsRemoved(t *testing.T) {
+	run, _ := setup(t)
+	for _, tc := range []struct {
+		args       []string
+		diagnostic string
+	}{
+		{[]string{"checkpoint"}, `unknown command "checkpoint"`},
+		{[]string{"receipt"}, `unknown command "receipt"`},
+		{[]string{"verify", "--receipt", "receipt.json"}, "flag provided but not defined: -receipt"},
+		{[]string{"verify", "--against", "checkpoint.jsonl"}, "flag provided but not defined: -against"},
+	} {
+		code, out, stderr := run.runExit(tc.args...)
+		if code != 2 || out != "" || !strings.Contains(stderr, tc.diagnostic) {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", tc.args, code, out, stderr)
+		}
+	}
+}
+
 func TestLocalSliceErrorsAndEdgeCases(t *testing.T) {
 	run, root := setup(t)
 

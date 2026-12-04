@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/graydeon/mousa/internal/checkpoint"
 	"github.com/graydeon/mousa/internal/mousa"
 	modernsqlite "modernc.org/sqlite"
 )
@@ -72,23 +71,6 @@ func (limits *TrailVerificationLimits) add(other TrailVerificationLimits) {
 // Verify checks a consistent page snapshot, without a writable connection to
 // the original store. FTS5's integrity command needs write permission on the copy.
 func (store *Store) Verify(ctx context.Context) (Verification, error) {
-	return store.verify(ctx, nil)
-}
-
-// VerifyAgainst verifies every trusted prefix and store records on one copy.
-func (store *Store) VerifyAgainst(ctx context.Context, retained []checkpoint.Checkpoint) (Verification, error) {
-	if len(retained) == 0 {
-		return Verification{}, integrity("verify checkpoints", "at least one checkpoint is required")
-	}
-	for _, trusted := range retained {
-		if err := trusted.Verify(); err != nil {
-			return Verification{}, wrap(CodeIntegrity, "verify checkpoint signature", err)
-		}
-	}
-	return store.verify(ctx, retained)
-}
-
-func (store *Store) verify(ctx context.Context, retained []checkpoint.Checkpoint) (Verification, error) {
 	if err := store.foldPending(ctx); err != nil {
 		return Verification{}, err
 	}
@@ -108,11 +90,6 @@ func (store *Store) verify(ctx context.Context, retained []checkpoint.Checkpoint
 	defer db.Close()
 	if _, err := checkStoreIdentity(ctx, db); err != nil {
 		return Verification{}, err
-	}
-	if len(retained) != 0 {
-		if err := verifyCheckpoints(ctx, db, retained); err != nil {
-			return Verification{}, err
-		}
 	}
 	limits, err := verifyStore(ctx, db, true, false)
 	if err != nil {
