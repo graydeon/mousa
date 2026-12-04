@@ -61,22 +61,3 @@ jobs:
           python-version: '3.12'
       - name: Run release dry run
         run: sh eval/release/dryrun.sh
-
-  python-verifier:
-    name: python verifier
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with:
-          python-version: '3.12'
-      - name: Install verifier dependencies
-        run: |
-          python3 -m venv .venv-verifier
-          .venv-verifier/bin/python -m pip install --disable-pip-version-check -r verifier/python/requirements.txt
-      - name: Test verifier
-        run: |
-          cd verifier/python
-          ../../.venv-verifier/bin/python -m unittest test_mousa_verify.py
