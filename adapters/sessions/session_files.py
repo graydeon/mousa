@@ -17,8 +17,11 @@ session that grows changes only its last part and adds new ones. --raw SYSTEM=TE
 says where a harness keeps its raw files; {id} in TEMPLATE becomes the file id.
 
 Writes only files whose bytes changed, each through a hidden temporary file in the same
-folder and a rename, so a reader never sees half a file. Never deletes: a session missing
-from the stream, or parts beyond a shrunken session's new count, stay as they were.
+folder and a rename, so a reader never sees half a file. A session missing from the stream
+stays as it was. A session whose tree files hold a turn (a heading's line id) that the new
+stream lacks keeps its files, is reported on stderr, and the run exits 1 at the end;
+--allow-fewer replaces it anyway. Once a session's new files hold every turn its old files
+held, part files beyond the new part count are removed: their turns live on in the new parts.
 Folders are 0700 and files 0600. Reads the whole stream before writing anything, so a bad
 record stops the run with no file touched.
 """
@@ -26,10 +29,12 @@ import argparse
 import datetime
 import json
 import os
+import re
 import sys
 import tempfile
 
 PART_BYTES = 900_000
+HEADING = re.compile(rb"^## \d{4}-\d\d-\d\dT\d\d:\d\dZ .* (\S+)$", re.MULTILINE)
 TRACE = "trace: grep -n -m1 '<line id from a turn heading>' <raw file>\n"
 
 
@@ -86,6 +91,24 @@ def render(system, file_id, turns, raw_templates):
     return files
 
 
+def part_paths(first_part):
+    """Existing part files of a session: <name>.md, then <name>-p01.md, -p02.md ... while they exist."""
+    paths, path = [], first_part
+    while os.path.exists(path):
+        paths.append(path)
+        path = f"{first_part[:-3]}-p{len(paths):02d}.md"
+    return paths
+
+
+def line_ids(paths):
+    """Line ids of the turn headings in the given files."""
+    ids = set()
+    for path in paths:
+        with open(path, "rb") as part:
+            ids.update(HEADING.findall(part.read()))
+    return ids
+
+
 def write_if_changed(path, data):
     """Write data to path through a temporary file and a rename, unless path already holds it."""
     try:
@@ -114,6 +137,8 @@ def main(argv):
     parser.add_argument("out", help="tree root")
     parser.add_argument("--raw", action="append", default=[], metavar="SYSTEM=TEMPLATE",
                         help="where SYSTEM keeps raw files; {id} becomes the file id")
+    parser.add_argument("--allow-fewer", action="store_true",
+                        help="replace a session even when the stream lacks turns its tree files hold")
     args = parser.parse_args(argv)
     raw_templates = {}
     for pair in args.raw:
@@ -124,12 +149,24 @@ def main(argv):
     os.umask(0o077)
     os.makedirs(args.out, exist_ok=True)
     os.chmod(args.out, 0o700)
-    counts = {"sessions": len(sessions), "written": 0, "unchanged": 0}
+    counts = {"sessions": len(sessions), "written": 0, "unchanged": 0, "removed": 0, "kept": 0}
     for (system, file_id), turns in sessions.items():
-        for name, data in render(system, file_id, turns, raw_templates).items():
-            changed = write_if_changed(os.path.join(args.out, name), data)
-            counts["written" if changed else "unchanged"] += 1
+        files = [(os.path.join(args.out, name), data) for name, data in render(system, file_id, turns, raw_templates).items()]
+        old_paths = part_paths(files[0][0])
+        old, new = line_ids(old_paths), {turn[2].encode() for turn in turns}
+        if old - new and not args.allow_fewer:
+            print(f"kept {files[0][0]}: tree has {len(old)} turns, stream has {len(new)}, "
+                  f"{len(old - new)} missing; --allow-fewer replaces it", file=sys.stderr)
+            counts["kept"] += 1
+            continue
+        for path, data in files:
+            counts["written" if write_if_changed(path, data) else "unchanged"] += 1
+        for path in old_paths[len(files):]:
+            os.remove(path)
+            counts["removed"] += 1
     print(json.dumps(counts), file=sys.stderr)
+    if counts["kept"]:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

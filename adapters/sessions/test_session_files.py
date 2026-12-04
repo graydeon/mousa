@@ -84,14 +84,14 @@ class TestSessionFiles(unittest.TestCase):
     def tree_files(self):
         return sorted(path for path in self.tree.rglob("*") if path.is_file())
 
-    def _run_pipeline(self):
+    def _run_pipeline(self, *writer_options, check=True):
         with tempfile.TemporaryFile() as reader_log, subprocess.Popen(
             [sys.executable, str(ADAPTER), str(self.source)],
             stdout=subprocess.PIPE,
             stderr=reader_log,
         ) as reader:
             result = subprocess.run(
-                [sys.executable, str(WRITER), *self.writer_args()],
+                [sys.executable, str(WRITER), *self.writer_args(), *writer_options],
                 stdin=reader.stdout,
                 capture_output=True,
                 umask=0o022,
@@ -100,7 +100,9 @@ class TestSessionFiles(unittest.TestCase):
             reader_status = reader.wait()
             reader_log.seek(0)
             self.assertEqual(reader_status, 0, reader_log.read().decode())
-            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            if check:
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+            return result
 
     def _records(self):
         return subprocess.run(
@@ -224,6 +226,113 @@ class TestSessionFiles(unittest.TestCase):
 
         self.assertTrue(path.is_file())
         self.assertEqual(before, (path.read_bytes(), stamp(path)[0]))
+
+    def test_truncated_source_keeps_old_file_and_other_sessions_update(self):
+        first = user_line("turn-one", STAMP, "The first lantern is ready.")
+        truncated = write_jsonl(
+            self.source,
+            "example/sess-1",
+            [first, assistant_line("turn-two", STAMP, "The second lantern is ready.")],
+        )
+        growing = write_jsonl(
+            self.source,
+            "example/sess-2",
+            [user_line("turn-three", STAMP, "The pier is open.", session="sess-2")],
+        )
+        self._run_pipeline()
+        path = self.output()
+        os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+        before = (path.read_bytes(), stamp(path)[0])
+        truncated.write_bytes(truncated.read_bytes().splitlines(keepends=True)[0])
+        append_jsonl(growing, [assistant_line("turn-four", STAMP, "A new ferry arrived.", session="sess-2")])
+
+        result = self._run_pipeline(check=False)
+
+        self.assertNotEqual(0, result.returncode, result.stderr.decode())
+        self.assertEqual(before, (path.read_bytes(), stamp(path)[0]))
+        self.assertIn(b"A new ferry arrived.", self.output("sess-2.md").read_bytes())
+        stderr = result.stderr.decode()
+        tree_path = str(path.relative_to(self.tree))
+        self.assertTrue(
+            any(
+                "kept" in line and tree_path in line and "tree has 2 turns, stream has 1" in line
+                for line in stderr.splitlines()
+            ),
+            stderr,
+        )
+
+    def test_allow_fewer_rewrites_truncated_source(self):
+        truncated = write_jsonl(
+            self.source,
+            "example/sess-1",
+            [
+                user_line("turn-one", STAMP, "The first lantern is ready."),
+                assistant_line("turn-two", STAMP, "The second lantern is ready."),
+            ],
+        )
+        self._run_pipeline()
+        path = self.output()
+        self.assertIn(b"The second lantern is ready.", path.read_bytes())
+        truncated.write_bytes(truncated.read_bytes().splitlines(keepends=True)[0])
+
+        self._run_pipeline("--allow-fewer")
+
+        data = path.read_bytes()
+        self.assertIn(b"The first lantern is ready.", data)
+        self.assertNotIn(b"The second lantern is ready.", data)
+
+    def test_stricter_scrub_rewrites_text_with_same_turn_id(self):
+        original = "The note contains a lantern detail."
+        redacted = "The note contains a [REDACTED] detail."
+        write_jsonl(self.source, "example/sess-1", [user_line("turn-one", STAMP, original)])
+        records = self._records()
+        argv = [sys.executable, str(WRITER), *self.writer_args()]
+        result = subprocess.run(argv, input=records, capture_output=True)
+        self.assertEqual(0, result.returncode, result.stderr.decode())
+        path = self.output()
+        self.assertIn(original.encode(), path.read_bytes())
+
+        record = json.loads(records)
+        record["text"] = redacted
+        result = subprocess.run(argv, input=(json.dumps(record) + "\n").encode(), capture_output=True)
+
+        self.assertEqual(0, result.returncode, result.stderr.decode())
+        data = path.read_bytes()
+        self.assertIn(redacted.encode(), data)
+        self.assertNotIn(original.encode(), data)
+
+    def test_missing_last_turn_keeps_all_parts_untouched(self):
+        turns = [user_line(f"turn-{i}", STAMP, f"Lantern {i}: " + "z" * 75) for i in range(1, 5)]
+        write_jsonl(self.source, "example/sess-1", turns)
+        with mock.patch.object(session_files, "PART_BYTES", 160):
+            self._run_in_process()
+            parts = [self.output(), *(self.output(f"sess-1-p{i:02d}.md") for i in range(1, 4))]
+            self.assertEqual(sorted(parts), self.tree_files())
+            for path in parts:
+                os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+            before = {path: (path.read_bytes(), stamp(path)[0]) for path in parts}
+            turns[0]["message"]["content"] = "Corrected lantern: " + "z" * 75
+            write_jsonl(self.source, "example/sess-1", turns[:-1])
+            with self.assertRaises(SystemExit) as stopped:
+                self._run_in_process()
+        self.assertNotIn(stopped.exception.code, (None, 0))
+        self.assertEqual(before, {path: (path.read_bytes(), stamp(path)[0]) for path in self.tree_files()})
+
+    def test_shorter_text_with_every_turn_removes_extra_parts(self):
+        turns = [user_line(f"turn-{i}", STAMP, f"Lantern {i}: " + "z" * 75) for i in range(1, 4)]
+        write_jsonl(self.source, "example/sess-1", turns)
+        with mock.patch.object(session_files, "PART_BYTES", 160):
+            self._run_in_process()
+            self.assertEqual(3, len(self.tree_files()))
+            for turn in turns:
+                turn["message"]["content"] = turn["message"]["content"][:12]
+            write_jsonl(self.source, "example/sess-1", turns)
+            self._run_in_process()
+        self.assertEqual([self.output()], self.tree_files())
+        data = self.output().read_bytes()
+        for i in range(1, 4):
+            self.assertIn(f"turn-{i}".encode(), data)
+        self.assertNotIn(b"zzzz", data)
 
     def test_synthetic_credentials_never_reach_tree(self):
         anthropic = "sk-ant-" + "syntheticAnthropic123"

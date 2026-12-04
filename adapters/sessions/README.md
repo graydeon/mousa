@@ -26,7 +26,7 @@ python3 adapters/sessions/claude_code.py ~/.claude/projects \
 ```
 
 Files sit at `TREE/<harness>/<YYYY-MM>/<project>/<session>.md`, with `<session>-p01.md` and so on once a session passes 900 KB. Each turn starts with `## <UTC time> <author> <line id>`; the file header names the raw file, and `grep -n <line id> <raw file>` finds the raw line.
-A rerun writes only files whose content changed. The writer never deletes: a tree file stays after its source session is gone. Files are replaced through a hidden temporary file and a rename, so a reader never sees half a file.
+A rerun writes only files whose content changed. A tree file stays after its source session is gone. If the stream lacks a turn a session's tree files hold (a truncated source, a reader change), the writer keeps that session's files, names it on stderr with both turn counts and exits 1 after the other sessions; `--allow-fewer` replaces it on purpose. Part files beyond a session's new part count are removed only when the new parts hold every turn. Files are replaced through a hidden temporary file and a rename, so a reader never sees half a file.
 
 ## Records
 
