@@ -45,7 +45,7 @@ func hideCommand(ctx context.Context, storePath string, client *nativeClient, ar
 		requests = append(requests, nativeMove{Prefix: *prefix})
 	}
 	for _, id := range ids {
-		if _, err := mousa.ParseSHA256(id); err == nil {
+		if note, err := mousa.ParseSHA256(id); err == nil && note != (mousa.SHA256{}) {
 			requests = append(requests, nativeMove{Note: id})
 		} else {
 			requests = append(requests, nativeMove{Item: id})
@@ -62,7 +62,10 @@ func hideCommand(ctx context.Context, storePath string, client *nativeClient, ar
 				return nil, err
 			}
 			var reply nativeMoveResult
-			return reply.Moved, json.Unmarshal(result, &reply)
+			if err := json.Unmarshal(result, &reply); err != nil {
+				return nil, err
+			}
+			return reply.Moved, nil
 		}
 	} else {
 		source, err := streamSource(*sourceID)

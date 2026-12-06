@@ -130,6 +130,19 @@ func TestHideInCollection(t *testing.T) {
 	if _, hid := run.run(false, "hide", "--source", "two", hexID); len(hid["moved"].([]any)) != 1 {
 		t.Fatalf("hide hex document ID: %v", hid)
 	}
+	zeroID := strings.Repeat("0", 64)
+	run.runInput(record(zeroID, "Walrus zero document.")+"\n", false, "sync", "--source", "two")
+	if _, hid := run.run(false, "hide", "--source", "two", zeroID); len(hid["moved"].([]any)) != 1 {
+		t.Fatalf("hide zero-hex document ID: %v", hid)
+	}
+	run.run(false, "move", "--source", "two", "--item", zeroID, "--to", "unhidden")
+	config := filepath.Join(t.TempDir(), "principals.json")
+	token := addTestAgent(t, run, config, "keeper")
+	d := startDaemon(t, run.store, config)
+	code, served, stderr := runEndpoint(t, d.url, token, "", "hide", "--source", "two", zeroID)
+	if code != 0 || !strings.Contains(served, "hidden/unhidden") {
+		t.Fatalf("served hide zero-hex document ID: %d %s %s", code, served, stderr)
+	}
 }
 
 // TestStatsMarksWithdrawnSources: an item in a withdrawn source is not "live".
