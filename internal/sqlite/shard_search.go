@@ -3,17 +3,12 @@ package sqlite
 import (
 	"cmp"
 	"context"
-	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
-
-type rankedID struct {
-	RowID int64   `json:"rowid"`
-	Score float64 `json:"score"`
-}
 
 func searchScopedLexical(ctx context.Context, q queryer, quoted []string, sources []mousa.SourceID, limit int, collection, includeSuperseded bool) ([]LexicalCandidate, *mousa.BM25Stats, error) {
 	expression := strings.Join(quoted, " OR ")
@@ -88,27 +83,58 @@ func searchScopedLexical(ctx context.Context, q queryer, quoted []string, source
 		return nil, stats, nil
 	}
 
-	rankedIDs := make([]rankedID, len(top))
-	for i, row := range top {
-		rankedIDs[i] = rankedID{RowID: row.rowID, Score: row.score}
-	}
-	winnerIDs, err := json.Marshal(rankedIDs)
-	if err != nil {
-		return nil, nil, classify("encode lexical winners", err)
-	}
-	winners, err := queryLexicalCandidates(ctx, q, scopedWinnerSQL, string(winnerIDs), limit)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(winners) != len(top) {
-		return nil, nil, integrity("search lexical", "winner rows disagree with ranked matches")
+	winners := make([]LexicalCandidate, 0, len(top))
+	for _, row := range top {
+		var rawID []byte
+		if err := q.QueryRowContext(ctx, `SELECT segment_id FROM segment_lexical_rows WHERE rowid = ? AND scope_id = ?`, row.rowID, row.scopeID).Scan(&rawID); err != nil {
+			return nil, nil, lexicalIntegrityError(ctx, "read lexical winner", err)
+		}
+		segment, err := lexicalSegmentByRawID(ctx, q, rawID)
+		if err != nil {
+			return nil, nil, err
+		}
+		text, err := indexedSegmentText(ctx, q, segment)
+		if err != nil {
+			return nil, nil, err
+		}
+		if math.IsNaN(row.score) || math.IsInf(row.score, 0) {
+			return nil, nil, integrity("search lexical", "non-finite BM25")
+		}
+		winners = append(winners, LexicalCandidate{Segment: segment, Text: text, BM25: row.score})
 	}
 	return winners, stats, nil
 }
 
 func shardLexicalHits(ctx context.Context, q queryer, scope lexicalScope, expression string, limit int, collection, includeSuperseded bool) ([]lexicalRankRow, error) {
 	table := scope.table()
-	query := `SELECT f.rowid, f.text, d.sz, f.rank FROM ` + table + ` AS f JOIN segment_lexical_rows AS r ON r.rowid = f.rowid AND r.scope_id = ?2 JOIN segments AS s ON s.id = r.segment_id LEFT JOIN ` + table + `_docsize AS d ON d.id = f.rowid WHERE ` + table + ` MATCH ?1 AND f.rank MATCH 'bm25()' AND (?3 = 0 OR NOT EXISTS (SELECT 1 FROM local_items AS item WHERE item.source_id = ?6 AND item.representation_id = s.representation_id AND item.active = 1 AND substr(item.path,1,1) = '_')) AND (?4 = 1 OR ?7 = 0 OR NOT EXISTS (SELECT 1 FROM local_items AS item JOIN notes AS note ON note.source_id = item.source_id AND note.item_id = item.item_id JOIN note_supersessions AS edge ON edge.target_id = note.id WHERE item.source_id = ?6 AND item.representation_id = s.representation_id AND item.active = 1)) ORDER BY f.rank, f.rowid LIMIT ?5`
+	query := `WITH hits AS MATERIALIZED (
+		SELECT f.rowid, f.rank AS score
+		FROM ` + table + ` AS f
+		JOIN segment_lexical_rows AS r ON r.rowid = f.rowid AND r.scope_id = ?2
+		JOIN segments AS s ON s.id = r.segment_id
+		WHERE ` + table + ` MATCH ?1
+		  AND f.rank MATCH 'bm25()'
+		  AND (?3 = 0 OR NOT EXISTS (
+		    SELECT 1 FROM local_items AS item
+		    WHERE item.source_id = ?6
+		      AND item.representation_id = s.representation_id AND item.active = 1
+		      AND substr(item.path,1,1) = '_'
+		  ))
+		  AND (?4 = 1 OR ?7 = 0 OR NOT EXISTS (
+		    SELECT 1 FROM local_items AS item
+		    JOIN notes AS note ON note.source_id = item.source_id AND note.item_id = item.item_id
+		    JOIN note_supersessions AS edge ON edge.target_id = note.id
+		    WHERE item.source_id = ?6
+		      AND item.representation_id = s.representation_id AND item.active = 1
+		  ))
+		ORDER BY f.rank, f.rowid
+		LIMIT ?5
+	)
+	SELECT hits.rowid, shard.text, d.sz, hits.score
+	FROM hits
+	JOIN ` + table + ` AS shard ON shard.rowid = hits.rowid
+	LEFT JOIN ` + table + `_docsize AS d ON d.id = hits.rowid
+	ORDER BY hits.score, hits.rowid`
 	rows, err := q.QueryContext(ctx, query, expression, scope.id, collection, includeSuperseded, limit, scope.sources[0][:], len(scope.sources) == 1)
 	if err != nil {
 		return nil, lexicalQueryError(ctx, err)
@@ -122,6 +148,7 @@ func shardLexicalHits(ctx context.Context, q queryer, scope lexicalScope, expres
 			scanErr = lexicalIntegrityError(ctx, "scan lexical candidate", err)
 			break
 		}
+		hit.scopeID = scope.id
 		if hit.length, err = lexicalDocLength(size); err != nil {
 			scanErr = err
 			break
@@ -141,11 +168,3 @@ func shardLexicalHits(ctx context.Context, q queryer, scope lexicalScope, expres
 	}
 	return hits, nil
 }
-
-const scopedWinnerSQL = `
-	SELECT r.segment_id, f.text, f.content_sha256, json_extract(j.value,'$.score')
-	FROM json_each(?) AS j
-	JOIN segment_lexical_rows AS r ON r.rowid = json_extract(j.value,'$.rowid')
-	JOIN segment_lexical_fts AS f ON f.rowid = r.rowid
-	ORDER BY CAST(j.key AS INTEGER)
-	LIMIT ?`

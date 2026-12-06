@@ -13,10 +13,11 @@ import (
 const lexicalTokenizer = "unicode61 remove_diacritics 2"
 
 type lexicalRankRow struct {
-	rowID  int64
-	length uint64
-	text   string
-	score  float64
+	rowID   int64
+	scopeID int64
+	length  uint64
+	text    string
+	score   float64
 }
 
 // decodeSQLiteVarints decodes exactly count big-endian SQLite varints: each of

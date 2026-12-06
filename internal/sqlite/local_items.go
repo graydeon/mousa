@@ -315,8 +315,39 @@ func (store *Store) DeleteLocalItem(ctx context.Context, sourceID mousa.SourceID
 // text is not archived.
 func removeRepresentationIndex(ctx context.Context, conn *sql.Conn, id mousa.RepresentationID) error {
 	const rows = `SELECT lr.rowid FROM segment_lexical_rows AS lr JOIN segments AS s ON s.id = lr.segment_id WHERE s.representation_id = ?`
-	if _, err := conn.ExecContext(ctx, `DELETE FROM segment_lexical_fts WHERE rowid IN (`+rows+`)`, id[:]); err != nil {
-		return lexicalQueryError(ctx, err)
+	scopeRows, err := conn.QueryContext(ctx, `SELECT DISTINCT lr.scope_id FROM segment_lexical_rows AS lr JOIN segments AS s ON s.id = lr.segment_id WHERE s.representation_id = ?`, id[:])
+	if err != nil {
+		return classify("remove representation index", err)
+	}
+	var scopeIDs []int64
+	var scanErr error
+	for scopeRows.Next() {
+		var scopeID int64
+		if err := scopeRows.Scan(&scopeID); err != nil {
+			scanErr = classify("scan representation index scopes", err)
+			break
+		}
+		if scopeID <= 0 {
+			scanErr = integrity("scan representation index scopes", "invalid lexical scope ID")
+			break
+		}
+		scopeIDs = append(scopeIDs, scopeID)
+	}
+	closeErr := scopeRows.Close()
+	rowsErr := scopeRows.Err()
+	if scanErr != nil {
+		return scanErr
+	}
+	if closeErr != nil {
+		return classify("finish representation index scopes", closeErr)
+	}
+	if rowsErr != nil {
+		return classify("finish representation index scopes", rowsErr)
+	}
+	for _, scopeID := range scopeIDs {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM `+(lexicalScope{id: scopeID}).table()+` WHERE rowid IN (`+rows+` AND lr.scope_id = ?)`, id[:], scopeID); err != nil {
+			return lexicalQueryError(ctx, err)
+		}
 	}
 	if _, err := conn.ExecContext(ctx, `DELETE FROM segment_lexical_rows WHERE rowid IN (`+rows+`)`, id[:]); err != nil {
 		return classify("remove representation index", err)

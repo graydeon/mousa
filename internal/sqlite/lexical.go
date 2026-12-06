@@ -1,12 +1,15 @@
 package sqlite
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/graydeon/mousa/internal/mousa"
@@ -69,20 +72,28 @@ func (store *Store) IndexTextRepresentation(ctx context.Context, id mousa.Repres
 	})
 }
 
-// lexicalCandidateQuery returns corpus-wide FTS5 candidates.
-const lexicalCandidateQuery = `
-	SELECT r.segment_id, f.text, f.content_sha256, bm25(segment_lexical_fts)
-	FROM segment_lexical_fts AS f
-	JOIN segment_lexical_rows AS r ON r.rowid = f.rowid
-	WHERE segment_lexical_fts MATCH ?
-	ORDER BY bm25(segment_lexical_fts) ASC, r.segment_id ASC
-	LIMIT ?`
-
 func searchLexical(ctx context.Context, q queryer, expression string, limit int) ([]LexicalCandidate, error) {
 	if err := validateLexicalQuery(expression, limit); err != nil {
 		return nil, err
 	}
-	return queryLexicalCandidates(ctx, q, lexicalCandidateQuery, expression, limit)
+	scopes, err := lexicalScopes(ctx, q, nil)
+	if err != nil {
+		return nil, err
+	}
+	candidates := make([]LexicalCandidate, 0, limit)
+	for _, scope := range scopes {
+		table := scope.table()
+		rows, err := queryLexicalCandidates(ctx, q, `SELECT r.segment_id, f.text, f.rank FROM `+table+` AS f JOIN segment_lexical_rows r ON r.rowid = f.rowid AND r.scope_id = ?2 WHERE `+table+` MATCH ?1 ORDER BY f.rank, r.segment_id LIMIT ?3`, expression, scope.id, limit)
+		if err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, rows...)
+		slices.SortFunc(candidates, func(a, b LexicalCandidate) int {
+			return cmp.Or(cmp.Compare(a.BM25, b.BM25), bytes.Compare(a.Segment.ID[:], b.Segment.ID[:]))
+		})
+		candidates = candidates[:min(len(candidates), limit)]
+	}
+	return candidates, nil
 }
 
 func validateLexicalQuery(expression string, limit int) error {
@@ -105,20 +116,18 @@ func queryLexicalCandidates(ctx context.Context, q queryer, query string, args .
 		return nil, lexicalQueryError(ctx, err)
 	}
 	type rawCandidate struct {
-		id     []byte
-		text   string
-		digest []byte
-		score  float64
+		id    []byte
+		text  string
+		score float64
 	}
 	rawCandidates := make([]rawCandidate, 0)
 	for rows.Next() {
 		var candidate rawCandidate
-		if err := rows.Scan(&candidate.id, &candidate.text, &candidate.digest, &candidate.score); err != nil {
+		if err := rows.Scan(&candidate.id, &candidate.text, &candidate.score); err != nil {
 			rows.Close()
 			return nil, lexicalIntegrityError(ctx, "scan lexical candidate", err)
 		}
 		candidate.id = append([]byte(nil), candidate.id...)
-		candidate.digest = append([]byte(nil), candidate.digest...)
 		rawCandidates = append(rawCandidates, candidate)
 	}
 	if err := rows.Close(); err != nil {
@@ -138,7 +147,7 @@ func queryLexicalCandidates(ctx context.Context, q queryer, query string, args .
 		if math.IsNaN(candidate.score) || math.IsInf(candidate.score, 0) {
 			return nil, integrity("search lexical", "non-finite BM25")
 		}
-		if err := verifyLexicalPayload(segment, []byte(candidate.text), candidate.digest); err != nil {
+		if err := verifyLexicalPayload(segment, []byte(candidate.text), segment.ContentSHA256[:]); err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, LexicalCandidate{Segment: segment, Text: candidate.text, BM25: candidate.score})
@@ -224,7 +233,7 @@ func putLexicalRow(ctx context.Context, conn *sql.Conn, scope lexicalScope, segm
 		if !equalBytes(storedID, segment.ID[:]) || storedScope != scope.id {
 			return integrity("read back lexical relation", "stored row disagrees with canonical segment or ancestry")
 		}
-		if _, err := conn.ExecContext(ctx, `INSERT INTO segment_lexical_fts(rowid, text, content_sha256) VALUES(?, ?, ?)`, rowID, string(text), segment.ContentSHA256[:]); err != nil {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO `+scope.table()+`(rowid,text) VALUES(?,?)`, rowID, string(text)); err != nil {
 			return classify("index lexical content", err)
 		}
 		return nil
@@ -236,14 +245,13 @@ func putLexicalRow(ctx context.Context, conn *sql.Conn, scope lexicalScope, segm
 		return integrity("index lexical content", "stored scope disagrees with canonical ancestry")
 	}
 	var storedText string
-	var storedDigest []byte
-	if err := conn.QueryRowContext(ctx, `SELECT text, content_sha256 FROM segment_lexical_fts WHERE rowid = ?`, rowID).Scan(&storedText, &storedDigest); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT text FROM `+scope.table()+` WHERE rowid = ?`, rowID).Scan(&storedText); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return wrap(CodeConflict, "index lexical content", err)
 		}
 		return classify("load lexical content", err)
 	}
-	if storedText != string(text) || !equalBytes(storedDigest, segment.ContentSHA256[:]) {
+	if storedText != string(text) {
 		return wrap(CodeConflict, "index lexical content", errors.New("stored lexical row disagrees with canonical Segment"))
 	}
 	return nil
