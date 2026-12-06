@@ -73,3 +73,22 @@ Under `~/.local/share/mousa/streams/` (private, created mode 0700):
 - `CATALOG`: one line per stream: name, every, last window end, day files, text bytes, last status and time.
 
 A failed command or filter writes nothing and does not move the cursor, so the next run retries the same window. A run killed after writing but before saving its cursor repeats that one window next time: a duplicate, never a gap. Do not copy what a monitoring system already keeps: make it an `ask` stream and keep only the answers you asked for.
+
+## What changed: digest
+
+```bash
+python3 adapters/streams/digest.py              # today so far, against the 7 days before
+python3 adapters/streams/digest.py --day 2026-12-05 --top 10
+```
+
+For each stream with something to say it prints a volume line when today runs at three times or a third of the median day (pro rata for today), and the kinds of line never seen in the earlier days, most frequent first, error-like ones (`!`) ahead. Each points at `NAME/DAY.log:LINE`. Lines are compared after masking times, long numbers, decimals, hex IDs and process IDs, the same rule `condense` uses. No state: it reads the day files each time.
+
+From a digest line to the evidence:
+
+```bash
+cd ~/.local/share/mousa/streams
+sed -n '120,140p' NAME/DAY.log                         # the line and its neighbours
+rg -F 'error writing block' NAME/                      # every day it appears
+rg -z -F 'error writing block' NAME/DAY.raw.gz         # each raw occurrence, unfolded
+rg -l -F 'sda' */DAY.log                               # other streams that mention it
+```

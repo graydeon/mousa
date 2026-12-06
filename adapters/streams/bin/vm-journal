@@ -1,5 +1,5 @@
 #!/bin/sh
 # vm-journal HOST VMID: a VM's journal through the guest agent, after $CURSOR (or since $SINCE).
-if [ -n "$CURSOR" ]; then o="--after-cursor=$CURSOR"; else o="--since=@$SINCE"; fi
-json=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$1" qm guest exec "$2" --timeout 120 -- journalctl -q -o short-iso --show-cursor "\"$o\"") || exit 1
+if [ -n "$CURSOR" ]; then o="--after-cursor=$CURSOR"; else o="--since=@$SINCE" u="--until=@$UNTIL"; fi
+json=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$1" qm guest exec "$2" --timeout 120 -- journalctl -q -o short-iso --show-cursor "\"$o\"" $u) || exit 1
 printf %s "$json" | jq -je 'if .exitcode == 0 and (."out-truncated" // 0) == 0 then ."out-data" // "" else error("exit \(.exitcode), truncated \(."out-truncated")") end'
