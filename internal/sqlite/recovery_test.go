@@ -255,24 +255,15 @@ func TestInterruptedWritesRecoverOnReopen(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer store.Close()
-		sequence := uint64(3)
-		batch := testPushBatch(t, "crash-ingest", &sequence)
-		batch.Gaps = []mousa.SequenceGap{{Start: 1, End: 3}}
-		if _, err := store.GetSource(ctx, batch.Source.ID); !IsCode(err, CodeNotFound) {
+		source, observation := recoveryObservation(t, "crash-ingest")
+		if _, err := store.GetSource(ctx, source.ID); !IsCode(err, CodeNotFound) {
 			t.Fatalf("interrupted ingest source = %v", err)
 		}
-		if _, err := store.GetObservation(ctx, batch.Observation.ID); !IsCode(err, CodeNotFound) {
+		if _, err := store.GetObservation(ctx, observation.ID); !IsCode(err, CodeNotFound) {
 			t.Fatalf("interrupted ingest observation = %v", err)
 		}
-		if _, err := getIngestReceipt(ctx, store.db, batch.Observation.ID); !IsCode(err, CodeNotFound) {
-			t.Fatalf("interrupted ingest receipt = %v", err)
-		}
-		var gaps int
-		if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM ingest_gaps WHERE observation_id = ?`, batch.Observation.ID[:]).Scan(&gaps); err != nil || gaps != 0 {
-			t.Fatalf("interrupted ingest gaps = %d err=%v", gaps, err)
-		}
-		if _, err := store.GetIngestState(ctx, batch.Source.ID); !IsCode(err, CodeNotFound) {
-			t.Fatalf("interrupted ingest state = %v", err)
+		if _, err := store.SourceLifecycle(ctx, source.ID); !IsCode(err, CodeNotFound) {
+			t.Fatalf("interrupted ingest lifecycle = %v", err)
 		}
 	})
 	t.Run("withdrawal", func(t *testing.T) {
@@ -281,12 +272,14 @@ func TestInterruptedWritesRecoverOnReopen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		batch := testIngestBatch(t, "withdrawal-parent")
-		batch.Checkpoint = &mousa.CheckpointAdvance{Next: []byte("one")}
-		if err := store.ApplyIngest(ctx, batch); err != nil {
+		source := testSource(t)
+		if err := store.PutSource(ctx, source); err != nil {
 			t.Fatal(err)
 		}
-		priorState, err := store.GetIngestState(ctx, batch.Source.ID)
+		if _, err := store.db.ExecContext(ctx, `INSERT INTO source_ingest_state(source_id, collection_state) VALUES(?, 'active')`, source.ID[:]); err != nil {
+			t.Fatal(err)
+		}
+		priorState, err := store.SourceLifecycle(ctx, source.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -299,15 +292,16 @@ func TestInterruptedWritesRecoverOnReopen(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer store.Close()
-		state, err := store.GetIngestState(ctx, batch.Source.ID)
+		state, err := store.SourceLifecycle(ctx, source.ID)
 		if err != nil || !reflect.DeepEqual(state, priorState) {
-			t.Fatalf("state = %#v err=%v, want %#v", state, err, priorState)
+			t.Fatalf("lifecycle = %#v err=%v, want %#v", state, err, priorState)
 		}
-		withdrawalID, _ := mousa.NewWithdrawalID(batch.Source.ID, "crash-withdrawal")
+		withdrawalID, _ := mousa.NewWithdrawalID(source.ID, "crash-withdrawal")
 		if _, err := getSourceWithdrawal(ctx, store.db, withdrawalID); !IsCode(err, CodeNotFound) {
 			t.Fatalf("interrupted withdrawal = %v", err)
 		}
 	})
+
 }
 
 func TestCrashHelper(t *testing.T) {
@@ -346,29 +340,16 @@ func TestCrashHelper(t *testing.T) {
 			os.Exit(9)
 		}
 	case "ingest":
-		sequence := uint64(3)
-		batch := testPushBatch(t, "crash-ingest", &sequence)
-		batch.Gaps = []mousa.SequenceGap{{Start: 1, End: 3}}
-		receipt, err := batch.Receipt()
-		if err != nil {
-			os.Exit(16)
-		}
-		sourceData, _ := mousa.EncodeSource(batch.Source)
-		observationData, _ := mousa.EncodeObservation(batch.Observation)
-		receiptData, _ := mousa.EncodeIngestReceipt(receipt)
-		if _, err := conn.ExecContext(context.Background(), `INSERT INTO sources(id, record_json) VALUES(?, ?)`, batch.Source.ID[:], sourceData); err != nil {
+		source, observation := recoveryObservation(t, "crash-ingest")
+		sourceData, _ := mousa.EncodeSource(source)
+		observationData, _ := mousa.EncodeObservation(observation)
+		if _, err := conn.ExecContext(context.Background(), `INSERT INTO sources(id, record_json) VALUES(?, ?)`, source.ID[:], sourceData); err != nil {
 			os.Exit(11)
 		}
-		if _, err := conn.ExecContext(context.Background(), `INSERT INTO observations(id, source_id, record_json) VALUES(?, ?, ?)`, batch.Observation.ID[:], batch.Source.ID[:], observationData); err != nil {
+		if _, err := conn.ExecContext(context.Background(), `INSERT INTO observations(id, source_id, record_json) VALUES(?, ?, ?)`, observation.ID[:], source.ID[:], observationData); err != nil {
 			os.Exit(12)
 		}
-		if _, err := conn.ExecContext(context.Background(), `INSERT INTO ingest_receipts(observation_id, source_id, initiative, form, captured_at_usec, sequence, record_json) VALUES(?, ?, ?, ?, ?, ?, ?)`, receipt.ObservationID[:], receipt.SourceID[:], receipt.Initiative, receipt.Form, receipt.CapturedAtUsec, uint64Blob(*receipt.Sequence), receiptData); err != nil {
-			os.Exit(17)
-		}
-		if _, err := conn.ExecContext(context.Background(), `INSERT INTO ingest_gaps(observation_id, ordinal, gap_start, gap_end) VALUES(?, 0, ?, ?)`, receipt.ObservationID[:], uint64Blob(receipt.Gaps[0].Start), uint64Blob(receipt.Gaps[0].End)); err != nil {
-			os.Exit(18)
-		}
-		if _, err := conn.ExecContext(context.Background(), `INSERT INTO source_ingest_state(source_id, collection_state, high_sequence, last_observation_id, last_captured_at_usec) VALUES(?, ?, ?, ?, ?)`, receipt.SourceID[:], mousa.CollectionActive, uint64Blob(*receipt.Sequence), receipt.ObservationID[:], receipt.CapturedAtUsec); err != nil {
+		if _, err := conn.ExecContext(context.Background(), `INSERT INTO source_ingest_state(source_id, collection_state) VALUES(?, 'active')`, source.ID[:]); err != nil {
 			os.Exit(19)
 		}
 	case "withdrawal":
@@ -535,34 +516,23 @@ func TestBackupSnapshotRestoresAndFailedBackupLeavesSourceUsable(t *testing.T) {
 	}
 }
 
-func TestBackupPreservesIngestReceiptWithdrawalAndState(t *testing.T) {
+func TestBackupPreservesWithdrawalAndLifecycle(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "source.sqlite")
 	store, err := Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sequence := uint64(10)
-	first := testPushBatch(t, "backup-ingest-first", &sequence)
-	if err := store.ApplyIngest(ctx, first); err != nil {
+	source := testSource(t)
+	if err := store.PutSource(ctx, source); err != nil {
 		t.Fatal(err)
 	}
-	sequence = 13
-	batch := testPushBatch(t, "backup-ingest-gap", &sequence)
-	batch.Gaps = []mousa.SequenceGap{{Start: 11, End: 13}}
-	if err := store.ApplyIngest(ctx, batch); err != nil {
-		t.Fatal(err)
-	}
-	wantReceipt, err := batch.Receipt()
-	if err != nil {
-		t.Fatal(err)
-	}
-	withdrawalID, _ := mousa.NewWithdrawalID(batch.Source.ID, "backup-withdrawal")
-	withdrawal := mousa.SourceWithdrawal{Schema: mousa.SourceWithdrawalSchema, ID: withdrawalID, SourceID: batch.Source.ID, ExternalWithdrawalID: "backup-withdrawal", AdapterID: "test.adapter", AdapterVersion: "1", OccurredAtUsec: 2}
+	withdrawalID, _ := mousa.NewWithdrawalID(source.ID, "backup-withdrawal")
+	withdrawal := mousa.SourceWithdrawal{Schema: mousa.SourceWithdrawalSchema, ID: withdrawalID, SourceID: source.ID, ExternalWithdrawalID: "backup-withdrawal", AdapterID: "test.adapter", AdapterVersion: "1", OccurredAtUsec: 2}
 	if err := store.WithdrawSource(ctx, withdrawal); err != nil {
 		t.Fatal(err)
 	}
-	wantState, err := store.GetIngestState(ctx, batch.Source.ID)
+	wantState, err := store.SourceLifecycle(ctx, source.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -578,35 +548,13 @@ func TestBackupPreservesIngestReceiptWithdrawalAndState(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer backup.Close()
-	gotReceipt, err := getIngestReceipt(ctx, backup.db, batch.Observation.ID)
-	if err != nil || !reflect.DeepEqual(gotReceipt, wantReceipt) {
-		t.Fatalf("receipt = %#v err=%v, want %#v", gotReceipt, err, wantReceipt)
-	}
-	if !reflect.DeepEqual(gotReceipt.Gaps, []mousa.SequenceGap{{Start: 11, End: 13}}) {
-		t.Fatalf("ordered gaps = %#v", gotReceipt.Gaps)
-	}
-	rows, err := backup.db.QueryContext(ctx, `SELECT gap_start, gap_end FROM ingest_gaps WHERE observation_id = ? ORDER BY ordinal`, batch.Observation.ID[:])
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		t.Fatal("restored backup has no ordered gap row")
-	}
-	var gapStart, gapEnd []byte
-	if err := rows.Scan(&gapStart, &gapEnd); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(gapStart, uint64Blob(11)) || !reflect.DeepEqual(gapEnd, uint64Blob(13)) || rows.Next() {
-		t.Fatalf("restored gap projection = %x-%x", gapStart, gapEnd)
-	}
 	gotWithdrawal, err := getSourceWithdrawal(ctx, backup.db, withdrawal.ID)
 	if err != nil || !reflect.DeepEqual(gotWithdrawal, withdrawal) {
 		t.Fatalf("withdrawal = %#v err=%v, want %#v", gotWithdrawal, err, withdrawal)
 	}
-	state, err := backup.GetIngestState(ctx, batch.Source.ID)
+	state, err := backup.SourceLifecycle(ctx, source.ID)
 	if err != nil || !reflect.DeepEqual(state, wantState) {
-		t.Fatalf("state = %#v err=%v, want %#v", state, err, wantState)
+		t.Fatalf("lifecycle = %#v err=%v, want %#v", state, err, wantState)
 	}
 }
 
@@ -631,6 +579,16 @@ func TestSuccessfulCheckpointTruncatesWAL(t *testing.T) {
 	if info.Size() != 0 {
 		t.Fatalf("WAL size = %d, want 0 after TRUNCATE checkpoint", info.Size())
 	}
+}
+
+func recoveryObservation(t *testing.T, name string) (mousa.Source, mousa.Observation) {
+	t.Helper()
+	source := testSource(t)
+	id, err := mousa.NewObservationID(source.ID, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return source, mousa.Observation{Schema: mousa.ObservationSchema, ID: id, SourceID: source.ID, ExternalObservationID: name}
 }
 
 func testSourceNamed(t *testing.T, externalID string) mousa.Source {

@@ -28,7 +28,7 @@ func TestSearchVerifiedLexicalAncestryAndLifecycle(t *testing.T) {
 	if err := store.IndexTextRepresentation(ctx, missingRepresentation.ID, missingContent); err != nil {
 		t.Fatal(err)
 	}
-	withdrawalID := withdrawVerifiedSource(t, store, withdrawn.source.ID, "withdrawn-1", 200)
+	withdrawVerifiedSource(t, store, withdrawn.source.ID, "withdrawn-1", 200)
 
 	bridge := putVerifiedRepresentation(t, store, []mousa.DerivationInput{mousa.NewRepresentationDerivationInput(active.representation.ID)}, "lexical-test.bridge", []byte("bridge"), false)
 	derivedContent := []byte("shared derived")
@@ -117,17 +117,6 @@ func TestSearchVerifiedLexicalAncestryAndLifecycle(t *testing.T) {
 		t.Fatalf("read-only evidence differs: %#v, %v", readOnlyGot, err)
 	}
 
-	resumeVerifiedSource(t, store, withdrawn.source, withdrawalID, "withdrawn-resume", 300)
-	resumed, err := store.SearchVerifiedLexical(ctx, "shared", 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if candidate := candidateByID(resumed, withdrawn.segments[0].ID); candidate.Disposition != mousa.CandidateAccepted || candidate.Text != "shared withdrawn" {
-		t.Fatalf("resumed direct candidate = %#v", candidate)
-	}
-	if candidate := candidateByID(resumed, derivedSegments[0].ID); candidate.Disposition != mousa.CandidateAccepted || candidate.Text != "shared derived" {
-		t.Fatalf("resumed derived candidate = %#v", candidate)
-	}
 }
 
 func TestSearchVerifiedLexicalReadSnapshotAndReadOnlyParity(t *testing.T) {
@@ -365,10 +354,7 @@ func addVerifiedLexicalDocument(t *testing.T, store *Store, key, text string) ve
 	}
 	content := []byte(text)
 	artifact := mousa.Artifact{Schema: mousa.ArtifactSchema, ID: artifactID, ObservationID: observationID, ArtifactKey: "body", MediaType: mousa.UTF8TextMediaType, ContentSHA256: testDigest(text), ByteLength: uint64(len(content))}
-	if err := store.ApplyIngest(ctx, mousa.IngestBatch{
-		AdapterID: "lexical-test", AdapterVersion: "1", Initiative: mousa.InitiativePush, Form: mousa.FormItem, CapturedAtUsec: 100,
-		Source: source, Observation: observation, Artifacts: []mousa.Artifact{artifact},
-	}); err != nil {
+	if err := store.ApplyItemIngest(ctx, source, observation, artifact, nil); err != nil {
 		t.Fatal(err)
 	}
 	representation, normalized, err := mousa.NormalizeUTF8Text(artifact, content)
@@ -449,38 +435,6 @@ func withdrawVerifiedSource(t *testing.T, store *Store, sourceID mousa.SourceID,
 	return withdrawalID
 }
 
-func resumeVerifiedSource(t *testing.T, store *Store, source mousa.Source, withdrawalID mousa.WithdrawalID, externalObservationID string, capturedAt int64) {
-	t.Helper()
-	observationID, err := mousa.NewObservationID(source.ID, externalObservationID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	observation := mousa.Observation{Schema: mousa.ObservationSchema, ID: observationID, SourceID: source.ID, ExternalObservationID: externalObservationID}
-	artifactID, err := mousa.NewArtifactID(observationID, "resume")
-	if err != nil {
-		t.Fatal(err)
-	}
-	content := []byte("resume")
-	artifact := mousa.Artifact{Schema: mousa.ArtifactSchema, ID: artifactID, ObservationID: observationID, ArtifactKey: "resume", MediaType: mousa.UTF8TextMediaType, ContentSHA256: testDigest(string(content)), ByteLength: uint64(len(content))}
-	if err := store.ApplyIngest(context.Background(), mousa.IngestBatch{
-		AdapterID: "lexical-test", AdapterVersion: "1", Initiative: mousa.InitiativePush, Form: mousa.FormItem, CapturedAtUsec: capturedAt,
-		ResumeWithdrawalID: &withdrawalID, Source: source, Observation: observation, Artifacts: []mousa.Artifact{artifact},
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func candidateByID(candidates []mousa.VerifiedLexicalCandidate, id mousa.SegmentID) mousa.VerifiedLexicalCandidate {
-	for _, candidate := range candidates {
-		if candidate.Segment.ID == id {
-			return candidate
-		}
-	}
-	return mousa.VerifiedLexicalCandidate{}
-}
-
-// addEnforcedDocument indexes one text document for an existing pushed Source observation so the
-// enforced source combines active ingest state with searchable content.
 func addEnforcedDocument(t *testing.T, store *Store, observation mousa.Observation, key, text string) verifiedLexicalDocument {
 	t.Helper()
 	ctx := context.Background()
@@ -513,12 +467,4 @@ func addEnforcedDocument(t *testing.T, store *Store, observation mousa.Observati
 		t.Fatalf("IndexTextRepresentation: %v", err)
 	}
 	return verifiedLexicalDocument{observation: observation, artifact: artifact, representation: representation, segments: segments}
-}
-
-// allowSource records an allow event; a source without one is denied.
-func allowSource(t *testing.T, store *Store, sourceID mousa.SourceID) {
-	t.Helper()
-	if _, _, err := store.SetSourceAccess(context.Background(), sourceID, mousa.SourceAccessAllow, "test"); err != nil {
-		t.Fatalf("SetSourceAccess(allow): %v", err)
-	}
 }

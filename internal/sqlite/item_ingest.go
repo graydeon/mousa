@@ -9,6 +9,9 @@ import (
 )
 
 func (store *Store) ApplyItemIngest(ctx context.Context, source mousa.Source, observation mousa.Observation, artifact mousa.Artifact, originTime *int64) error {
+	if err := store.requireWritable("ingest item"); err != nil {
+		return err
+	}
 	if observation.SourceID != source.ID || artifact.ObservationID != observation.ID || (observation.Schema == mousa.ObservationSchemaV2) != (originTime != nil) || (originTime != nil && *originTime <= 0) {
 		return wrap(CodeInvalidRecord, "ingest item", errors.New("invalid item lineage or origin time"))
 	}

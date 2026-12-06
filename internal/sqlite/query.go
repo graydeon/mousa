@@ -35,7 +35,7 @@ func (store *Store) query(ctx context.Context, request mousa.QueryRequest) (mous
 		request.Budget.Unit = mousa.BudgetBytes
 	}
 	if request.Limit == 0 {
-		request.Limit = mousa.MaxQueryCandidates
+		request.Limit = mousa.DefaultQueryLimit
 	}
 	if err := request.Validate(); err != nil {
 		return mousa.QueryResult{}, wrap(CodeInvalidQuery, "query", err)

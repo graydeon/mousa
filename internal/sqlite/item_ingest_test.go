@@ -27,6 +27,10 @@ func TestApplyItemIngestWithoutReceipt(t *testing.T) {
 	if err != nil || lifecycle.CollectionState != mousa.CollectionActive || lifecycle.CurrentWithdrawalID != nil {
 		t.Fatalf("SourceLifecycle = %#v, %v; want active", lifecycle, err)
 	}
+	var tables int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name = 'ingest_receipts'`).Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("ingest receipt tables = %d, %v; want none", tables, err)
+	}
 }
 
 func TestApplyItemIngestKeepsOriginTime(t *testing.T) {

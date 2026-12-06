@@ -100,11 +100,8 @@ func TestQueryLimitAppliesAfterSourceScope(t *testing.T) {
 	defer s.Close()
 	ctx := t.Context()
 	a, weak := seedAuditItem(t, s, "allowed", "harbor with many unrelated words in the passage")
-	b := testPushBatch(t, "peer", nil)
-	if err := s.ApplyIngest(ctx, b); err != nil {
-		t.Fatal(err)
-	}
-	strong := addEnforcedDocument(t, s, b.Observation, "peer", "harbor harbor").segments[0]
+	peer := addVerifiedLexicalDocument(t, s, "peer", "harbor harbor")
+	strong := peer.segments[0]
 	global, err := s.SearchLexical(ctx, "harbor", 1)
 	if err != nil || len(global) != 1 || global[0].Segment.ID != strong.ID {
 		t.Fatalf("fixture did not make the denied result outrank the allowed one: %+v, %v", global, err)
@@ -137,8 +134,8 @@ func TestCollectionOmitsMetaPath(t *testing.T) {
 	if err := s.SetCollectionSource(ctx, "fleet", a, true); err != nil {
 		t.Fatal(err)
 	}
-	b := testPushBatch(t, "peer", nil)
-	if err := s.ApplyIngest(ctx, b); err != nil {
+	b := testSourceNamed(t, "peer")
+	if err := s.PutSource(ctx, b); err != nil {
 		t.Fatal(err)
 	}
 
@@ -154,7 +151,7 @@ func TestCollectionOmitsMetaPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	listReq := req
-	listReq.Scope = mousa.Scope{Sources: []mousa.SourceID{a, b.Source.ID}}
+	listReq.Scope = mousa.Scope{Sources: []mousa.SourceID{a, b.ID}}
 	listResult, err := s.Query(ctx, listReq)
 	if err != nil {
 		t.Fatal(err)
@@ -182,8 +179,8 @@ func TestCollectionOmitsMetaPath(t *testing.T) {
 		t.Fatalf("collection passages = %+v, want only the regular passage", collectionResult.Passages)
 	}
 	released := collectionResult.Passages[0]
-	if released.SegmentID != regular.ID || released.Path != "topics/_guide" || released.Rank != 2 {
-		t.Fatalf("collection passage = %+v, want regular at topics/_guide rank 2", released)
+	if released.SegmentID != regular.ID || released.Path != "topics/_guide" || released.Rank != 1 {
+		t.Fatalf("collection passage = %+v, want regular at topics/_guide rank 1", released)
 	}
 
 	limitedReq := collectionReq
