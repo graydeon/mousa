@@ -114,11 +114,11 @@ type queryCandidate struct {
 }
 
 func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequest, allowed []mousa.SourceID, allowedSet map[mousa.SourceID]bool, result *mousa.QueryResult) error {
-	quoted, err := mousa.PrepareLexicalTerms(strings.Join(req.Texts, " "), true)
+	quoted, err := mousa.PrepareLexicalTerms(strings.Join(req.Texts, " "), false)
 	if err != nil {
 		return wrap(CodeInvalidQuery, "prepare lexical query", err)
 	}
-	hits, err := searchGlobalLexical(ctx, q, strings.Join(quoted, " OR "), allowed, req.Limit, req.Scope.Collection != "", req.IncludeSuperseded)
+	hits, _, err := searchGlobalLexical(ctx, q, quoted, allowed, req.Limit, req.Scope.Collection != "", req.IncludeSuperseded)
 	if err != nil {
 		return err
 	}

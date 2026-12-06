@@ -1,0 +1,288 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/graydeon/mousa/internal/mousa"
+)
+
+// lexicalTokenizer is the FTS5 tokenizer every lexical index uses, including
+// the bounded scratch index that normalizes query phrases for rescoring.
+const lexicalTokenizer = "unicode61 remove_diacritics 2"
+
+type lexicalRankRow struct {
+	rowID  int64
+	length uint64
+	text   string
+	score  float64
+}
+
+// decodeSQLiteVarints decodes exactly count big-endian SQLite varints: each of
+// the first eight bytes contributes its low 7 bits with the high bit marking a
+// continuation, and a ninth byte contributes all 8 bits. Trailing bytes are an
+// error; callers treat an empty input as their own default.
+func decodeSQLiteVarints(blob []byte, count int) ([]uint64, error) {
+	values := make([]uint64, 0, count)
+	for len(values) < count {
+		var value uint64
+		n := 0
+		for {
+			if n >= len(blob) || n > 8 {
+				return nil, errors.New("malformed varint")
+			}
+			b := blob[n]
+			if n == 8 {
+				value = value<<8 | uint64(b)
+				n++
+				break
+			}
+			value = value<<7 | uint64(b&0x7f)
+			n++
+			if b < 0x80 {
+				break
+			}
+		}
+		blob = blob[n:]
+		values = append(values, value)
+	}
+	if len(blob) != 0 {
+		return nil, errors.New("trailing bytes")
+	}
+	return values, nil
+}
+
+func lexicalDocLength(block []byte) (uint64, error) {
+	sizes, err := decodeSQLiteVarints(block, 2)
+	if err != nil || sizes[1] != 0 {
+		return 0, integrity("read lexical document size", "invalid FTS document size")
+	}
+	return sizes[0], nil
+}
+
+func scopeBM25Stats(ctx context.Context, q queryer, encoded string, quoted []string) (*mousa.BM25Stats, error) {
+	stats := &mousa.BM25Stats{Frequencies: make([]uint64, len(quoted))}
+	rows, err := q.QueryContext(ctx, `
+		SELECT d.sz FROM segment_lexical_rows AS r
+		LEFT JOIN segment_lexical_fts_docsize AS d ON d.id = r.rowid
+		WHERE r.scope_id IN (SELECT value FROM json_each(?))`, encoded)
+	if err != nil {
+		return nil, lexicalQueryError(ctx, err)
+	}
+	for rows.Next() {
+		var block []byte
+		if err := rows.Scan(&block); err != nil {
+			rows.Close()
+			return nil, lexicalIntegrityError(ctx, "read lexical document size", err)
+		}
+		length, err := lexicalDocLength(block)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		stats.Documents++
+		stats.Tokens += length
+	}
+	if err := rows.Close(); err != nil {
+		return nil, lexicalQueryError(ctx, err)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, lexicalQueryError(ctx, err)
+	}
+	counted := make(map[string]uint64, len(quoted))
+	for i, phrase := range quoted {
+		count, done := counted[phrase]
+		if !done {
+			if err := q.QueryRowContext(ctx, `
+				SELECT count(*) FROM segment_lexical_fts
+				JOIN segment_lexical_rows AS r ON r.rowid = segment_lexical_fts.rowid
+				WHERE segment_lexical_fts MATCH ?
+				  AND r.scope_id IN (SELECT value FROM json_each(?))`, phrase, encoded).Scan(&count); err != nil {
+				return nil, lexicalQueryError(ctx, err)
+			}
+			counted[phrase] = count
+		}
+		stats.Frequencies[i] += count
+	}
+	return stats, nil
+}
+
+// bm25Scratch is one in-memory FTS5 index that normalizes the original query
+// phrases and counts their occurrences inside each candidate's text. It lives
+// in a single transaction on an in-memory database: no per-insert autocommit
+// or segment flush, and nothing it writes ever reaches the store.
+type bm25Scratch struct {
+	tx     *sql.Tx
+	db     *sql.DB
+	insert *sql.Stmt
+}
+
+func openBM25Scratch(ctx context.Context) (*bm25Scratch, error) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return nil, wrap(CodeInternal, "open lexical scratch", err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		_ = db.Close()
+		return nil, classify("open lexical scratch", err)
+	}
+	scratch := &bm25Scratch{tx: tx, db: db}
+	for _, ddl := range []string{
+		`CREATE VIRTUAL TABLE lex USING fts5(text, content='', tokenize='` + lexicalTokenizer + `')`,
+		`CREATE VIRTUAL TABLE positions USING fts5vocab(lex, instance)`,
+	} {
+		if _, err := tx.ExecContext(ctx, ddl); err != nil {
+			scratch.close()
+			return nil, classify("create lexical scratch", err)
+		}
+	}
+	if scratch.insert, err = tx.PrepareContext(ctx, `INSERT INTO lex(rowid,text) VALUES(?,?)`); err != nil {
+		scratch.close()
+		return nil, classify("prepare lexical scratch", err)
+	}
+	return scratch, nil
+}
+
+func (s *bm25Scratch) close() {
+	if s.insert != nil {
+		_ = s.insert.Close()
+	}
+	_ = s.tx.Rollback()
+	_ = s.db.Close()
+}
+
+// index replaces the scratch documents with texts at explicit rowids 1..n.
+func (s *bm25Scratch) index(ctx context.Context, texts []string) error {
+	if _, err := s.tx.ExecContext(ctx, `INSERT INTO lex(lex) VALUES('delete-all')`); err != nil {
+		return classify("clear lexical scratch", err)
+	}
+	for i, text := range texts {
+		if _, err := s.insert.ExecContext(ctx, i+1, text); err != nil {
+			return classify("index lexical scratch", err)
+		}
+	}
+	return nil
+}
+
+// phrases returns each original quoted phrase's normalized token sequence,
+// in input order, including zero-token phrases as empty sequences.
+func (s *bm25Scratch) phrases(ctx context.Context, quoted []string) ([][]string, error) {
+	inner := make([]string, len(quoted))
+	for i, phrase := range quoted {
+		inner[i] = phrase[1 : len(phrase)-1]
+	}
+	if err := s.index(ctx, inner); err != nil {
+		return nil, err
+	}
+	rows, err := s.tx.QueryContext(ctx, `SELECT term, doc, offset FROM positions ORDER BY doc, offset`)
+	if err != nil {
+		return nil, lexicalQueryError(ctx, err)
+	}
+	defer rows.Close()
+	phrases := make([][]string, len(quoted))
+	for rows.Next() {
+		var term string
+		var doc, offset int64
+		if err := rows.Scan(&term, &doc, &offset); err != nil {
+			return nil, lexicalIntegrityError(ctx, "read scratch phrase token", err)
+		}
+		if doc < 1 || doc > int64(len(phrases)) || offset != int64(len(phrases[doc-1])) {
+			return nil, integrity("read scratch phrase token", "vocab row disagrees with indexed phrases")
+		}
+		phrases[doc-1] = append(phrases[doc-1], term)
+	}
+	return phrases, classify("finish scratch phrase tokens", rows.Err())
+}
+
+// rescore counts every phrase's occurrences in each candidate's text, scores
+// it against the shared statistics and replaces the row's score and scratch text.
+func (s *bm25Scratch) rescore(ctx context.Context, stats *mousa.BM25Stats, idf []float64, phrases [][]string, rows []lexicalRankRow) error {
+	tokens := []string{}
+	seen := map[string]bool{}
+	for _, phrase := range phrases {
+		for _, token := range phrase {
+			if !seen[token] {
+				seen[token] = true
+				tokens = append(tokens, token)
+			}
+		}
+	}
+	texts := make([]string, len(rows))
+	for i := range rows {
+		texts[i] = rows[i].text
+	}
+	if err := s.index(ctx, texts); err != nil {
+		return err
+	}
+	occurrences := make([]map[string]map[int]bool, len(rows))
+	for i := range occurrences {
+		occurrences[i] = map[string]map[int]bool{}
+	}
+	for _, token := range tokens {
+		matches, err := s.tx.QueryContext(ctx, `SELECT doc, offset FROM positions WHERE term = ?`, token)
+		if err != nil {
+			return lexicalQueryError(ctx, err)
+		}
+		for matches.Next() {
+			var doc, offset int64
+			if err := matches.Scan(&doc, &offset); err != nil {
+				matches.Close()
+				return lexicalIntegrityError(ctx, "read scratch phrase position", err)
+			}
+			if doc < 1 || doc > int64(len(rows)) || offset < 0 || uint64(offset) >= rows[doc-1].length {
+				matches.Close()
+				return integrity("read scratch phrase position", "vocab row disagrees with indexed candidates")
+			}
+			set := occurrences[doc-1][token]
+			if set == nil {
+				set = map[int]bool{}
+				occurrences[doc-1][token] = set
+			}
+			set[int(offset)] = true
+		}
+		matches.Close()
+		if err := matches.Err(); err != nil {
+			return lexicalQueryError(ctx, err)
+		}
+	}
+	for i := range rows {
+		frequencies := make([]uint64, len(phrases))
+		for j, phrase := range phrases {
+			frequencies[j] = phraseFrequency(occurrences[i], phrase)
+		}
+		score, err := stats.Score(idf, mousa.BM25Match{Frequencies: frequencies, Length: rows[i].length})
+		if err != nil {
+			return integrity("score shared lexical proposal", err.Error())
+		}
+		rows[i].score = score
+		rows[i].text = ""
+	}
+	return nil
+}
+
+// phraseFrequency counts all occurrences of the token sequence in the
+// document's term positions, including overlapping matches.
+func phraseFrequency(positions map[string]map[int]bool, phrase []string) uint64 {
+	if len(phrase) == 0 {
+		return 0
+	}
+	if len(phrase) == 1 {
+		return uint64(len(positions[phrase[0]]))
+	}
+	var count uint64
+	for start := range positions[phrase[0]] {
+		found := true
+		for i := 1; i < len(phrase); i++ {
+			if !positions[phrase[i]][start+i] {
+				found = false
+				break
+			}
+		}
+		if found {
+			count++
+		}
+	}
+	return count
+}

@@ -34,6 +34,27 @@ func seedAuditItemAtPath(t *testing.T, s *Store, name string, path *string, text
 	return source.ID, segments[0]
 }
 
+func TestScopedRankingIgnoresOtherSource(t *testing.T) {
+	s := openLexicalStore(t)
+	defer s.Close()
+	source, _ := seedAuditItem(t, s, "docs/one", "alpha document")
+	seedAuditItem(t, s, "team", "team root")
+	seedAuditItem(t, s, "x1", "team alpha entry")
+	seedAuditItem(t, s, "x2", "team beta entry")
+	req := auditRequest(source)
+	req.Texts = []string{"team alpha"}
+	req.Limit = 2
+	before, err := s.Query(t.Context(), req)
+	if err != nil || len(before.Passages) != 2 || before.Passages[0].Item != "x1" {
+		t.Fatalf("initial scoped query = %+v, %v; want x1 first", before.Passages, err)
+	}
+	addVerifiedLexicalDocument(t, s, "other", "movable cited note")
+	after, err := s.Query(t.Context(), req)
+	if err != nil || !reflect.DeepEqual(before.Passages, after.Passages) {
+		t.Fatalf("unrelated source changed scoped passages: before=%+v after=%+v err=%v", before.Passages, after.Passages, err)
+	}
+}
+
 func TestQueryIsAnAtomicRead(t *testing.T) {
 	s := openLexicalStore(t)
 	defer s.Close()
