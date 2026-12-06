@@ -1,6 +1,6 @@
 #!/bin/sh
 # file-tail HOST PATH [RUNNER...]: HOST ("-" for this machine): bytes appended to PATH since the last run, then "-- cursor: inode:offset".
-# RUNNER reaches inside a guest, e.g. "pct exec 400 -- docker exec NAME". A rotated file starts again at 0.
+# RUNNER reaches inside a guest, e.g. "pct exec 9 -- docker exec NAME". A rotated file starts again at 0.
 host=$1 path=$2; shift 2
 inode=${CURSOR%%:*} off=${CURSOR##*:}
 script="set -e; exec 3< $path; meta=\$(stat -L -c \"%i %s\" /proc/self/fd/3); set -- \$meta; off=${off:-0};

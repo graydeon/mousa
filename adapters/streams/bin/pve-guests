@@ -1,6 +1,6 @@
 #!/bin/sh
 # pve-guests HOST: journals of every running container on HOST for [SINCE, UNTIL).
-# Loki's own info logging (about 200 MB/hour) is dropped at the source; warnings and errors stay.
+# Loki info lines are dropped at the source; warnings and errors stay.
 exec ssh -o BatchMode=yes -o ConnectTimeout=10 "$1" "
 for id in \$(pct list | awk 'NR>1 && \$2==\"running\" {print \$1}'); do
   pct exec \$id -- journalctl -q -o short-iso --since=@$SINCE --until=@$UNTIL 2>/dev/null |

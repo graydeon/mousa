@@ -1,6 +1,6 @@
 #!/bin/sh
 # pihole HOST [RUNNER...]: Pi-hole DNS queries in [SINCE, UNTIL) from its own database, read-only:
-# "time client type domain status". RUNNER reaches inside a guest, e.g. "pct exec 100 --".
+# "time client type domain status". RUNNER reaches inside a guest, e.g. "pct exec 9 --".
 host=$1; shift
 q="'\\''"  # a single quote inside the remote single-quoted SQL
 sql="select datetime(timestamp, ${q}unixepoch${q}), client, type, domain, status from queries

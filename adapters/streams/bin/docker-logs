@@ -1,6 +1,6 @@
 #!/bin/sh
 # docker-logs [HOST [RUNNER...]]: output of every running container in [SINCE, UNTIL), each line
-# prefixed with its name. No HOST, or "-", is this machine; RUNNER reaches inside a guest ("pct exec 300 --").
+# prefixed with its name. No HOST, or "-", is this machine; RUNNER reaches inside a guest ("pct exec 9 --").
 host=${1:--}; [ $# -gt 0 ] && shift
 script="for n in \$(docker ps --format {{.Names}}); do
   docker logs --timestamps --since $SINCE --until $UNTIL \$n 2>&1 | sed \"s/^/\$n /\"; done"
