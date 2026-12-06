@@ -4,6 +4,10 @@ Mousa copies agent sessions into scrubbed Markdown files you can search with
 ripgrep. It also stores notes and documents in SQLite and searches them by
 text. It runs locally and does not need a model or an API key.
 
+The name is Greek for Muse. The Muses were daughters of Mnemosyne, memory;
+a poet called on one to recall what happened and then told the story. Mousa
+keeps the record, and the agent does the searching and the thinking.
+
 ## Install
 
 From this checkout, with Go 1.25 or later:
