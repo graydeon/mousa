@@ -204,7 +204,7 @@ def main(argv):
                 replace(cursor, f"{until}\n")
         line = (f"{utc(now)} {name} {status} {utc(since)} {utc(until)} "
                 f"{text.count(chr(10))} {len(raw)} {time.monotonic() - started:.1f}\n")
-        with open(root / "runs.log", "a") as out:
+        with open(root / f"runs-{utc(now, '%Y-%m')}.log", "a") as out:
             out.write(line)
         replace(folder / "last", line)
     compress(root, now, args.gzip_after)

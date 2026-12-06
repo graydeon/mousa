@@ -28,7 +28,7 @@ cpu-hourly     ask    'PROM=http://prom:9090 bin/prom "avg by (instance) (1 - ra
 
 Write `bin/` as the full path to this folder. The helpers in `bin/` are short shell scripts; read them before use:
 
-- `journal HOST` (`-` for this machine) and `vm-journal HOST VMID` (Proxmox guest agent) read a journal by cursor, so no entry is missed or repeated. The guest agent caps its output; a backlog bigger than that cap fails every run (see `runs.log`). To skip the backlog, delete the stream's `cursor` and `source-cursor`: the next run starts one interval back.
+- `journal HOST` (`-` for this machine) and `vm-journal HOST VMID` (Proxmox guest agent) read a journal by cursor, so no entry is missed or repeated. The guest agent caps its output; a backlog bigger than that cap fails every run (see the runs log). To skip the backlog, delete the stream's `cursor` and `source-cursor`: the next run starts one interval back.
 - `pve-guests HOST` reads the journal of every running Proxmox container for the window; a container whose journal cannot be read is skipped without an error. `pve-tasks HOST` lists Proxmox tasks started in the window.
 - `file-tail HOST PATH [RUNNER...]` reads what was appended to a file since the last run, by inode and byte offset. A rotated file starts again at its beginning; lines written to the old file after the last run are lost. A line still being written when read is split in two.
 - `docker-logs [HOST [RUNNER...]]` reads every running Docker container for the window, on this machine or inside a guest (`docker-logs host1 pct exec 300 --`).
@@ -54,7 +54,7 @@ Under `~/.local/share/mousa/streams/` (private, created mode 0700):
 - `<name>/<YYYY-MM-DD>.raw.gz`: the command's output exactly as received, one gzip member per run (`zcat` or `rg -z` read it).
 - `<name>/cursor` (window end), `<name>/source-cursor`, `<name>/last` (the last run line).
 - Day text files older than 7 days are gzipped on the next run (`--gzip-after DAYS`); `rg -z` searches them.
-- `runs.log`: one line per run: `<time> <name> ok|fail <since> <until> <text lines> <raw bytes> <seconds>`.
+- `runs-YYYY-MM.log`: one line per run: `<time> <name> ok|fail <since> <until> <text lines> <raw bytes> <seconds>`.
 - `CATALOG`: one line per stream: name, every, last window end, day files, text bytes, last status and time.
 
 A failed command or filter writes nothing and does not move the cursor, so the next run retries the same window. A run killed after writing but before saving its cursor repeats that one window next time: a duplicate, never a gap. Do not copy what a monitoring system already keeps: make it an `ask` stream and keep only the answers you asked for.

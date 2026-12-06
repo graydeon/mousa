@@ -23,6 +23,9 @@ class TestCollect(unittest.TestCase):
             [sys.executable, str(COLLECT), "--config", str(self.config), "--root", str(self.root), *args],
             capture_output=True, text=True)
 
+    def runs(self):
+        return "".join(p.read_text() for p in self.root.glob("runs-????-??.log"))
+
     def write(self, text):
         self.config.write_text(text)
 
@@ -38,7 +41,7 @@ class TestCollect(unittest.TestCase):
         since, until = map(int, lines[1].split())
         self.assertEqual(since, 100)
         self.assertEqual(int(self.root.joinpath("w/cursor").read_text()), until)
-        self.assertIn(" w ok ", self.root.joinpath("runs.log").read_text())
+        self.assertIn(" w ok ", self.runs())
 
     def test_failure_writes_nothing_and_retries_same_window(self):
         flag = self.dir / "fail"
@@ -47,7 +50,7 @@ class TestCollect(unittest.TestCase):
         self.collect("f")  # first run has no cursor: seeds one only on success
         self.assertFalse(self.root.joinpath("f/cursor").exists())
         self.assertEqual(self.logs("f"), "")
-        self.assertIn(" f fail ", self.root.joinpath("runs.log").read_text())
+        self.assertIn(" f fail ", self.runs())
         self.root.joinpath("f/cursor").write_text("50\n")
         self.assertEqual(self.collect().returncode, 1)
         self.assertEqual(self.root.joinpath("f/cursor").read_text(), "50\n")
@@ -127,7 +130,7 @@ class TestCollect(unittest.TestCase):
         self.assertFalse(folder.joinpath("2020-01-01.log").exists())
         self.assertEqual(gzip.decompress(folder.joinpath("2020-01-01.log.gz").read_bytes()), b"old\n")
         self.assertEqual(folder.joinpath(f"{today}.log").read_text(), "new\n")
-        self.assertTrue(self.root.joinpath("runs.log").exists())
+        self.assertIn(" o ok ", self.runs())
         self.assertRegex(self.root.joinpath("CATALOG").read_text(), r"\no 3600s \S+ 2 ")
 
     def test_condense_folds_lines_that_differ_only_in_times_and_ids(self):
