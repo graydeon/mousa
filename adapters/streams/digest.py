@@ -9,19 +9,20 @@ import re
 import statistics
 import sys
 
-# Times, long numbers, decimals, hex IDs and process IDs vary between lines of the same kind.
+# Times, long numbers, decimals and hex IDs vary between lines of the same kind (condense folds on these).
 VARIABLE = re.compile(
     r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?"  # ISO time
     r"|\d\d/\w{3}/\d{4}:\d\d:\d\d:\d\d(?: [+-]\d{4})?|\d\d:\d\d:\d\d(?:\.\d+)?"  # other times
     r"|[0-9a-fA-F]{8,}(?:-[0-9a-fA-F]{4,})*|\d+\.\d+(?!\.\d)|\d{4,}")
-PID = re.compile(r"\[\d+\]")
+DIGITS = re.compile(r"\d+")
 REPEAT = re.compile(r" \[x(\d+)\]\Z")  # written by bin/condense
 ALARM = re.compile(r"error|fail|fatal|panic|denied|refused|timed? ?out|unreachable|no route|critical|"
                    r"oom|out of memory|segfault|corrupt|unhealthy|down\b|\b5\d\d\b", re.IGNORECASE)
 
 
 def normalize(line):
-    return PID.sub("[#]", VARIABLE.sub("#", line))
+    """A line's kind for novelty: every number masked, so counters and serials do not make it new."""
+    return DIGITS.sub("#", VARIABLE.sub("#", line))
 
 
 def read(path):
@@ -71,7 +72,7 @@ def digest(folder, day, history, fraction, top):
         ranked = sorted(new.values(), key=lambda e: -e[0] * (10 if ALARM.search(e[2]) else 1))
         for count, number, text in ranked[:top]:
             flag = "!" if ALARM.search(text) else " "
-            report.append(f" {flag}new x{count} {today}:{number}  {text[:220]}")
+            report.append(f" {flag}new x{count} {today.parent.name}/{today.name}:{number}  {text[:200]}")
         if len(ranked) > top:
             report.append(f"  ... {len(ranked) - top} more new kinds of line")
     elif total:
@@ -92,7 +93,7 @@ def main(argv):
     midnight = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
     fraction = min(1.0, max((now - midnight).total_seconds() / 86400, 1 / 24))
     print(f"streams digest {day}, {fraction:.0%} of the day, against {args.days} days before"
-          f" ('!' = error-like; raw: rg -z -F 'text' {root}/NAME/{day}.raw.gz)")
+          f" in {root} ('!' = error-like; raw: rg -z -F 'text' NAME/{day}.raw.gz)")
     quiet = 0
     for folder in sorted(p for p in root.iterdir() if p.is_dir()):
         report = digest(folder, day, args.days, fraction, args.top)
