@@ -124,6 +124,12 @@ func TestHideInCollection(t *testing.T) {
 	if got := items(); !slices.Equal(got, []string{"b"}) {
 		t.Fatalf("after hiding only one/a: %v", got)
 	}
+	// A document item ID that looks like a note ID still hides.
+	hexID := strings.Repeat("ab", 32)
+	run.runInput(record(hexID, "Walrus hex document.")+"\n", false, "sync", "--source", "two")
+	if _, hid := run.run(false, "hide", "--source", "two", hexID); len(hid["moved"].([]any)) != 1 {
+		t.Fatalf("hide hex document ID: %v", hid)
+	}
 }
 
 // TestStatsMarksWithdrawnSources: an item in a withdrawn source is not "live".

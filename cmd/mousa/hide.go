@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 
@@ -14,7 +15,8 @@ import (
 // hideCommand moves notes or document items under the hidden/ path, which
 // query leaves out unless asked. Text and history stay; moving an item back
 // unhides it. IDs come as arguments or, with "-", one per line on stdin. A
-// lowercase SHA-256 names a note; anything else names a document item.
+// lowercase SHA-256 names a note, or a document item when no such note exists;
+// anything else names a document item.
 func hideCommand(ctx context.Context, storePath string, client *nativeClient, args []string) error {
 	flags := newCommandFlags("hide")
 	sourceID := flags.String("source", "", "external source ID (required)")
@@ -82,6 +84,12 @@ func hideCommand(ctx context.Context, storePath string, client *nativeClient, ar
 	moved := []mousa.PathMoveEntry{}
 	for _, request := range requests {
 		entries, err := move(request)
+		var served *nativeRequestError
+		if err != nil && request.Note != "" && (sqlite.IsCode(err, sqlite.CodeNotFound) || errors.As(err, &served) && served.code == "source_denied") {
+			// No such note: a document item may have a 64-hex ID too. A served
+			// store reports a missing record as source_denied.
+			entries, err = move(nativeMove{Item: request.Note})
+		}
 		if err != nil {
 			return err
 		}
