@@ -26,8 +26,9 @@ mousa -store memory.sqlite query --source inspection-notes 'harbor inspection'
 
 A query accepts a directory, one or more `--source` flags, or one named
 `--collection`. Results follow lexical rank. `--limit` defaults to 10 passages.
-`--budget-bytes` caps their text and may clip the last passage to a UTF-8-safe
-prefix. Use `--full` for passage metadata.
+`--budget-bytes` defaults to 8192 text bytes. Divide that budget by `--limit`
+and round down to get the cap for each passage. A passage that exceeds its cap
+is clipped to a UTF-8-safe prefix. Use `--full` for passage metadata.
 
 ```sh
 mousa -store memory.sqlite collection create fieldwork
