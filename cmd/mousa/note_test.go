@@ -172,7 +172,7 @@ func TestMemoryCLI(t *testing.T) {
 
 	// A tiny budget clips the first ranked note to exactly that byte prefix.
 	_, complete := run.run(false, "query", "--full", "--source", "memory", "harbor")
-	_, tiny := run.run(false, "query", "--full", "--source", "memory", "--budget-bytes", "4", "harbor")
+	_, tiny := run.run(false, "query", "--full", "--source", "memory", "--limit", "1", "--budget-bytes", "4", "harbor")
 	if lenOf(tiny, "passages") != 1 || passageBytes(tiny) != 4 {
 		t.Fatalf("tiny budget did not release one 4-byte prefix: %v", tiny)
 	}

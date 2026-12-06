@@ -16,7 +16,7 @@ func TestPassagePolicyResyncAndHistory(t *testing.T) {
 	writeFile(t, root, "runbook.md", text)
 	run.run(false, "sync", root)
 	_, old := run.run(false, "query", "--full", root, "amber")
-	_, omitted := run.run(false, "query", "--full", "--budget-bytes", "1024", root, "amber")
+	_, omitted := run.run(false, "query", "--full", "--limit", "1", "--budget-bytes", "1024", root, "amber")
 	// The fixed segment exceeds the budget: its first 1024 bytes are released.
 	capped := hits(omitted)
 	if len(capped) != 1 || passageBytes(omitted) != 1024 {
@@ -31,7 +31,7 @@ func TestPassagePolicyResyncAndHistory(t *testing.T) {
 		t.Fatalf("policy change was not an update: %v", changed)
 	}
 	// A passage within a quarter of the budget is released whole.
-	_, got := run.run(false, "query", "--full", "--budget-bytes", "4096", root, "amber")
+	_, got := run.run(false, "query", "--full", "--limit", "1", "--budget-bytes", "4096", root, "amber")
 	if len(hits(got)) != 1 || !strings.Contains(hits(got)[0].(map[string]any)["text"].(string), required) || passageBytes(got) > 1024 {
 		t.Fatalf("missing complete bounded passage: %v", got)
 	}
@@ -52,7 +52,7 @@ func TestPassagePolicyResyncAndHistory(t *testing.T) {
 	if lenOf(restored, "restored") != 1 {
 		t.Fatalf("restore: %v", restored)
 	}
-	_, again := run.run(false, "query", "--full", "--budget-bytes", "1024", root, "amber")
+	_, again := run.run(false, "query", "--full", "--limit", "1", "--budget-bytes", "1024", root, "amber")
 	if hits(again)[0].(map[string]any)["segment_id"] != hits(got)[0].(map[string]any)["segment_id"] {
 		t.Fatal("restore changed passage identity")
 	}
@@ -76,7 +76,7 @@ func TestPassageJSONLAccessAndWithdrawal(t *testing.T) {
 		return result
 	}
 	sync(original)
-	_, tiny := run.run(false, "query", "--full", "--source", source, "--budget-bytes", "1", "café")
+	_, tiny := run.run(false, "query", "--full", "--source", source, "--limit", "1", "--budget-bytes", "1", "café")
 	if len(hits(tiny)) != 1 || passageBytes(tiny) != 1 {
 		t.Fatalf("tiny budget did not release a one-byte prefix: %v", tiny)
 	}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -30,7 +29,7 @@ func TestQueryBudgetAndPassages(t *testing.T) {
 	if firstItem(t, original) != "b" {
 		t.Fatalf("repetition did not contribute to the ranking: %v", original)
 	}
-	_, capped := run.run(false, "query", "--full", "--budget-bytes", "5", "--source", source, "apple banana banana")
+	_, capped := run.run(false, "query", "--full", "--limit", "1", "--budget-bytes", "5", "--source", source, "apple banana banana")
 	if len(hits(capped)) != 1 || firstItem(t, capped) != "b" || passageBytes(capped) != 5 {
 		t.Fatalf("budget did not clip the first ranked candidate: %v", capped)
 	}
@@ -39,11 +38,11 @@ func TestQueryBudgetAndPassages(t *testing.T) {
 		t.Fatalf("released text disagrees with its content digest: %v", hit)
 	}
 	jsonlSync(t, run, source, record("unicode", "é"))
-	_, tooSmall := run.run(false, "query", "--full", "--budget-bytes", "1", "--source", source, "é")
+	_, tooSmall := run.run(false, "query", "--full", "--limit", "1", "--budget-bytes", "1", "--source", source, "é")
 	if len(hits(tooSmall)) != 0 || passageBytes(tooSmall) != 0 {
 		t.Fatalf("byte budget was treated as a character budget: %v", tooSmall)
 	}
-	_, fits := run.run(false, "query", "--full", "--budget-bytes", "2", "--source", source, "é")
+	_, fits := run.run(false, "query", "--full", "--limit", "1", "--budget-bytes", "2", "--source", source, "é")
 	if firstItem(t, fits) != "unicode" || passageBytes(fits) != 2 {
 		t.Fatalf("exact UTF-8 byte boundary did not fit: %v", fits)
 	}
@@ -133,25 +132,26 @@ func TestQueryLimitAndUTF8Prefix(t *testing.T) {
 		t.Fatalf("limit-1 query = %v, want first reference passage %v", oneHits, referenceHits[0])
 	}
 
-	firstText := referenceHits[0].(map[string]any)["text"].(string)
-	_, capped := run.run(false, "query", "--full", "--limit", "12", "--budget-bytes", strconv.Itoa(len(firstText)+4), root, "café harbor")
+	_, capped := run.run(false, "query", "--full", "--limit", "12", "--budget-bytes", "59", root, "café harbor")
 	cappedHits := hits(capped)
-	if len(cappedHits) != 2 {
-		t.Fatalf("byte-capped query returned %d passages, want 2: %v", len(cappedHits), capped)
+	if len(cappedHits) != 12 {
+		t.Fatalf("byte-capped query returned %d passages, want 12: %v", len(cappedHits), capped)
 	}
-	if !reflect.DeepEqual(cappedHits[0], referenceHits[0]) {
-		t.Fatalf("first capped passage = %v, want %v", cappedHits[0], referenceHits[0])
+	cafDigest := fmt.Sprintf("%x", sha256.Sum256([]byte("caf")))
+	for i, raw := range cappedHits {
+		hit := raw.(map[string]any)
+		byteRange, _ := hit["range"].(map[string]any)
+		if hit["item"] != referenceHits[i].(map[string]any)["item"] || hit["text"] != "caf" || hit["extract"] != true ||
+			int(byteRange["end"].(float64)-byteRange["start"].(float64)) != 3 || hit["content_sha256"] != cafDigest {
+			t.Fatalf("capped passage %d = %v, want reference item with three-byte caf prefix", i, hit)
+		}
 	}
-	second := cappedHits[1].(map[string]any)
-	if second["item"] != referenceHits[1].(map[string]any)["item"] || second["text"] != "caf" || second["extract"] != true {
-		t.Fatalf("second capped passage = %v", second)
+	if passageBytes(capped) != 36 {
+		t.Fatalf("capped passages used %d text bytes, want 36", passageBytes(capped))
 	}
-	byteRange, _ := second["range"].(map[string]any)
-	if int(byteRange["end"].(float64)-byteRange["start"].(float64)) != 3 {
-		t.Fatalf("capped range = %v, want three bytes", byteRange)
-	}
-	if second["content_sha256"] != fmt.Sprintf("%x", sha256.Sum256([]byte("caf"))) {
-		t.Fatalf("capped digest = %v", second["content_sha256"])
+	_, none := run.run(false, "query", "--full", "--limit", "12", "--budget-bytes", "11", root, "café harbor")
+	if len(hits(none)) != 0 {
+		t.Fatalf("per-passage floor below one rune released text: %v", none)
 	}
 }
 
@@ -167,10 +167,10 @@ func TestQueryInterspersedFlags(t *testing.T) {
 		args []string
 		hits int
 	}{
-		{"before", []string{"--source", source, "--budget-bytes", "5", "--full", "apple"}, 1},
-		{"after", []string{"--source", source, "apple", "--full", "--budget-bytes", "5"}, 1},
-		{"between", []string{"--budget-bytes", "1", root, "--budget-bytes=5", "apple", "--full"}, 1},
-		{"terminator", []string{root, "--full", "--budget-bytes", "5", "--", "--apple"}, 1},
+		{"before", []string{"--source", source, "--limit", "1", "--budget-bytes", "5", "--full", "apple"}, 1},
+		{"after", []string{"--source", source, "apple", "--full", "--limit", "1", "--budget-bytes", "5"}, 1},
+		{"between", []string{"--budget-bytes", "1", root, "--budget-bytes=5", "apple", "--full", "--limit", "1"}, 1},
+		{"terminator", []string{root, "--full", "--limit", "1", "--budget-bytes", "5", "--", "--apple"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sub := run

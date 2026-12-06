@@ -27,7 +27,7 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 		return nil
 	})
 	collection := flags.String("collection", "", "named collection instead of explicit sources")
-	budget := flags.Uint64("budget-bytes", 8<<10, "maximum UTF-8 passage text bytes")
+	budget := flags.Uint64("budget-bytes", 8<<10, "UTF-8 text budget, divided by --limit per passage")
 	limit := flags.Int("limit", 0, fmt.Sprintf("maximum passages; default %d, range 1 to %d", mousa.DefaultQueryLimit, mousa.MaxQueryCandidates))
 	mode := flags.String("mode", string(mousa.QueryLexical), "query mode: lexical")
 	includeSuperseded := flags.Bool("include-superseded", false, "include passages whose notes were superseded")

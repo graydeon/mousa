@@ -165,9 +165,9 @@ func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequ
 		candidates[hit.Segment.ID] = row
 		rows = append(rows, row.candidate)
 	}
-	remaining := req.Budget.Limit
+	passageCap := req.Budget.Limit / uint64(req.Limit)
 	for _, candidate := range rows {
-		if len(result.Passages) == req.Limit || remaining == 0 {
+		if len(result.Passages) == req.Limit || passageCap == 0 {
 			break
 		}
 		if len(candidate.Rejected) != 0 {
@@ -203,14 +203,10 @@ func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequ
 		if effect != nil && passage.Note != nil {
 			passage.Note.SupersededBy = effect.SupersededBy
 		}
-		if !capPassage(&passage, remaining) {
+		if !capPassage(&passage, passageCap) {
 			break
 		}
 		result.Passages = append(result.Passages, passage)
-		remaining -= uint64(len(passage.Text))
-		if passage.Extract {
-			break
-		}
 	}
 	return nil
 }
