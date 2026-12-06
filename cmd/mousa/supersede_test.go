@@ -39,8 +39,6 @@ func passageNoteIDs(t *testing.T, result map[string]any) (ids []string, supersed
 
 func TestNoteSupersession(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "notes", "--create", "allow")
-	run.run(false, "access", "--source", "other", "--create", "allow")
 	_, orig := run.run(false, "remember", "--source", "notes", "dock original")
 	oldA := noteIDOf(t, orig)
 	_, second := run.run(false, "remember", "--source", "notes", "dock second")
@@ -137,7 +135,6 @@ func TestNoteSupersession(t *testing.T) {
 	// Import into a fresh store preserves the relationships even when the
 	// replacement line precedes its targets in the file.
 	fresh, _ := setup(t)
-	fresh.run(false, "access", "--source", "notes", "--create", "allow")
 	slices.Reverse(lines)
 	// A verbatim repeat line is an identical retry, not a conflict.
 	lines = append(lines, lines[0])
@@ -166,7 +163,6 @@ func TestNoteSupersession(t *testing.T) {
 // durable record, not the lookup projection, vouches for every effect.
 func TestNoteSupersessionLeafTamper(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "notes", "--create", "allow")
 	_, orig := run.run(false, "remember", "--source", "notes", "dock original")
 	old := noteIDOf(t, orig)
 	_, revised := run.run(false, "remember", "--source", "notes",
@@ -188,7 +184,6 @@ func TestNoteSupersessionLeafTamper(t *testing.T) {
 
 func TestServedNoteSupersession(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "notes", "--create", "allow")
 	writerToken := "sup-writer-token"
 	deniedToken := "sup-denied-token"
 	config := fmt.Sprintf(`{"principals":[
@@ -199,7 +194,6 @@ func TestServedNoteSupersession(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	seedTestGrants(t, run.store, configPath)
 	daemon := startDaemon(t, run.store, configPath)
 	endpoint := daemon.url
 

@@ -19,7 +19,7 @@ import (
 func startServedDirectoryTest(t *testing.T, run testRun) (endpoint, token string) {
 	t.Helper()
 	config := filepath.Join(t.TempDir(), "principals.json")
-	token = addTestAgent(t, run, config, "writer", "--all")
+	token = addTestAgent(t, run, config, "writer")
 	daemon := startDaemon(t, run.store, config)
 	return daemon.url, token
 }
@@ -60,7 +60,7 @@ func countRows(t *testing.T, db *sql.DB, table string) int {
 
 func TestServedDirectorySyncTracksFolderEditsAndDeletions(t *testing.T) {
 	run, root := setup(t)
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	run.run(false, "collection", "create", "folder")
 	run.run(false, "collection", "add", "folder", root)
 	endpoint, token := startServedDirectoryTest(t, run)
@@ -121,7 +121,7 @@ func TestServedDirectorySyncReusesOfflineFolderSource(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "alpha.md", "Walruses share one offline and served source.")
 	writeFile(t, root, "beta/gamma.md", "The same relative item IDs stay active.")
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	endpoint, token := startServedDirectoryTest(t, run)
 
 	report := runServedDirectorySync(t, endpoint, token, root)
@@ -133,7 +133,7 @@ func TestServedDirectorySyncReusesOfflineFolderSource(t *testing.T) {
 
 func TestServedDirectorySyncRejectsOversizedEncodedRecordBeforeSending(t *testing.T) {
 	run, root := setup(t)
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	endpoint, token := startServedDirectoryTest(t, run)
 	db := openRawStore(t, run.store)
 
@@ -168,7 +168,7 @@ func TestServedDirectorySyncRejectsOversizedEncodedRecordBeforeSending(t *testin
 
 func TestDocumentDirectoryRejectsNonPlainRecordsAndBadIdentity(t *testing.T) {
 	run, root := setup(t)
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	endpoint, token := startServedDirectoryTest(t, run)
 
 	valid := fmt.Sprintf(`{"directory":%q,"record":{"id":"seed.md","text":"a valid directory item"}}`, root)
@@ -215,7 +215,7 @@ func TestServedDirectoryPreviewDoesNotContactEndpoint(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "alpha.md", "Alpha is selected without network access.")
 	writeFile(t, root, "beta/gamma.md", "Gamma is selected without network access.")
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	db := openRawStore(t, run.store)
 	before := countRows(t, db, "item_changes")
 
@@ -254,7 +254,7 @@ func TestServedDirectoryPreviewDoesNotContactEndpoint(t *testing.T) {
 
 func TestItemsRejectsBadDirectoryIdentity(t *testing.T) {
 	run, root := setup(t)
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	endpoint, token := startServedDirectoryTest(t, run)
 
 	unclean := root + "/../" + filepath.Base(root)
@@ -277,7 +277,7 @@ func TestServedDirectorySyncEscapesSpaceAndPlusInDirectory(t *testing.T) {
 	if err := os.Mkdir(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	writeFile(t, root, "alpha.md", "Alpha survives directory query escaping.")
 	writeFile(t, root, "beta.md", "Beta survives directory query escaping.")
 	endpoint, token := startServedDirectoryTest(t, run)
@@ -295,7 +295,7 @@ func TestServedDirectorySyncEscapesSpaceAndPlusInDirectory(t *testing.T) {
 
 func TestServedDirectorySyncDeletesEveryFileThenReportsNothing(t *testing.T) {
 	run, root := setup(t)
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	writeFile(t, root, "alpha.md", "Alpha is deleted with the whole folder selection.")
 	writeFile(t, root, "beta/gamma.md", "Gamma is deleted with the whole folder selection.")
 	endpoint, token := startServedDirectoryTest(t, run)

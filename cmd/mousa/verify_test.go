@@ -10,7 +10,7 @@ import (
 func TestVerifyReadOnlyScopes(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "doc.md", "Harbor pilot checks the seal.")
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	read := func() []byte {
 		t.Helper()
 		data, err := os.ReadFile(run.store)
@@ -50,11 +50,9 @@ func TestVerifyCorruptionMatrix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			run, root := setup(t)
 			writeFile(t, root, "doc.md", "Harbor pilot checks the seal.")
-			run.run(false, "sync", "--allow", root)
-			run.run(false, "access", root, "deny")
-			run.run(false, "access", root, "allow")
+			run.run(false, "sync", root)
+			run.run(false, "withdraw", root)
 			run.run(false, "query", "--full", root, "harbor")
-			run.run(false, "access", "--source", "memory", "--create", "allow")
 			run.run(false, "remember", "--source", "memory", "Seal rules.")
 			rawExec(t, run.store, tc.damage)
 			// An unrelated status operation must not perform a whole-store scan.

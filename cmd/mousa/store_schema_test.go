@@ -87,7 +87,7 @@ func TestStoreSchemaRefusesOtherStores(t *testing.T) {
 
 	t.Run("fresh store", func(t *testing.T) {
 		run, _ := setup(t)
-		run.runInput(`{"id":"note","text":"The heron waits by the river."}`+"\n", false, "sync", "--source", "fixture", "--allow")
+		run.runInput(`{"id":"note","text":"The heron waits by the river."}`+"\n", false, "sync", "--source", "fixture")
 		_, report := run.run(false, "query", "--full", "--source", "fixture", "heron")
 		if lenOf(report, "passages") != 1 {
 			t.Fatalf("fresh store query = %v", report)

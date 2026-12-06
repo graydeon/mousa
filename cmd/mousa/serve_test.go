@@ -19,8 +19,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/graydeon/mousa/internal/sqlite"
 )
 
 // The serve tests run the real built daemon and the real CLI against a real
@@ -33,20 +31,10 @@ type daemonHandle struct {
 	stderr *bytes.Buffer
 }
 
-func seedTestGrants(t *testing.T, storePath, configPath string) {
+// initStore creates an empty store, as an empty sync does, so serve has one to own.
+func initStore(t *testing.T, run testRun) {
 	t.Helper()
-	events, err := legacyGrants(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := sqlite.Open(t.Context(), storePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if err := store.SetGrants(t.Context(), events); err != nil {
-		t.Fatal(err)
-	}
+	run.runInput("", false, "sync", "--source", "init")
 }
 
 // startDaemon runs `mousa serve` on an ephemeral loopback port and reads the
@@ -248,10 +236,6 @@ func TestServeCLIAndSourceGrants(t *testing.T) {
 	// Seed sources and access decisions offline before the daemon owns the
 	// store: docs and memory are the working sources, secret is denied to
 	// every configured principal, and gone is withdrawn after seeding.
-	run.run(false, "access", "--source", "docs", "--create", "allow")
-	run.run(false, "access", "--source", "memory", "--create", "allow")
-	run.run(false, "access", "--source", "secret", "--create", "allow")
-	run.run(false, "access", "--source", "gone", "--create", "allow")
 	run.runInput(record("hidden.md", "Walruses hide quietly in the secret annex.")+"\n", false, "sync", "--source", "secret")
 	run.runInput(record("old.md", "Walruses once roamed the withdrawn shore.")+"\n", false, "sync", "--source", "gone")
 	run.run(false, "withdraw", "--source", "gone")
@@ -267,7 +251,6 @@ func TestServeCLIAndSourceGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	seedTestGrants(t, run.store, configPath)
 	daemon := startDaemon(t, run.store, configPath)
 	endpoint := daemon.url
 
@@ -299,7 +282,7 @@ func TestServeCLIAndSourceGrants(t *testing.T) {
 		{"access", "--source", "docs", "deny"},
 		{"verify"},
 		{"sync", t.TempDir()},
-		{"sync", "--source", "docs", "--allow"},
+		{"sync", "--source", "docs"},
 	} {
 		if code, _, _ := runEndpoint(t, endpoint, writerToken, "", args...); code == 0 {
 			t.Fatalf("endpoint command %v should fail", args)

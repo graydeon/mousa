@@ -14,7 +14,7 @@ func TestPassagePolicyResyncAndHistory(t *testing.T) {
 	const required = "# Recovery\n\nRestart the amber service with `service amber restart`.\n\n"
 	text := required + strings.Repeat("Ordinary background material without the recovery keyword.\n\n", 60)
 	writeFile(t, root, "runbook.md", text)
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	_, old := run.run(false, "query", "--full", root, "amber")
 	_, omitted := run.run(false, "query", "--full", "--budget-bytes", "1024", root, "amber")
 	// The fixed segment exceeds the budget: its first 1024 bytes are released.
@@ -72,7 +72,7 @@ func TestPassageJSONLAccessAndWithdrawal(t *testing.T) {
 	const source = "passage-access"
 	const original = "Café secret schedule Tuesday."
 	sync := func(text string) map[string]any {
-		_, result := run.runInput(record("private-note", text), false, "sync", "--source", source, "--segment-policy", "passage-v1", "--allow")
+		_, result := run.runInput(record("private-note", text), false, "sync", "--source", source, "--segment-policy", "passage-v1")
 		return result
 	}
 	sync(original)
@@ -94,22 +94,18 @@ func TestPassageJSONLAccessAndWithdrawal(t *testing.T) {
 	if len(hits(current)) != 1 || hits(current)[0].(map[string]any)["text"] != revised {
 		t.Fatalf("stale passage returned: %v", current)
 	}
-	run.run(false, "access", "--source", source, "deny")
-	for _, withdrawn := range []bool{false, true} {
-		if withdrawn {
-			run.run(false, "access", "--source", source, "allow")
-			run.run(false, "withdraw", "--source", source)
-			sync(revised)
+	run.run(false, "withdraw", "--source", source)
+	raw, withdrawn := run.run(false, "query", "--full", "--source", source, "café")
+	if len(hits(withdrawn)) != 0 || withdrawn["access"] != "deny" {
+		t.Fatalf("withdrawn evidence released: %v", withdrawn)
+	}
+	for _, secret := range []string{original, revised, "private-note", hit["segment_id"].(string), hit["content_sha256"].(string)} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("withdrawn metadata released: %q", secret)
 		}
-		raw, denied := run.run(false, "query", "--full", "--source", source, "café")
-		if len(hits(denied)) != 0 || denied["access"] != "deny" {
-			t.Fatalf("restricted evidence released: %v", denied)
-		}
-		for _, secret := range []string{original, revised, "private-note", hit["segment_id"].(string), hit["content_sha256"].(string)} {
-			if strings.Contains(raw, secret) {
-				t.Fatalf("restricted metadata released: %q", secret)
-			}
-		}
+	}
+	if stderr, _ := run.runInput(record("private-note", revised), true, "sync", "--source", source); !strings.Contains(stderr, "withdrawn") {
+		t.Fatalf("sync into a withdrawn source: %q", stderr)
 	}
 }
 
@@ -120,7 +116,7 @@ func TestEvidenceNormalizedLocations(t *testing.T) {
 			raw := "\ufeff" + strings.Repeat("Café amber 東京.\r\n\r\n", 300) + "amber end\r"
 			normalized := strings.ReplaceAll(strings.ReplaceAll(strings.TrimPrefix(raw, "\ufeff"), "\r\n", "\n"), "\r", "\n")
 			writeFile(t, root, "locations.md", raw)
-			run.run(false, "sync", "--segment-policy", policy, "--allow", root)
+			run.run(false, "sync", "--segment-policy", policy, root)
 			_, result := run.run(false, "query", "--full", "--budget-bytes", "16384", root, "amber")
 			if len(hits(result)) < 2 {
 				t.Fatalf("expected multiple selected segments: %v", result)

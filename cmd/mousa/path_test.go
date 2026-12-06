@@ -1,14 +1,12 @@
 package main
 
 import (
-	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -69,9 +67,7 @@ func creationPathCount(t *testing.T, store, path string) int {
 
 func TestPathRoundTrip(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "docs", "--create", "allow")
-	run.run(false, "access", "--source", "notes", "--create", "allow")
-	run.runInput(`{"id":"docs/one","text":"alpha beta gamma"}`+"\n", false, "sync", "--source", "docs", "--allow")
+	run.runInput(`{"id":"docs/one","text":"alpha beta gamma"}`+"\n", false, "sync", "--source", "docs")
 
 	// A bare note lands at the default "unsorted"; an explicit path wins.
 	if path, _ := pathOfQuery(t, run, "docs", "alpha"); path != "docs/one" {
@@ -151,7 +147,7 @@ func TestPathRoundTrip(t *testing.T) {
 	// An offline move takes a directory root as its source.
 	dir := t.TempDir()
 	writeFile(t, dir, "note.md", "Directory note about anchors.\n")
-	run.run(false, "sync", "--allow", dir)
+	run.run(false, "sync", dir)
 	_, dirMoved := run.run(false, "move", "--item", "note.md", "--to", "catalog/note", dir)
 	if lenOf(dirMoved, "moved") != 1 {
 		t.Fatalf("directory move = %v", dirMoved)
@@ -165,14 +161,12 @@ func TestPathRoundTrip(t *testing.T) {
 
 func TestMoveAudit(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "docs", "--create", "allow")
-	run.run(false, "access", "--source", "notes", "--create", "allow")
 	run.runInput(
 		`{"id":"docs/one","text":"alpha document"}`+"\n"+
 			`{"id":"team","text":"team root"}`+"\n"+
 			`{"id":"x1","text":"team alpha entry","path":"team/a"}`+"\n"+
 			`{"id":"x2","text":"team beta entry","path":"team/b"}`+"\n", false,
-		"sync", "--source", "docs", "--allow")
+		"sync", "--source", "docs")
 	_, note := run.run(false, "remember", "--source", "notes", "movable cited note")
 	noteID := noteIDOf(t, note)
 
@@ -225,7 +219,7 @@ func TestMoveAudit(t *testing.T) {
 	run.run(false, "verify")
 
 	// A denied or withdrawn destination refuses the move but stays verifiable.
-	run.run(false, "access", "--source", "docs", "deny")
+	run.run(false, "withdraw", "--source", "docs")
 	stderr, _ := run.run(true, "move", "--source", "docs", "--item", "x1", "--to", "elsewhere/a")
 	if !strings.Contains(stderr, "denied") && !strings.Contains(stderr, "source") {
 		t.Fatalf("denied-source move stderr = %q", stderr)
@@ -252,159 +246,6 @@ func TestMoveAudit(t *testing.T) {
 		if stderr, _ := scratchRun.run(true, "verify"); !strings.Contains(stderr, "integrity") {
 			t.Fatalf("verify accepted tamper %q: %s", statement, stderr)
 		}
-	}
-}
-
-// testdata/schema7_fixture.sqlite.gz holds a schema-7 store written by the
-// pre-migration binary: source fixture-docs with items docs/one and ".env",
-// source fixture-notes with a standalone and a cited note, one offline trail,
-// and one served request pair. Regenerate with the seed commands recorded in
-// reports/task23-paths-feedback.md; the stored bytes below are the fixture.
-func schema7Fixture(t *testing.T) string {
-	t.Helper()
-	compressed, err := os.Open(filepath.Join("testdata", "schema7_fixture.sqlite.gz"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer compressed.Close()
-	reader, err := gzip.NewReader(compressed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "schema7.sqlite")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func TestMigrateSchema7(t *testing.T) {
-	fixture := schema7Fixture(t)
-	run := testRun{t: t, binary: cliBinary, store: fixture}
-
-	// The durable history this migration must preserve byte for byte.
-	tables := []string{"log", "notes", "note_citations", "trails", "request_admissions", "request_outcomes"}
-	legacyColumns := map[string][]string{"log": {"seq", "kind", "record_id", "source_id", "leaf_hash"}}
-	before := make(map[string]struct {
-		count  int
-		digest string
-	})
-	for _, table := range tables {
-		count, digest := tableDigest(t, fixture, table, legacyColumns[table]...)
-		before[table] = struct {
-			count  int
-			digest string
-		}{count, digest}
-	}
-
-	// A schema-7 store refuses every normal command until migrated.
-	stderr, _ := run.run(true, "verify")
-	if !strings.Contains(stderr, "incompatible_schema") || !strings.Contains(stderr, "mousa migrate") {
-		t.Fatalf("verify on schema 7 stderr = %q", stderr)
-	}
-	_, migrated := run.run(false, "migrate", "--offline")
-	if migrated["schema"] != float64(12) {
-		t.Fatalf("migrate = %v, want schema 12", migrated)
-	}
-	run.run(false, "verify")
-
-	for _, table := range tables {
-		count, digest := tableDigest(t, fixture, table, legacyColumns[table]...)
-		want := before[table]
-		if count != want.count || digest != want.digest {
-			t.Fatalf("%s changed across migration: %d rows %s -> %d rows %s", table, want.count, want.digest, count, digest)
-		}
-	}
-
-	// Exported notes carry their new path and are otherwise byte-identical
-	// to the schema-7 binary's own export recorded in testdata.
-	baseline, err := os.ReadFile(filepath.Join("testdata", "schema7_notes.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	code, out, _ := run.runExit("notes", "export", "--source", "fixture-notes")
-	if code != 0 {
-		t.Fatalf("notes export failed: %s", out)
-	}
-	if !strings.Contains(out, `"path":"unsorted"`) {
-		t.Fatalf("exported notes lack path: %s", out)
-	}
-	beforeLines := strings.Split(strings.TrimSpace(string(baseline)), "\n")
-	afterLines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(afterLines) != len(beforeLines) {
-		t.Fatalf("migrated export has %d notes, fixture export has %d", len(afterLines), len(beforeLines))
-	}
-	for i := range beforeLines {
-		var want, got map[string]any
-		if err := json.Unmarshal([]byte(beforeLines[i]), &want); err != nil {
-			t.Fatalf("fixture export line %d is not JSON: %v", i+1, err)
-		}
-		if err := json.Unmarshal([]byte(afterLines[i]), &got); err != nil {
-			t.Fatalf("migrated export line %d is not JSON: %v", i+1, err)
-		}
-		if got["path"] != "unsorted" {
-			t.Fatalf("migrated note %d path = %v, want unsorted", i+1, got["path"])
-		}
-		delete(got, "path")
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("note %d changed across migration: %v want %v", i+1, got, want)
-		}
-	}
-	db := openRawStore(t, fixture)
-	paths := map[string]string{}
-	rows, err := db.Query(`SELECT i.item_id, i.path FROM local_items i JOIN sources s ON s.id = i.source_id
-		WHERE json_extract(CAST(s.record_json AS TEXT), '$.external_source_id') = 'fixture-docs'`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var id, path string
-		if err := rows.Scan(&id, &path); err != nil {
-			t.Fatal(err)
-		}
-		paths[id] = path
-	}
-	rows.Close()
-	if paths["docs/one"] != "docs/one" || paths[".env"] != ".env" {
-		t.Fatalf("migrated document paths = %v", paths)
-	}
-	// A legacy document ID that is not a valid path stays movable.
-	_, moved := run.run(false, "move", "--source", "fixture-docs", "--item", ".env", "--to", "legacy/env")
-	if lenOf(moved, "moved") != 1 {
-		t.Fatalf("legacy item move = %v", moved)
-	}
-	run.run(false, "verify")
-
-	// A store missing one log index refuses to migrate and is left whole:
-	// no path column, still version 7.
-	broken := schema7Fixture(t)
-	rawExec(t, broken, `DROP INDEX log_source_seq_idx`)
-	brokenRun := testRun{t: t, binary: cliBinary, store: broken}
-	if stderr, _ := brokenRun.run(true, "migrate", "--offline"); stderr == "" {
-		t.Fatal("broken migrate unexpectedly succeeded")
-	}
-	brokenDB := openRawStore(t, broken)
-	var version int
-	if err := brokenDB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
-		t.Fatal(err)
-	}
-	var brokenHasPath bool
-	if err := brokenDB.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_items') WHERE name = 'path')`).Scan(&brokenHasPath); err != nil {
-		t.Fatal(err)
-	}
-	if version != 7 || brokenHasPath {
-		t.Fatalf("failed migration left partial state: version=%d hasPath=%v", version, brokenHasPath)
-	}
-	// A current store is a no-op success.
-	fresh, _ := setup(t)
-	fresh.run(false, "access", "--source", "docs", "--create", "allow")
-	_, again := fresh.run(false, "migrate")
-	if again["schema"] != float64(12) {
-		t.Fatalf("current-store migrate = %v", again)
 	}
 }
 
@@ -449,8 +290,6 @@ func envelopeResultJSON(t *testing.T, envelope map[string]any) map[string]any {
 
 func TestServedPathsAndMoves(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "docs", "--create", "allow")
-	run.run(false, "access", "--source", "notes", "--create", "allow")
 	writerToken := "writer-token"
 	writeOnlyToken := "write-only-token"
 	deniedToken := "denied-token"
@@ -463,7 +302,7 @@ func TestServedPathsAndMoves(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	seedTestGrants(t, run.store, configPath)
+	initStore(t, run)
 	daemon := startDaemon(t, run.store, configPath)
 	endpoint := daemon.url
 

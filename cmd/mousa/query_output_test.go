@@ -50,8 +50,7 @@ func requireCompactNote(t *testing.T, report map[string]any, sourceID, path, dat
 func TestCompactQueryLocal(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "doc.md", "Cedar trail reference.")
-	run.run(false, "sync", "--allow", root)
-	run.run(false, "access", "--source", "notes", "--create", "allow")
+	run.run(false, "sync", root)
 	_, original := run.run(false, "remember", "--source", "notes", "--path", "notes/cedar", "Cedar note original.")
 	oldID := noteIDOf(t, original)
 	oldDate := noteFixtureDate(t, original)
@@ -91,14 +90,6 @@ func TestCompactQueryLocal(t *testing.T) {
 		t.Fatalf("compact document passage = %v", hit)
 	}
 
-	run.run(false, "access", "--source", "notes", "deny")
-	_, report = run.run(false, "query", "--source", "notes", "updated")
-	requireNoTrail(t, report)
-	if len(hits(report)) != 0 || report["access"] != "deny" {
-		t.Fatalf("denied compact report = %v", report)
-	}
-	run.run(false, "access", "--source", "notes", "allow")
-
 	_, report = run.run(false, "query", "--source", "notes", "--source", "absent", "no-such-term")
 	requireNoTrail(t, report)
 	if len(hits(report)) != 0 {
@@ -106,7 +97,6 @@ func TestCompactQueryLocal(t *testing.T) {
 	}
 
 	// Two allowed sources share BM25 statistics; a term in neither is named.
-	run.run(false, "access", "--source", "more", "--create", "allow")
 	_, fir := run.run(false, "remember", "--source", "more", "--path", "notes/fir", "Fir note.")
 	_, report = run.run(false, "query", "--source", "notes", "--source", "more", "fir zeppelin")
 	moreSource, err := streamSource("more")
@@ -114,8 +104,8 @@ func TestCompactQueryLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireCompactNote(t, report, moreSource.ID.String(), "notes/fir", noteFixtureDate(t, fir), noteIDOf(t, fir), "Fir note.", false)
-	if got := report["no_match"]; len(got.([]any)) != 1 || got.([]any)[0] != "zeppelin" {
-		t.Fatalf("no_match = %v, want zeppelin", got)
+	if got, _ := report["no_match"].([]any); len(got) != 1 || got[0] != "zeppelin" {
+		t.Fatalf("no_match = %v, want zeppelin: %v", got, report)
 	}
 
 	run.run(false, "collection", "create", "empty")
@@ -124,13 +114,20 @@ func TestCompactQueryLocal(t *testing.T) {
 	if len(hits(report)) != 0 {
 		t.Fatalf("empty collection report = %v", report)
 	}
+
+	run.run(false, "withdraw", "--source", "notes")
+	_, report = run.run(false, "query", "--source", "notes", "updated")
+	requireNoTrail(t, report)
+	if len(hits(report)) != 0 || report["access"] != "deny" {
+		t.Fatalf("withdrawn compact report = %v", report)
+	}
 }
 
 func TestCompactQueryMarksExtracts(t *testing.T) {
 	run, _ := setup(t)
 	const source = "docs"
 	text := "# Harbor\n" + strings.Repeat("Routine weather report.\n", 16) + "Harbor crane is open.\n"
-	run.runInput(record("port", text)+"\n", false, "sync", "--source", source, "--allow")
+	run.runInput(record("port", text)+"\n", false, "sync", "--source", source)
 	_, compact := run.run(false, "query", "--source", source, "--budget-bytes", "256", "harbor")
 	passages := hits(compact)
 	if len(passages) != 1 {

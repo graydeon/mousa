@@ -25,7 +25,7 @@ func TestMarkdownVaultSyncKeepsFileLineage(t *testing.T) {
 		writeFile(t, root, name, content)
 	}
 	want := []string{"Crew.md", "Harbor.md", "daily/2026-11-30.md"}
-	_, first := run.run(false, "sync", "--allow", root)
+	_, first := run.run(false, "sync", root)
 	if added := stringsOf(first["added"]); !slices.Equal(added, want) {
 		t.Fatalf("vault sync selected %v, want %v", added, want)
 	}

@@ -69,9 +69,7 @@ func stopLiveService(t *testing.T, server *http.Server, listener net.Listener) {
 func busyClient(t *testing.T) (*nativeService, *nativeClient) {
 	t.Helper()
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "memory", "--create", "allow")
 	configPath, operatorToken, _ := liveConfig(t)
-	seedTestGrants(t, run.store, configPath)
 	principals, err := loadNativeConfig(configPath)
 	if err != nil {
 		t.Fatalf("load config: %v", err)

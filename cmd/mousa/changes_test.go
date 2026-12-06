@@ -8,7 +8,6 @@ import (
 func TestChangesAndRecheckAfterWithdrawal(t *testing.T) {
 	run, _ := setup(t)
 	jsonlSync(t, run, "alpha", record("ship", "harbor plan")+"\n"+record("old", "retire this item")+"\n")
-	run.run(false, "access", "--source", "beta", "--create", "allow")
 	_, note := run.run(false, "remember", "--source", "beta", "Harbor plan approved.")
 	noteID := note["id"].(string)
 	_, before := run.run(false, "changes", "--since", "0")
@@ -24,13 +23,11 @@ func TestChangesAndRecheckAfterWithdrawal(t *testing.T) {
 	if len(entries) != 2 || entries[0].(map[string]any)["kind"] != "retired" || entries[1].(map[string]any)["kind"] != "added" {
 		t.Fatalf("expected exactly the retirement and addition in log order: %v", active)
 	}
-	run.runInput(record("private", "do not enumerate")+"\n", false, "sync", "--source", "outside")
-	run.run(false, "access", "--source", "outside", "deny")
 	run.run(false, "withdraw", "--source", "alpha")
 	_, changed := run.run(false, "changes", "--since", since)
 	entries = changed["changes"].([]any)
 	if len(entries) != 1 || entries[0].(map[string]any)["kind"] != "withdrawn" {
-		t.Fatalf("expected withdrawal only, no denied or withdrawn document details: %v", changed)
+		t.Fatalf("expected withdrawal only, no withdrawn document details: %v", changed)
 	}
 	_, unchanged := run.run(false, "recheck", "--source", "beta", noteID)
 	if unchanged["status"] != "unsourced" {

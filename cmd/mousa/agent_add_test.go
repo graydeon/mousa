@@ -84,3 +84,14 @@ func TestServedTokenNeedsNoSourceSetup(t *testing.T) {
 		t.Fatal("wrote to withdrawn source")
 	}
 }
+
+func addTestAgent(t *testing.T, run testRun, config, name string) string {
+	t.Helper()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	run.run(false, "agent", "add", name, "--config", config, "--token-file", tokenFile)
+	token, err := os.ReadFile(tokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(token))
+}

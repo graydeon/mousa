@@ -10,7 +10,7 @@ import (
 func TestJSONLBatchRollsBackFailedItem(t *testing.T) {
 	run, _ := setup(t)
 	run.runInput(`{"id":"seed","text":"original harbor plan"}`+"\n", false,
-		"sync", "--source", "probe", "--allow")
+		"sync", "--source", "probe")
 	rawExec(t, run.store, `
 		CREATE TRIGGER fail_second_batch_item BEFORE INSERT ON segment_lexical_rows
 		WHEN (SELECT count(*) FROM segment_lexical_rows) = 2
@@ -34,7 +34,7 @@ func record(id, text string) string {
 
 func jsonlSync(t *testing.T, run testRun, sourceID, stream string) map[string]any {
 	t.Helper()
-	_, report := run.runInput(stream, false, "sync", "--source", sourceID, "--allow")
+	_, report := run.runInput(stream, false, "sync", "--source", sourceID)
 	return report
 }
 
@@ -250,7 +250,6 @@ func TestJSONLStreamPartialFailureKeepsCommittedPrefixAndReplayCompletes(t *test
 	if !strings.Contains(out, "line 3") {
 		t.Fatalf("failure should name line 3, got %q", out)
 	}
-	run.run(false, "access", "--source", source, "allow")
 	// The prefix stays committed and retrievable.
 	if item := firstItem(t, querySource(t, run, source, "walruses")); item != "doc-1" {
 		t.Fatalf("committed prefix lost: %v", out)
@@ -296,7 +295,7 @@ func TestJSONLStreamStatusReportsSourceState(t *testing.T) {
 func TestJSONLSourceCannotCollideWithDirectoryPath(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "doc", "Directory walruses.")
-	run.run(false, "sync", "--all-text", "--allow", root)
+	run.run(false, "sync", "--all-text", root)
 	jsonlSync(t, run, root, record("doc@draft", "Stream ferrets."))
 	_, directory := run.run(false, "query", "--full", root, "walruses ferrets")
 	if firstItem(t, directory) != "doc" || len(hits(directory)) != 1 {
@@ -327,7 +326,6 @@ func TestJSONLRecordLimitRetainsOnlyAcceptedPrefix(t *testing.T) {
 	input.WriteString(record("accepted", "Walrus observations.") + "\n")
 	input.WriteString(record("late", "Walrus sightings after the limit.") + "\n")
 	run.runInput(input.String(), true, "sync", "--source", "bounded")
-	run.run(false, "access", "--source", "bounded", "allow")
 	found := querySource(t, run, "bounded", "walrus")
 	if len(hits(found)) != 1 || firstItem(t, found) != "accepted" {
 		t.Fatalf("record cap did not preserve exactly the accepted prefix: %v", found)
@@ -339,7 +337,6 @@ func TestJSONLLineLimitRetainsCommittedPrefix(t *testing.T) {
 	input := record("accepted", "Walrus observations.") + "\n" +
 		record("oversized", strings.Repeat("x", maxItemRecordBytes)) + "\n"
 	run.runInput(input, true, "sync", "--source", "line-limit")
-	run.run(false, "access", "--source", "line-limit", "allow")
 	found := querySource(t, run, "line-limit", "walrus")
 	if len(hits(found)) != 1 || firstItem(t, found) != "accepted" {
 		t.Fatalf("oversized record discarded accepted evidence: %v", found)
@@ -351,7 +348,7 @@ func TestJSONLLineLimitRetainsCommittedPrefix(t *testing.T) {
 func TestDirectoryBatchReplayKeepsPrefix(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "seed.md", "original harbor plan")
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	rawExec(t, run.store, `
 		CREATE TRIGGER fail_second_batch_item BEFORE INSERT ON segment_lexical_rows
 		WHEN (SELECT count(*) FROM segment_lexical_rows) = 2
@@ -417,30 +414,21 @@ func TestJSONLB1DocumentImportRevisesInPlace(t *testing.T) {
 	if !schemas["mousa.observation.v2"] {
 		t.Fatalf("imported revisions did not use observation.v2: %v", schemas)
 	}
-	receiptRows, err := db.Query(`SELECT record_json FROM ingest_receipts`)
+	originRows, err := db.Query(`SELECT origin_time_usec FROM observations WHERE origin_time_usec IS NOT NULL`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer receiptRows.Close()
-	sourceTimes := map[float64]bool{}
-	for receiptRows.Next() {
-		var raw string
-		if err := receiptRows.Scan(&raw); err != nil {
+	defer originRows.Close()
+	sourceTimes := map[int64]bool{}
+	for originRows.Next() {
+		var origin int64
+		if err := originRows.Scan(&origin); err != nil {
 			t.Fatal(err)
 		}
-		var receipt map[string]any
-		if err := json.Unmarshal([]byte(raw), &receipt); err != nil {
-			t.Fatal(err)
-		}
-		if reported, ok := receipt["source_reported_at_usec"].(float64); ok {
-			sourceTimes[reported] = true
-			if captured := receipt["captured_at_usec"].(float64); captured <= reported {
-				t.Fatalf("source time became capture time: %v", receipt)
-			}
-		}
+		sourceTimes[origin] = true
 	}
 	if !sourceTimes[1000000000000] || !sourceTimes[1000000000001] {
-		t.Fatalf("ingest receipts lost source-reported times: %v", sourceTimes)
+		t.Fatalf("observations lost source-reported times: %v", sourceTimes)
 	}
 	run.run(false, "verify")
 }

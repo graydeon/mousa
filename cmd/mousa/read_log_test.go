@@ -107,7 +107,6 @@ func readLogDaemon(t *testing.T, run testRun) (string, string, string) {
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	seedTestGrants(t, run.store, configPath)
 	daemon := startDaemon(t, run.store, configPath)
 	return daemon.url, writerToken, readerToken
 }
@@ -163,7 +162,6 @@ func TestReadLogServedQueryPrincipalOnceAndEmptyReads(t *testing.T) {
 
 func TestWhyReadNotesExport(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "memory", "--create", "allow")
 	_, note := run.run(false, "remember", "--source", "memory", "Remembered cedar fact.")
 	before := len(readLogRows(t, run.store))
 	run.run(false, "notes", "export", "--source", "memory", "--why", "export notes")

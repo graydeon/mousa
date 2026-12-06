@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"maps"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -64,9 +66,12 @@ func exportNotes(t *testing.T, run testRun, sourceID string) []map[string]any {
 
 func memoryCounts(t *testing.T, path string) map[string]int {
 	t.Helper()
-	db := openRawStore(t, path)
 	counts := map[string]int{}
-	for _, table := range []string{"local_items", "notes", "note_citations", "ingest_receipts", "observations", "artifacts", "representations", "segments", "log"} {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return counts // a rejected first write leaves no store: every count is zero
+	}
+	db := openRawStore(t, path)
+	for _, table := range []string{"local_items", "notes", "note_item_citations", "observations", "artifacts", "representations", "segments", "log"} {
 		var count int
 		if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil {
 			t.Fatalf("count %s: %v", table, err)
@@ -87,7 +92,7 @@ func TestMemoryCLI(t *testing.T) {
 	run, root := setup(t)
 
 	writeFile(t, root, "doc.md", "The harbor inspection is on Friday.\n")
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	_, query := run.run(false, "query", "--full", root, "harbor inspection")
 	if lenOf(query, "passages") != 1 {
 		t.Fatalf("document query returned no evidence: %v", query)
@@ -96,10 +101,6 @@ func TestMemoryCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// Explicit bootstrap; without it the source is denied.
-	run.runInput("Denied bootstrap text about harbors.", true, "remember", "--source", "memory")
-	run.run(false, "access", "--source", "memory", "--create", "allow")
 
 	// Unsourced note: stdin bytes are stored exactly, no trimming.
 	const first = "  Harbor inspection moved to Monday.  \n"
@@ -169,14 +170,6 @@ func TestMemoryCLI(t *testing.T) {
 		t.Fatalf("note identity changed on recall: %v vs %v", reviewedMeta, reviewed)
 	}
 
-	// Denying the memory source itself releases nothing.
-	run.run(false, "access", "--source", "memory", "deny")
-	denied := querySource(t, run, "memory", "harbor")
-	if len(hits(denied)) != 0 {
-		t.Fatalf("denied memory released text: %v", denied)
-	}
-	run.run(false, "access", "--source", "memory", "allow")
-
 	// A tiny budget clips the first ranked note to exactly that byte prefix.
 	_, complete := run.run(false, "query", "--full", "--source", "memory", "harbor")
 	_, tiny := run.run(false, "query", "--full", "--source", "memory", "--budget-bytes", "4", "harbor")
@@ -230,11 +223,17 @@ func TestMemoryCLI(t *testing.T) {
 			t.Fatalf("export record %s differs from its canonical bytes: %v vs %v", id, clone, stored)
 		}
 	}
+
+	// Withdrawing the memory source itself releases nothing.
+	run.run(false, "withdraw", "--source", "memory")
+	denied := querySource(t, run, "memory", "harbor")
+	if len(hits(denied)) != 0 {
+		t.Fatalf("withdrawn memory released text: %v", denied)
+	}
 }
 
 func TestMemoryRememberRejects(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "memory", "--create", "allow")
 	before := memoryCounts(t, run.store)
 	reject := func(label string, args ...string) {
 		t.Helper()
@@ -252,9 +251,6 @@ func TestMemoryRememberRejects(t *testing.T) {
 			t.Fatalf("%s mutated the store: %v -> %v", label, now, got)
 		}
 	}
-
-	// Schema 12 has no runtime item-citation projection; citation writes are rejected atomically.
-	reject("citation write", "--source", "memory", "--from", strings.Repeat("a", 64), "Ghost lineage.")
 
 	// Idempotent retry: the stored note wins; one leaf per note.
 	const remembered = "Harbor inspections are Fridays."
@@ -322,8 +318,7 @@ func TestMemoryIntegrityTamper(t *testing.T) {
 		t.Run(mutation.name, func(t *testing.T) {
 			run, root := setup(t)
 			writeFile(t, root, "doc.md", "Harbor seals bask at noon.\n")
-			run.run(false, "sync", "--allow", root)
-			run.run(false, "access", "--source", "memory", "--create", "allow")
+			run.run(false, "sync", root)
 			run.run(false, "remember", "--source", "memory", "Seals at noon.")
 
 			// A second connection tampers; the very next read must fail,
@@ -341,8 +336,7 @@ func TestMemoryIntegrityTamper(t *testing.T) {
 func TestCLINotesImportRoundTrip(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "doc.md", "The harbor audit is Thursday.\n")
-	run.run(false, "sync", "--allow", root)
-	run.run(false, "access", "--source", "memory", "--create", "allow")
+	run.run(false, "sync", root)
 	_, note := run.run(false, "remember", "--source", "memory", "Harbor audit scheduled.")
 	code, exported, stderr := run.runExitInput("", "notes", "export", "--source", "memory")
 	if code != 0 || exported == "" {
@@ -350,7 +344,6 @@ func TestCLINotesImportRoundTrip(t *testing.T) {
 	}
 
 	other, _ := setup(t)
-	other.run(false, "access", "--source", "memory", "--create", "allow")
 	code, imported, stderr := other.runExitInput(exported, "notes", "import", "--source", "memory")
 	if code != 0 {
 		t.Fatalf("notes import failed: %s", stderr)
@@ -407,7 +400,6 @@ func TestCLINotesImportRoundTrip(t *testing.T) {
 
 func TestCLINotesImportB1RoundTrip(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "memory", "--create", "allow")
 	const input = `{"text":"Harbor memory came from elsewhere.","path":"memory/harbor","time":1000000000000,"author":"example-adapter","origin_system":"markdown","origin_id":"notes/harbor.md"}` + "\n"
 	_, imported := run.runInput(input, false, "notes", "import", "--source", "memory")
 	if imported["imported"] != float64(1) {
@@ -438,7 +430,6 @@ func TestCLINotesImportB1RoundTrip(t *testing.T) {
 	}
 
 	other, _ := setup(t)
-	other.run(false, "access", "--source", "memory", "--create", "allow")
 	other.runInput(exported, false, "notes", "import", "--source", "memory")
 	code, reexported, stderr := other.runExitInput("", "notes", "export", "--source", "memory")
 	if code != 0 || reexported != exported {
@@ -457,8 +448,7 @@ func TestCLINotesImportB1RoundTrip(t *testing.T) {
 }
 
 func TestCLINotesImportB1MalformedInputIsAtomic(t *testing.T) {
-	run, _ := setup(t)
-	run.run(false, "access", "--source", "memory", "--create", "allow")
+
 	valid := `{"text":"first harbor memory","time":1000000000000,"author":"example-adapter","origin_system":"markdown","origin_id":"one.md"}` + "\n"
 	for _, test := range []struct {
 		name  string
@@ -475,7 +465,6 @@ func TestCLINotesImportB1MalformedInputIsAtomic(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fresh, _ := setup(t)
-			fresh.run(false, "access", "--source", "memory", "--create", "allow")
 			stderrText, _ := fresh.runInput(test.input, true, "notes", "import", "--source", "memory")
 			if !strings.Contains(stderrText, test.want) {
 				t.Fatalf("error %q does not contain %q", stderrText, test.want)
@@ -489,7 +478,6 @@ func TestCLINotesImportB1MalformedInputIsAtomic(t *testing.T) {
 
 func TestB1NoteSourceTimeDoesNotBackdateLogOrder(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "memory", "--create", "allow")
 	run.run(false, "remember", "--source", "memory", "Newer local memory.")
 	old := `{"text":"Years-old imported memory.","time":1000000000000,"author":"example-adapter","origin_system":"markdown","origin_id":"old.md"}` + "\n"
 	run.runInput(old, false, "notes", "import", "--source", "memory")

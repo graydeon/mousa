@@ -61,7 +61,7 @@ func TestQueryAuthorizationRevisionAndWithdrawal(t *testing.T) {
 	const oldText = "Cedar launch is Tuesday."
 	const newText = "Cedar launch moved to Friday."
 	writeFile(t, root, "schedule.md", oldText)
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 	_, original := run.run(false, "query", "--full", root, "cedar")
 	oldHit := hits(original)[0].(map[string]any)
 	jsonlSync(t, run, "peer", record("peer-note", "Cedar peer collection."))
@@ -71,7 +71,7 @@ func TestQueryAuthorizationRevisionAndWithdrawal(t *testing.T) {
 	if len(hits(revised)) != 1 || hits(revised)[0].(map[string]any)["text"] != newText {
 		t.Fatalf("revision query mixed stale or peer-source evidence: %v", revised)
 	}
-	run.run(false, "access", root, "deny")
+	run.run(false, "withdraw", root)
 	deniedJSON, denied := run.run(false, "query", "--full", root, "cedar")
 	if denied["access"] != "deny" || len(hits(denied)) != 0 {
 		t.Fatalf("source denial did not stop retrieval: %v", denied)
@@ -81,13 +81,11 @@ func TestQueryAuthorizationRevisionAndWithdrawal(t *testing.T) {
 			t.Fatalf("denied query released source evidence: %s", deniedJSON)
 		}
 	}
-	run.run(false, "access", root, "allow")
 	if err := os.RemoveAll(root); err != nil {
 		t.Fatal(err)
 	}
 	run.run(true, "sync", root)
 	run.run(false, "withdraw", root)
-	run.run(false, "access", root, "allow")
 	withdrawnJSON, withdrawn := run.run(false, "query", "--full", root, "cedar")
 	if withdrawn["access"] != "deny" || len(hits(withdrawn)) != 0 {
 		t.Fatalf("access allow overrode source withdrawal: %v", withdrawn)
@@ -118,7 +116,7 @@ func TestQueryLimitAndUTF8Prefix(t *testing.T) {
 	for i := range 12 {
 		writeFile(t, root, fmt.Sprintf("doc-%02d.md", i), fmt.Sprintf("café harbor pair %02d", i))
 	}
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 
 	_, reference := run.run(false, "query", "--full", "--limit", "12", root, "café harbor")
 	referenceHits := hits(reference)
@@ -162,7 +160,7 @@ func TestQueryInterspersedFlags(t *testing.T) {
 	const source = "query-flags"
 	jsonlSync(t, run, source, record("one", "apple"))
 	writeFile(t, root, "one.md", "apple")
-	run.run(false, "sync", "--allow", root)
+	run.run(false, "sync", root)
 
 	for _, tc := range []struct {
 		name string

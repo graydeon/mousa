@@ -147,16 +147,12 @@ func TestDirectoryResyncTwiceUnchangedWritesNothing(t *testing.T) {
 	writeFile(t, root, "z.md", "Zebrafish stay unchanged.")
 	run.run(false, "sync", root)
 	db := openRawStore(t, run.store)
-	receiptsBefore := countRows(t, db, "ingest_receipts")
 	observationsBefore := countRows(t, db, "observations")
 
 	_, second := run.run(false, "sync", root)
 	requireItemList(t, second, "unchanged", "a.md", "m.md", "z.md")
 	for _, key := range []string{"added", "updated", "deleted"} {
 		requireItemList(t, second, key)
-	}
-	if got := countRows(t, db, "ingest_receipts"); got != receiptsBefore {
-		t.Fatalf("unchanged resync wrote receipts: before %d after %d", receiptsBefore, got)
 	}
 	if got := countRows(t, db, "observations"); got != observationsBefore {
 		t.Fatalf("unchanged resync wrote observations: before %d after %d", observationsBefore, got)

@@ -1,39 +1,15 @@
 package main
 
 import (
-	"bytes"
-	"compress/gzip"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
-
-func TestMigrateSchema9RequiresPrincipalDecision(t *testing.T) {
-	path := schema9Fixture(t)
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := testRun{t: t, binary: cliBinary, store: path}
-	code, _, stderr := run.runExit("migrate")
-	if code == 0 || !strings.Contains(stderr, "--principals FILE") || !strings.Contains(stderr, "--offline") {
-		t.Errorf("unqualified schema-9 migration: exit %d, stderr %q; want refusal naming both flags", code, stderr)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Error("unqualified migration changed the database bytes")
-	}
-}
 
 func documentPassage(t *testing.T, report map[string]any) map[string]any {
 	t.Helper()
@@ -92,7 +68,7 @@ func TestDocumentActivationDates(t *testing.T) {
 	const item = "docs/cedar"
 	syncText := func(text string) (before, after int64) {
 		before = time.Now().UnixMicro()
-		run.runInput(record(item, text)+"\n", false, "sync", "--source", source, "--allow")
+		run.runInput(record(item, text)+"\n", false, "sync", "--source", source)
 		after = time.Now().UnixMicro()
 		return before, after
 	}
@@ -166,14 +142,13 @@ func TestDocumentActivationDates(t *testing.T) {
 
 func TestServedDocumentActivationDate(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "served-docs", "--create", "allow")
 	writerToken := rand.Text()
 	config := fmt.Sprintf(`{"principals":[{"id":"writer","token_sha256":%q,"read_sources":["served-docs"],"write_sources":["served-docs"]}]}`, tokenHash(writerToken))
 	configPath := filepath.Join(t.TempDir(), "serve-config.json")
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	seedTestGrants(t, run.store, configPath)
+	initStore(t, run)
 	daemon := startDaemon(t, run.store, configPath)
 
 	before := time.Now().UnixMicro()
@@ -211,107 +186,6 @@ func TestServedDocumentActivationDate(t *testing.T) {
 	}
 }
 
-func schema9Fixture(t *testing.T) string {
-	t.Helper()
-	compressed, err := os.Open(filepath.Join("testdata", "schema9_fixture.sqlite.gz"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer compressed.Close()
-	reader, err := gzip.NewReader(compressed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "schema9.sqlite")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func schema9RestoredActivationProof(t *testing.T, path string) (finishedAtUsec int64, trailID string) {
-	t.Helper()
-	db := openRawStore(t, path)
-	if err := db.QueryRow(`SELECT json_extract(CAST(o.record_json AS TEXT), '$.finished_at_usec')
-		FROM log cl
-		JOIN item_changes c ON c.id = cl.record_id
-		JOIN log ol ON ol.seq = cl.seq + 1 AND ol.kind = 'request_outcome'
-		JOIN request_outcomes o ON o.id = ol.record_id
-		WHERE cl.kind = 'item_change'
-		  AND json_extract(CAST(c.record_json AS TEXT), '$.item_id') = 'docs/served'
-		ORDER BY cl.seq DESC LIMIT 1`).Scan(&finishedAtUsec); err != nil {
-		t.Fatalf("read schema-9 activation proof: %v", err)
-	}
-	if finishedAtUsec <= 0 {
-		t.Fatalf("schema-9 fixture has no positive restored activation proof: %d", finishedAtUsec)
-	}
-	var rawTrail []byte
-	if err := db.QueryRow(`SELECT t.id FROM trails t JOIN log l ON l.kind = 'trail' AND l.record_id = t.id
-		ORDER BY l.seq DESC LIMIT 1`).Scan(&rawTrail); err != nil {
-		t.Fatalf("read schema-9 trail: %v", err)
-	}
-	trailID = hex.EncodeToString(rawTrail)
-	return finishedAtUsec, trailID
-}
-
-func TestMigrateSchema9DocumentDates(t *testing.T) {
-	fixture := schema9Fixture(t)
-	run := testRun{t: t, binary: cliBinary, store: fixture}
-	wantActivated, _ := schema9RestoredActivationProof(t, fixture)
-
-	tables := []string{"item_changes", "log", "notes", "note_citations", "trails", "request_admissions", "request_outcomes"}
-	legacyColumns := map[string][]string{"log": {"seq", "kind", "record_id", "source_id", "leaf_hash"}}
-	before := make(map[string]struct {
-		count  int
-		digest string
-	})
-	for _, table := range tables {
-		count, digest := tableDigest(t, fixture, table, legacyColumns[table]...)
-		before[table] = struct {
-			count  int
-			digest string
-		}{count, digest}
-	}
-
-	_, migrated := run.run(false, "migrate", "--offline")
-	if migrated["schema"] != float64(12) {
-		t.Fatalf("migrate = %v, want schema 12", migrated)
-	}
-	run.run(false, "verify")
-
-	for _, table := range tables {
-		count, digest := tableDigest(t, fixture, table, legacyColumns[table]...)
-		want := before[table]
-		if count != want.count || digest != want.digest {
-			t.Fatalf("%s changed across migration: %d rows %s -> %d rows %s", table, want.count, want.digest, count, digest)
-		}
-	}
-
-	_, unknownFull := run.run(false, "query", "--full", "--source", "fixture-docs", "unknown")
-	if _, present := documentPassage(t, unknownFull)["activated_at_usec"]; present {
-		t.Fatalf("offline schema-9 document gained an unproven activation time: %v", unknownFull)
-	}
-	raw, _ := run.run(false, "query", "--source", "fixture-docs", "unknown")
-	if _, present := compactDocument(t, raw)["date"]; present {
-		t.Fatalf("offline schema-9 document gained a compact date: %s", raw)
-	}
-
-	_, servedFull := run.run(false, "query", "--full", "--source", "fixture-docs", "restored")
-	if got := documentActivation(t, servedFull); got != wantActivated {
-		t.Fatalf("restored schema-9 activation = %d, want proven outcome time %d", got, wantActivated)
-	}
-	raw, _ = run.run(false, "query", "--source", "fixture-docs", "restored")
-	passage := compactDocument(t, raw)
-	wantDate := time.UnixMicro(wantActivated).Local().Format(time.DateOnly)
-	if passage["path"] != "docs/served" || passage["kind"] != "document" || passage["date"] != wantDate {
-		t.Fatalf("migrated compact document passage = %v, want path docs/served kind document date %q", passage, wantDate)
-	}
-}
-
 func TestVerifyDocumentActivationEvidence(t *testing.T) {
 	run, _ := setup(t)
 	const source = "tamper-docs"
@@ -338,11 +212,16 @@ func TestVerifyDocumentActivationEvidence(t *testing.T) {
 		t.Fatalf("verify --log accepted an earlier activation pointer: %q", stderr)
 	}
 
-	rawExec(t, run.store, fmt.Sprintf(`UPDATE local_items SET activation_seq = NULL WHERE item_id = %q`, item))
+	var restoredAt int64
+	if err := db.QueryRow(`SELECT activated_at_usec FROM local_items WHERE item_id = ?`, item).Scan(&restoredAt); err != nil {
+		t.Fatal(err)
+	}
+	// The schema refuses a time without its pointer, so the pointer is lost together with its time.
+	rawExec(t, run.store, fmt.Sprintf(`UPDATE local_items SET activation_seq = NULL, activated_at_usec = NULL WHERE item_id = %q`, item))
 	if stderr, _ := run.run(true, "verify", "--log"); !strings.Contains(stderr, "integrity") {
 		t.Fatalf("verify --log accepted a lost activation pointer: %q", stderr)
 	}
-	rawExec(t, run.store, fmt.Sprintf(`UPDATE local_items SET activation_seq = %d WHERE item_id = %q`, restored, item))
+	rawExec(t, run.store, fmt.Sprintf(`UPDATE local_items SET activation_seq = %d, activated_at_usec = %d WHERE item_id = %q`, restored, restoredAt, item))
 	run.run(false, "verify", "--log")
 
 	rawExec(t, run.store, fmt.Sprintf(`UPDATE item_changes SET record_json = CAST(json_set(CAST(record_json AS TEXT),

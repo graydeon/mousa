@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 )
 
@@ -10,7 +9,7 @@ func TestCollectionPersistentScope(t *testing.T) {
 	run, _ := setup(t)
 	jsonlSync(t, run, "first", record("a", "harbor pilot")+"\n")
 	jsonlSync(t, run, "second", record("b", "harbor pilot")+"\n")
-	run.run(false, "access", "--source", "second", "deny")
+	run.run(false, "withdraw", "--source", "second")
 	run.run(true, "query", "--collection", "fleet", "harbor")
 	run.run(false, "collection", "create", "fleet")
 	_, empty := run.run(false, "query", "--full", "--collection", "fleet", "harbor")
@@ -43,25 +42,23 @@ func TestCollectionPersistentScope(t *testing.T) {
 	}
 }
 
-func TestVerifyRefusesMissingScopedIndexRow(t *testing.T) {
+func TestVerifyRefusesMissingLexicalRow(t *testing.T) {
 	run, _ := setup(t)
 	jsonlSync(t, run, "alpha", record("a", "harbor pilot")+"\n")
 	run.run(false, "verify")
-	rawExec(t, run.store, `DELETE FROM lexical_scope_1 WHERE rowid = 1`)
-	err, _ := run.run(true, "verify")
-	if !strings.Contains(err, "shard text is missing") {
-		t.Fatalf("missing shard row not reported: %s", err)
+	rawExec(t, run.store, `DELETE FROM segment_lexical_rows`)
+	if err, _ := run.run(true, "verify"); err == "" {
+		t.Fatal("verify accepted a segment with no lexical row")
 	}
 }
 
-func TestDeniedCorpusDoesNotShiftScores(t *testing.T) {
+func TestWithdrawnCorpusDoesNotShiftScores(t *testing.T) {
 	run, _ := setup(t)
 	jsonlSync(t, run, "first", record("one", "harbor pilot weather")+"\n"+record("two", "harbor pilot tides")+"\n")
-	run.runInput(record("old", "harbor harbor")+"\n", false, "sync", "--source", "second")
-	run.run(false, "access", "--source", "second", "deny")
 	args := []string{"query", "--full", "--source", "first", "--source", "second", "harbor pilot"}
 	_, before := run.run(false, args...)
 	run.runInput(record("old", "harbor pilot pilot pilot")+"\n"+record("new", "tides tides")+"\n", false, "sync", "--source", "second")
+	run.run(false, "withdraw", "--source", "second")
 	_, after := run.run(false, args...)
 	passageJSON := func(report map[string]any) string {
 		t.Helper()
@@ -72,6 +69,6 @@ func TestDeniedCorpusDoesNotShiftScores(t *testing.T) {
 		return string(data)
 	}
 	if len(hits(before)) != 2 || passageJSON(before) != passageJSON(after) {
-		t.Fatalf("denied corpus changed the released passages: before=%v after=%v", before, after)
+		t.Fatalf("withdrawn corpus changed the released passages: before=%v after=%v", before, after)
 	}
 }

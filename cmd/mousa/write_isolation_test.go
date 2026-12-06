@@ -11,7 +11,6 @@ import (
 
 func TestServedSharedNotesAttribution(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "notes", "--create", "allow")
 	run.run(false, "collection", "create", "field-notes")
 	run.run(false, "collection", "add", "--source", "notes", "field-notes")
 
@@ -25,7 +24,6 @@ func TestServedSharedNotesAttribution(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	seedTestGrants(t, run.store, configPath)
 	daemon := startDaemon(t, run.store, configPath)
 	noteURL := daemon.url + "/v1/notes"
 
