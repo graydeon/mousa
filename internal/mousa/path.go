@@ -66,7 +66,7 @@ func encodePathMove(move PathMove) ([]byte, error) {
 	if err := move.validate(); err != nil {
 		return nil, err
 	}
-	return canonicalTrailJSON(move)
+	return canonicalLogJSON(move)
 }
 
 // DecodePathMove accepts only the exact canonical bytes of a valid move.

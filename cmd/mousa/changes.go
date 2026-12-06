@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"net/url"
 	"strconv"
 
 	"github.com/graydeon/mousa/internal/mousa"
@@ -47,58 +46,31 @@ func changesCommand(ctx context.Context, path string, args []string) error {
 	return emit(page)
 }
 
-func recheckCommand(ctx context.Context, path string, client *nativeClient, args []string) error {
+func recheckCommand(ctx context.Context, path string, args []string) error {
 	flags := newCommandFlags("recheck")
-	trail := flags.Bool("trail", false, "recheck a trail rather than a note")
-	text := flags.Bool("text", false, "release each packed segment's text when available; requires --trail")
 	source := flags.String("source", "", "external source ID of a note")
-	positional, err := parseQueryFlags(flags, args)
-	why := commandWhy(flags)
-	if err != nil {
+	if err := flags.Parse(args); err != nil {
 		return usageError{err.Error()}
 	}
-	if len(positional) != 1 || (*trail == (*source != "")) || (*text && !*trail) {
-		return usageError{"recheck requires --trail TRAIL_ID [--text] or --source SOURCE_ID NOTE_ID"}
+	if len(flags.Args()) != 1 || *source == "" {
+		return usageError{"recheck requires --source SOURCE_ID NOTE_ID"}
 	}
-	id, err := mousa.ParseSHA256(positional[0])
+	id, err := mousa.ParseSHA256(flags.Arg(0))
 	if err != nil || id == (mousa.SHA256{}) {
 		return usageError{"recheck requires a nonzero lowercase SHA-256 ID"}
 	}
-	if client != nil {
-		if !*trail || !*text {
-			return usageError{"a served store supports only recheck --trail TRAIL_ID --text"}
-		}
-		route := "/v1/recheck/" + id.String()
-		if why != "" {
-			route += "?why=" + url.QueryEscape(why)
-		}
-		result, err := client.get(ctx, route)
-		if err != nil {
-			return err
-		}
-		return emitRawResult(result)
+	record, err := streamSource(*source)
+	if err != nil {
+		return err
 	}
 	store, err := sqlite.OpenReadOnly(ctx, path)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-	var result sqlite.RecheckResult
-	switch {
-	case *trail && *text:
-		result, err = store.RecheckTrailText(ctx, mousa.SourceTrailID(id), "")
-	case *trail:
-		result, err = store.RecheckTrail(ctx, mousa.SourceTrailID(id))
-	default:
-		record, sourceErr := streamSource(*source)
-		if sourceErr != nil {
-			return sourceErr
-		}
-		result, err = store.RecheckNote(ctx, record.ID, id)
-	}
+	result, err := store.RecheckNote(ctx, record.ID, id)
 	if err != nil {
 		return err
 	}
-	logReads(store.Path(), directAgent(), why, result.ReadItems)
 	return emit(result)
 }

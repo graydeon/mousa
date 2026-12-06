@@ -38,11 +38,9 @@ const logRecordSQL = logRecordColumns + logRecordFrom
 
 const logRecordColumns = `SELECT l.seq, l.kind, l.record_id, l.source_id, l.leaf_hash,
   CASE l.kind
-    WHEN 'request_admission' THEN (SELECT record_json FROM request_admissions WHERE id = l.record_id)
-    WHEN 'request_outcome' THEN (SELECT record_json FROM request_outcomes WHERE id = l.record_id)
     WHEN 'grant' THEN (SELECT record_json FROM grant_events WHERE id = l.record_id)
     WHEN 'collection_member' THEN (SELECT record_json FROM collection_member_events WHERE id = l.record_id)
-    ELSE coalesce(r.record_json, a.record_json, i.record_json, w.record_json, n.record_json, t.record_json, p.record_json, h.record_json)
+    ELSE coalesce(r.record_json, a.record_json, i.record_json, w.record_json, n.record_json, p.record_json, h.record_json)
   END,
   coalesce(r.source_id, a.source_id, i.source_id, w.source_id, n.source_id, p.source_id, h.source_id)`
 
@@ -53,7 +51,6 @@ LEFT JOIN access_events a ON l.kind = 'access_event' AND a.id = l.record_id
 LEFT JOIN item_changes i ON l.kind = 'item_change' AND i.id = l.record_id
 LEFT JOIN source_withdrawals w ON l.kind = 'source_withdrawal' AND w.id = l.record_id
 LEFT JOIN notes n ON l.kind = 'note' AND n.id = l.record_id
-LEFT JOIN trails t ON l.kind = 'trail' AND t.id = l.record_id
 LEFT JOIN path_moves p ON l.kind = 'path_move' AND p.id = l.record_id
 LEFT JOIN source_history_events h ON l.kind = 'source_history' AND h.id = l.record_id AND h.seq = l.seq`
 
@@ -88,7 +85,6 @@ func verifyLog(ctx context.Context, db *sql.DB, histories pathHistories) (map[st
 	accessTimes := make(map[mousa.SourceID]int64)
 	members := make(map[collectionMember]bool)
 	itemHeads := make(map[localItemKey]localItemHead)
-	var lastChange mousa.ItemChange
 	var want int64 = 1
 	for rows.Next() {
 		var seq int64
@@ -99,6 +95,10 @@ func verifyLog(ctx context.Context, db *sql.DB, histories pathHistories) (map[st
 		}
 		if seq != want {
 			return nil, integrity("verify log", fmt.Sprintf("sequence has a gap: found %d, want %d", seq, want))
+		}
+		want++
+		if kind == "trail" || kind == mousa.LogKindRequestAdmission || kind == mousa.LogKindRequestOutcome {
+			continue
 		}
 		if err := checkLeaf(kind, sourceID, leaf, record, recordSource); err != nil {
 			return nil, integrity("verify log", fmt.Sprintf("seq %d: %v", seq, err))
@@ -144,7 +144,19 @@ func verifyLog(ctx context.Context, db *sql.DB, histories pathHistories) (map[st
 			if err := histories.applyItemChange(change); err != nil {
 				return nil, err
 			}
-			lastChange = change
+			if change.Schema == mousa.ItemChangeSchemaV1 && change.Current != nil {
+				admission, outcome, err := readLegacyActivationOutcome(ctx, tx, change.Seq+1)
+				switch {
+				case IsCode(err, CodeNotFound):
+				case err != nil:
+					return nil, err
+				case legacyActivationTime(change, admission, outcome) != 0:
+					key := localItemKey{change.SourceID, change.ItemID}
+					head := itemHeads[key]
+					head.activationSeq = change.Seq
+					itemHeads[key] = head
+				}
+			}
 		}
 		if kind == mousa.LogKindPathMove {
 			move, err := decodePathMoveLeaf(uint64(seq), kind, recordID, sourceID, leaf, record, recordSource)
@@ -160,39 +172,7 @@ func verifyLog(ctx context.Context, db *sql.DB, histories pathHistories) (map[st
 				return nil, integrity("verify log", fmt.Sprintf("seq %d: %v", seq, err))
 			}
 		}
-		if kind == mousa.LogKindRequestAdmission {
-			admission, err := mousa.DecodeRequestAdmission(record)
-			if err != nil {
-				return nil, integrity("verify log", fmt.Sprintf("seq %d: %v", seq, err))
-			}
-			if !bytes.Equal(requestRecordID(admission.RequestID), recordID) {
-				return nil, integrity("verify log", fmt.Sprintf("seq %d: admission leaf id disagrees with its request", seq))
-			}
-		}
-		if kind == mousa.LogKindRequestOutcome {
-			outcome, err := mousa.DecodeRequestOutcome(record)
-			if err != nil {
-				return nil, integrity("verify log", fmt.Sprintf("seq %d: %v", seq, err))
-			}
-			if outcome.Seq != uint64(seq) || !bytes.Equal(requestRecordID(outcome.RequestID), recordID) {
-				return nil, integrity("verify log", fmt.Sprintf("seq %d: outcome leaf disagrees with its request or sequence", seq))
-			}
-			admission, err := checkRequestOutcomeAdmission(ctx, tx, outcome)
-			if err != nil {
-				return nil, integrity("verify log", fmt.Sprintf("seq %d: %v", seq, err))
-			}
-			if _, err := requestEvidenceSummary(ctx, tx, admission, outcome, seq); err != nil {
-				return nil, err
-			}
-			if legacyActivationTime(lastChange, admission, outcome) != 0 {
-				key := localItemKey{lastChange.SourceID, lastChange.ItemID}
-				head := itemHeads[key]
-				head.activationSeq = lastChange.Seq
-				itemHeads[key] = head
-			}
-		}
 		counts[kind]++
-		want++
 	}
 	if err := rows.Err(); err != nil {
 		return nil, startupError("scan log", err)

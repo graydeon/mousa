@@ -10,8 +10,6 @@ import (
 	"runtime"
 
 	modernsqlite "modernc.org/sqlite"
-
-	"github.com/graydeon/mousa/internal/mousa"
 )
 
 // Activity is write-attribution metadata kept outside canonical records.
@@ -33,11 +31,6 @@ type Store struct {
 	// Scoped copies of Store let item writers join the owning transaction.
 	writeConn *sql.Conn
 	noteWrite bool
-	// observe reports stage observations for one served request; nil for
-	// direct store use.
-	observe func(mousa.StageObservation)
-	// stage is the request stage file, when one exists (request_stage.go).
-	stage *requestStage
 }
 
 // Open opens or creates a writable canonical record store.
@@ -74,12 +67,7 @@ func open(ctx context.Context, path string, readOnly bool) (*Store, error) {
 			_ = db.Close()
 			return nil, err
 		}
-		store := &Store{db: db, readOnly: true, path: absolute}
-		if err := openStage(ctx, store); err != nil {
-			_ = db.Close()
-			return nil, err
-		}
-		return store, nil
+		return &Store{db: db, readOnly: true, path: absolute}, nil
 	}
 	// A writable connection switches the file to WAL, so identity is checked read-only first
 	// and a store this binary refuses is never modified.
@@ -100,13 +88,7 @@ func open(ctx context.Context, path string, readOnly bool) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	store := &Store{db: db, reads: reads, path: absolute}
-	if err := openStage(ctx, store); err != nil {
-		_ = reads.Close()
-		_ = db.Close()
-		return nil, err
-	}
-	return store, nil
+	return &Store{db: db, reads: reads, path: absolute}, nil
 }
 
 // reader is the pool that serves read-only query snapshots.
@@ -218,9 +200,8 @@ func (store *Store) Close() error {
 	if store == nil || store.db == nil {
 		return nil
 	}
-	err := store.closeStage()
 	if store.reads != nil {
-		err = errors.Join(err, store.reads.Close())
+		return errors.Join(store.reads.Close(), store.db.Close())
 	}
-	return errors.Join(err, store.db.Close())
+	return store.db.Close()
 }

@@ -28,10 +28,6 @@ func (store *Store) Backup(ctx context.Context, destination string) error {
 	if store.readOnly {
 		return wrap(CodeReadOnly, "backup", errors.New("store is read-only"))
 	}
-	// Answers already released are in the backup: fold them first.
-	if err := store.foldPending(ctx); err != nil {
-		return err
-	}
 	absolute, err := filepath.Abs(destination)
 	if err != nil {
 		return wrap(CodeInternal, "backup", err)
@@ -51,7 +47,7 @@ func (store *Store) Backup(ctx context.Context, destination string) error {
 	if err != nil {
 		return wrap(CodeIntegrity, "verify backup", err)
 	}
-	if _, err := verifyStore(ctx, backup.db, false, true); err != nil {
+	if err := verifyStore(ctx, backup.db, false, true); err != nil {
 		_ = backup.Close()
 		return wrap(CodeIntegrity, "verify backup", err)
 	}

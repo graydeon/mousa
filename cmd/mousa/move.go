@@ -126,7 +126,7 @@ func moveCommand(ctx context.Context, storePath string, client *nativeClient, ar
 	}
 	defer store.Close()
 	store = store.WithActivity(directActivity(commandWhy(flags)))
-	entries, err := store.Move(ctx, source.ID, selector, accessActor, nil)
+	entries, err := store.Move(ctx, source.ID, selector, accessActor, false)
 	if err != nil {
 		return err
 	}

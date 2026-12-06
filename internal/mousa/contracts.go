@@ -706,3 +706,7 @@ func validationErrorForField(err error, field string) error {
 	}
 	return newValidationError(field, validationErr.Code, validationErr.Message, validationErr.cause)
 }
+func canonicalLogJSON(value any) ([]byte, error) {
+	data, err := encodeJSONContract(value, "canonical log record")
+	return bytes.TrimSuffix(data, []byte("\n")), err
+}

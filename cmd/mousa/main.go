@@ -71,7 +71,7 @@ func main() {
 		case "verify":
 			fmt.Fprintln(os.Stderr, "mousa: verify runs locally with -store")
 			os.Exit(2)
-		case "query", "remember", "sync", "move", "recheck":
+		case "query", "remember", "sync", "move":
 			var clientErr error
 			client, clientErr = newNativeClient(*endpoint, config)
 			if clientErr != nil {
@@ -91,8 +91,6 @@ func main() {
 		err = statusCommand(ctx, *storePath, rest)
 	case "query":
 		err = queryCommand(ctx, *storePath, client, rest)
-	case "trail":
-		err = trailCommand(ctx, *storePath, rest)
 	case "verify":
 		err = verifyCommand(ctx, *storePath, rest)
 	case "migrate":
@@ -104,7 +102,7 @@ func main() {
 	case "changes":
 		err = changesCommand(ctx, *storePath, rest)
 	case "recheck":
-		err = recheckCommand(ctx, *storePath, client, rest)
+		err = recheckCommand(ctx, *storePath, rest)
 	case "access":
 		err = accessCommand(ctx, *storePath, rest)
 	case "remember":
@@ -139,7 +137,6 @@ func usage() {
        mousa version
        mousa [-endpoint <url>] query|remember|sync|move --source <id>
        mousa [-endpoint <url>] sync <dir>
-       mousa [-endpoint <url>] recheck --trail TRAIL_ID --text
        mousa -store <path> agent add <name> --config <file>
 
 commands:
@@ -153,19 +150,12 @@ commands:
                             manage a named set of sources; add/remove take --source ID NAME
   changes --since SEQ [--activity|--source ID|--collection NAME]
                             read new events for allowed sources, or owner write activity
-  recheck --trail TRAIL_ID [--text]
-                            check whether a trail's released evidence is still
-                            current; --text also releases each packed segment's
-                            text when available, and is the only served form
   recheck --source ID NOTE_ID
-                            check a durable note's current citation status
+                            check a durable note and show its citation IDs
   status <dir>                report the source's ingest state (JSON)
   status --source <id>        report a JSONL-synced source's ingest state (JSON)
-  trail <trail-id>            inspect one recorded query trail, never text (JSON)
-  trail list [--source ID] [--segment ID] [--since SEQ]
-                            list owner-visible trail metadata in log order (JSONL)
-  verify [--log | --trail <trail-id> | --stdin]
-                            verify the store, log, or named trails locally, without an endpoint (JSON)
+  verify [--log]
+                            verify the store or append-only log locally, without an endpoint (JSON)
   migrate [--principals FILE | --offline]
                             upgrade a schema-7 through schema-11 store in place;
                             pass the principal file to preserve served grants
@@ -179,8 +169,8 @@ commands:
                             segment text; grants no access
   remember --source <id> [text]
                             store one durable note; exact stdin text when no
-                            argument is given; --from TRAIL[:SEG,SEG] cites a
-                            query trail, repeatable; --path places a new note
+                            argument is given; --from ITEM_ID cites an item,
+                            repeatable; --path places a new note
                             (default unsorted); --supersedes NOTE_ID marks a
                             replaced note, repeatable
   notes export --source <id>
@@ -189,7 +179,7 @@ commands:
                             import exported notes or portable memory JSONL from stdin
   withdraw <dir>             withdraw a directory source from retrieval (JSON)
   withdraw --source <id>     withdraw a JSONL source from retrieval (JSON)
-  serve --config <file> [--listen 127.0.0.1:PORT] [--open-monitor]
+  serve --config <file> [--listen 127.0.0.1:PORT]
                             own the store and serve it on loopback HTTP;
                             query, remember, sync --source and sync <dir> also
                             run against a served store named by -endpoint,
@@ -207,8 +197,8 @@ client configuration ($MOUSA_CONFIG, else <user config dir>/mousa/client.json):
   array whose output is the token); {harness} in either expands to MOUSA_HARNESS
 
 query options (before positional arguments):
-  default                    one-line JSON with trail ID and passages
-  --full                     show the full trail and passage metadata
+  default                    one-line JSON with passages
+  --full                     show passage metadata
   --budget-bytes <positive>  released UTF-8 text bytes; default 8192, not model tokens
   --limit <1-200>            lexical candidate limit; zero uses the default 200
   --mode lexical             query mode; only lexical is available
@@ -438,10 +428,7 @@ func applyItem(ctx context.Context, store *sqlite.Store, source mousa.Source, in
 		if input.Path != nil {
 			return "", usageError{"a deleted item cannot name a path"}
 		}
-		finishIndex := store.StartStage(mousa.StageIndex)
-		action, err := store.DeleteLocalItem(ctx, source.ID, input.ID)
-		finishIndex(err)
-		return action, err
+		return store.DeleteLocalItem(ctx, source.ID, input.ID)
 	}
 	if input.Path != nil && !mousa.ValidPath(*input.Path) {
 		return "", usageError{"path must be lowercase segments of letters, digits, '.', '_' and '-' joined by single slashes"}
@@ -464,8 +451,6 @@ func applyItem(ctx context.Context, store *sqlite.Store, source mousa.Source, in
 	if err == nil && current.Active && current.SegmentationPolicy == segmentPolicy && current.Artifact.ContentSHA256 == digest && current.Artifact.ByteLength == uint64(len(input.Content)) {
 		// An unchanged item performs no representation or index work; an
 		// explicit path still moves it without touching the revision.
-		store.ObserveMarker(mousa.StageRepresent, mousa.StagePhaseSkip, 0)
-		store.ObserveMarker(mousa.StageIndex, mousa.StagePhaseSkip, 0)
 		if input.Path != nil && *input.Path != current.Path {
 			moved, err := store.SetDocumentPath(ctx, source.ID, input.ID, *input.Path, input.Actor)
 			if err != nil {
@@ -522,14 +507,11 @@ func ingestRevision(ctx context.Context, store *sqlite.Store, source mousa.Sourc
 		Schema: mousa.ArtifactSchema, ID: artifactID, ObservationID: observationID, ArtifactKey: segmentKeyPrefix,
 		MediaType: mousa.UTF8TextMediaType, ContentSHA256: digest, ByteLength: uint64(len(input.Content)),
 	}
-	finishRepresent := store.StartStage(mousa.StageRepresent)
 	representation, normalized, err := mousa.NormalizeUTF8TextWithPolicy(artifact, input.Content, segmentPolicy)
 	if err != nil {
-		finishRepresent(err)
 		return "", err
 	}
 	segments, err := mousa.SegmentUTF8Text(representation, normalized)
-	finishRepresent(err)
 	if err != nil {
 		return "", err
 	}
@@ -553,10 +535,7 @@ func ingestRevision(ctx context.Context, store *sqlite.Store, source mousa.Sourc
 			return "", err
 		}
 	}
-	finishIndex := store.StartStage(mousa.StageIndex)
-	action, err := store.ActivateLocalItem(ctx, source.ID, input.ID, representation.ID, normalized, input.Path, input.Actor)
-	finishIndex(err)
-	return action, err
+	return store.ActivateLocalItem(ctx, source.ID, input.ID, representation.ID, normalized, input.Path, input.Actor)
 }
 
 // The result is machine-readable and reports every action. One struct serves

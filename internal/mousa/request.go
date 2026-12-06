@@ -237,25 +237,6 @@ func (outcome RequestOutcome) Validate() error {
 	return outcome.Evidence.validate()
 }
 
-// RequestTrailState derives the outcome pairing of a stored query trail: a
-// scope whose named sources all resolve denied is a denied outcome; every
-// other stored trail commits.
-func RequestTrailState(trail Trail) (RequestState, RequestErrorCode) {
-	if len(trail.Sources) > 0 {
-		denied := true
-		for _, source := range trail.Sources {
-			if source.Outcome != "deny" {
-				denied = false
-				break
-			}
-		}
-		if denied {
-			return RequestStateDenied, RequestErrorSourceDenied
-		}
-	}
-	return RequestStateCommitted, ""
-}
-
 // CheckRequestOutcomePair verifies an outcome belongs to its admission: the
 // request id, actor constraint, and the operation-appropriate evidence.
 func CheckRequestOutcomePair(admission RequestAdmission, outcome RequestOutcome) error {
@@ -338,7 +319,7 @@ func EncodeRequestAdmission(admission RequestAdmission) ([]byte, error) {
 	if err := admission.Validate(); err != nil {
 		return nil, err
 	}
-	return canonicalTrailJSON(admission)
+	return canonicalLogJSON(admission)
 }
 
 func DecodeRequestAdmission(data []byte) (RequestAdmission, error) {
@@ -363,7 +344,7 @@ func EncodeRequestOutcome(outcome RequestOutcome) ([]byte, error) {
 	if err := outcome.Validate(); err != nil {
 		return nil, err
 	}
-	return canonicalTrailJSON(outcome)
+	return canonicalLogJSON(outcome)
 }
 
 func DecodeRequestOutcome(data []byte) (RequestOutcome, error) {

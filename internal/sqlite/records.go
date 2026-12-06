@@ -549,15 +549,8 @@ func (store *Store) writeImmediateAttempts(ctx context.Context, op string, attem
 	if store.writeConn != nil {
 		return write(store.writeConn)
 	}
-	if err := store.drainStage(ctx, op); err != nil {
-		return err
-	}
-	// The queue stage measures writer acquisition: connection wait plus the
-	// BEGIN IMMEDIATE retry loop. Only observed request stores report it.
-	finishQueue := store.StartStage(mousa.StageQueue)
 	conn, err := store.db.Conn(ctx)
 	if err != nil {
-		finishQueue(err)
 		return classify(op, err)
 	}
 	defer conn.Close()
@@ -569,22 +562,17 @@ func (store *Store) writeImmediateAttempts(ctx context.Context, op string, attem
 			break
 		}
 		if ctx.Err() != nil {
-			finishQueue(ctx.Err())
 			return classify(op, ctx.Err())
 		}
 		if attempt == attempts || !sqlitePrimaryCodeIs(err, 5) { // SQLITE_BUSY
-			finishQueue(err)
 			return classify(op, err)
 		}
-		store.ObserveMarker(mousa.StageQueue, mousa.StagePhaseRetry, attempt+1)
 		select {
 		case <-ctx.Done():
-			finishQueue(ctx.Err())
 			return classify(op, ctx.Err())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	finishQueue(nil)
 	committed := false
 	defer func() {
 		if !committed {
@@ -594,23 +582,13 @@ func (store *Store) writeImmediateAttempts(ctx context.Context, op string, attem
 	if err := ctx.Err(); err != nil {
 		return classify(op, err)
 	}
-	// Staged requests reach the log ahead of this write, so every canonical
-	// write sees the admissions and trails it may depend on.
-	folded, err := store.foldStage(ctx, conn)
-	if err != nil {
-		return err
-	}
 	if err := write(conn); err != nil {
 		return err
 	}
-	finishCommit := store.StartStage(mousa.StageCommit)
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		finishCommit(err)
 		return classify(op, err)
 	}
-	finishCommit(nil)
 	committed = true
-	store.dropFolded(folded)
 	return nil
 }
 

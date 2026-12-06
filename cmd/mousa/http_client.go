@@ -78,26 +78,20 @@ func newNativeClient(endpoint string, config clientConfig) (*nativeClient, error
 	}, nil
 }
 
-// nativeRequestError is a stable endpoint failure: the service's code and the
-// request ID it assigned, never raw transport or credential detail.
+// nativeRequestError is a stable endpoint failure code, never raw transport
+// or credential detail.
 type nativeRequestError struct {
-	code      string
-	requestID string
+	code string
 }
 
-func (e *nativeRequestError) Error() string {
-	if e.requestID == "" {
-		return e.code
-	}
-	return fmt.Sprintf("%s (request %s)", e.code, e.requestID)
-}
+func (e *nativeRequestError) Error() string { return e.code }
 
 // nativeReplyCodes is the closed set of service codes the client echoes.
 // Anything else is scrubbed to endpoint_error.
 var nativeReplyCodes = map[string]bool{
 	"unauthorized": true, "source_denied": true, "forbidden": true, "not_found": true,
 	"invalid_request": true, "too_large": true, "conflict": true, "busy": true,
-	"canceled": true, "coverage_unavailable": true, "internal": true,
+	"canceled": true, "internal": true,
 }
 
 // send issues one request and returns the envelope's raw result. A transport
@@ -138,15 +132,12 @@ func (c *nativeClient) send(ctx context.Context, method, route string, request a
 	if err := json.Unmarshal(data, &reply); err != nil {
 		return nil, errors.New("endpoint returned an unreadable reply" + suffix)
 	}
-	if !mousa.ValidRequestID(reply.RequestID) {
-		reply.RequestID = ""
-	}
 	if reply.Error != nil || response.StatusCode != http.StatusOK {
 		code := "endpoint_error"
 		if reply.Error != nil && nativeReplyCodes[reply.Error.Code] {
 			code = reply.Error.Code
 		}
-		return nil, &nativeRequestError{code: code, requestID: reply.RequestID}
+		return nil, &nativeRequestError{code: code}
 	}
 	return reply.Result, nil
 }

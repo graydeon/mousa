@@ -185,14 +185,14 @@ func createSchema(ctx context.Context, db *sql.DB) error {
 }
 
 // verifyStore checks a store whose identity checkStoreIdentity accepted.
-func verifyStore(ctx context.Context, db *sql.DB, requireWAL bool, readOnly bool) (TrailVerificationLimits, error) {
+func verifyStore(ctx context.Context, db *sql.DB, requireWAL bool, readOnly bool) error {
 	objects, err := schemaObjects(ctx, db)
 	if err != nil {
-		return TrailVerificationLimits{}, startupError("verify database", err)
+		return startupError("verify database", err)
 	}
 	scopes, err := lexicalScopes(ctx, db, nil)
 	if err != nil {
-		return TrailVerificationLimits{}, err
+		return err
 	}
 	expected := slices.Clone(requiredObjects)
 	for _, scope := range scopes {
@@ -201,70 +201,66 @@ func verifyStore(ctx context.Context, db *sql.DB, requireWAL bool, readOnly bool
 		}
 	}
 	if !equalStringSets(objects, expected) {
-		return TrailVerificationLimits{}, integrity("verify database", fmt.Sprintf("schema objects are %v, want %v", objects, expected))
+		return integrity("verify database", fmt.Sprintf("schema objects are %v, want %v", objects, expected))
 	}
 
 	var quickCheck string
 	if err := db.QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&quickCheck); err != nil {
-		return TrailVerificationLimits{}, startupError("quick check", err)
+		return startupError("quick check", err)
 	}
 	if quickCheck != "ok" {
-		return TrailVerificationLimits{}, integrity("quick check", quickCheck)
+		return integrity("quick check", quickCheck)
 	}
 	foreignRows, err := db.QueryContext(ctx, `PRAGMA foreign_key_check`)
 	if err != nil {
-		return TrailVerificationLimits{}, startupError("foreign key check", err)
+		return startupError("foreign key check", err)
 	}
 	if foreignRows.Next() {
 		foreignRows.Close()
-		return TrailVerificationLimits{}, integrity("foreign key check", "foreign-key violation")
+		return integrity("foreign key check", "foreign-key violation")
 	}
 	if err := foreignRows.Err(); err != nil {
-		return TrailVerificationLimits{}, startupError("foreign key check", err)
+		return startupError("foreign key check", err)
 	}
 	if err := foreignRows.Close(); err != nil {
-		return TrailVerificationLimits{}, startupError("foreign key check", err)
+		return startupError("foreign key check", err)
 	}
 	if err := verifyPragmas(ctx, db, requireWAL); err != nil {
-		return TrailVerificationLimits{}, err
+		return err
 	}
 	if err := verifyCanonicalRecords(ctx, db); err != nil {
-		return TrailVerificationLimits{}, err
+		return err
 	}
 	if err := verifyIngestRecords(ctx, db); err != nil {
-		return TrailVerificationLimits{}, err
+		return err
 	}
 	histories := pathHistories{}
 	if _, err := verifyLog(ctx, db, histories); err != nil {
-		return TrailVerificationLimits{}, err
+		return err
 	}
 	if err := verifyLexicalRecords(ctx, db); err != nil {
-		return TrailVerificationLimits{}, err
+		return err
 	}
 	if err := verifyScopedLexical(ctx, db, scopes, readOnly); err != nil {
-		return TrailVerificationLimits{}, err
+		return err
 	}
 	if _, err := readCollections(ctx, db, ""); err != nil {
-		return TrailVerificationLimits{}, err
+		return err
 	}
 	// The FTS5 integrity-check command is an INSERT, so it needs a writable
 	// connection; read-only verification keeps the content-level checks above.
 	if !readOnly {
 		if err := checkLexicalIndexIntegrity(ctx, db); err != nil {
-			return TrailVerificationLimits{}, err
+			return err
 		}
 	}
-	limits, err := verifyQueryTrails(ctx, db, histories)
-	if err != nil {
-		return TrailVerificationLimits{}, err
-	}
 	if err := verifySegmentHistory(ctx, db); err != nil {
-		return TrailVerificationLimits{}, err
+		return err
 	}
 	if err := verifyLocalItemRecords(ctx, db); err != nil {
-		return TrailVerificationLimits{}, err
+		return err
 	}
-	return limits, nil
+	return nil
 }
 
 func schemaObjects(ctx context.Context, db *sql.DB) ([]string, error) {
