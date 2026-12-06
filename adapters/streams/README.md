@@ -32,6 +32,7 @@ Write `bin/` as the full path to this folder. The helpers in `bin/` are short sh
 - `pve-guests HOST` reads the journal of every running Proxmox container for the window. `pve-tasks HOST` lists Proxmox tasks started in the window.
 - `file-tail HOST PATH [RUNNER...]` reads what was appended to a file since the last run, by inode and byte offset. A rotated file starts again at its beginning; lines written to the old file after the last run are lost. A line still being written when read is split in two.
 - `docker-logs` reads every running container on this machine for the window.
+- `pihole HOST [RUNNER...]` reads Pi-hole's DNS query database read-only for the window: time, client, type, domain, status (Pi-hole's numeric codes). A busy network makes tens of thousands of lines an hour, so an `ask` stream fits.
 - `loki JOB [FILTER]` and `prom QUERY STEP` ask Loki and Prometheus for the window.
 
 ## Run
