@@ -10,8 +10,6 @@ import (
 // write counts, state, source, note ID for notes and path.
 func TestStats(t *testing.T) {
 	run, _ := setup(t)
-	run.run(false, "access", "--source", "notes", "--create", "allow")
-	run.run(false, "access", "--source", "docs", "--create", "allow")
 	_, kept := run.run(false, "remember", "--source", "notes", "--path", "keep", "Kept juniper note.")
 	_, old := run.run(false, "remember", "--source", "notes", "--path", "old", "Old juniper note.")
 	run.run(false, "remember", "--source", "notes", "--supersedes", old["id"].(string), "--path", "new", "New larch note.")
