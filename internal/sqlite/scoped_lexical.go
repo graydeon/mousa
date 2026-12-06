@@ -128,9 +128,51 @@ func verifyLexicalScopes(ctx context.Context, db *sql.DB) error {
 				return lexicalStructuralError("verify lexical scope source", err)
 			}
 		}
+		if err := verifyShardContent(ctx, conn, scope); err != nil {
+			return err
+		}
 		if err := verifyLexicalScopeAncestry(ctx, conn, scope); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func verifyShardContent(ctx context.Context, q queryer, scope lexicalScope) error {
+	var invalid bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+scope.table()+` AS shard LEFT JOIN segment_lexical_rows AS r ON r.rowid = shard.rowid WHERE r.scope_id IS NOT ?)`, scope.id).Scan(&invalid); err != nil {
+		return lexicalIntegrityError(ctx, "verify lexical shard", err)
+	}
+	if invalid {
+		return integrity("verify lexical shard", "shard row is orphaned or belongs to another scope")
+	}
+	rows, err := q.QueryContext(ctx, `SELECT r.segment_id,s.representation_id,s.selector_start,s.selector_end,s.record_json,shard.text FROM segment_lexical_rows r JOIN segments s ON s.id=r.segment_id LEFT JOIN `+scope.table()+` AS shard ON shard.rowid=r.rowid WHERE r.scope_id=? ORDER BY r.rowid`, scope.id)
+	if err != nil {
+		return lexicalIntegrityError(ctx, "verify lexical shard", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, representationID, start, end, record []byte
+		var text sql.NullString
+		if err := rows.Scan(&id, &representationID, &start, &end, &record, &text); err != nil {
+			return lexicalIntegrityError(ctx, "verify lexical shard", err)
+		}
+		if !text.Valid {
+			return integrity("verify lexical shard", "relation has no shard row")
+		}
+		if len(id) != len(mousa.SegmentID{}) {
+			return integrity("verify lexical shard", "invalid Segment ID")
+		}
+		segment, err := decodeSegmentProjection(mousa.SegmentID(id), representationID, start, end, record)
+		if err != nil {
+			return err
+		}
+		if err := verifyLexicalPayload(segment, []byte(text.String), segment.ContentSHA256[:]); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return lexicalIntegrityError(ctx, "verify lexical shard", err)
 	}
 	return nil
 }

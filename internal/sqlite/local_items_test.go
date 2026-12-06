@@ -186,7 +186,7 @@ func TestLocalItemReaderSeesOneActivationSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	var text string
-	if err := tx.QueryRowContext(ctx, `SELECT text FROM segment_lexical_fts WHERE segment_lexical_fts MATCH 'oldterm OR newterm'`).Scan(&text); err != nil || text != string(oldText) {
+	if err := tx.QueryRowContext(ctx, `SELECT text FROM lexical_scope_1 WHERE lexical_scope_1 MATCH 'oldterm OR newterm'`).Scan(&text); err != nil || text != string(oldText) {
 		t.Fatalf("existing reader saw %q, %v; want old revision", text, err)
 	}
 	if err := tx.Commit(); err != nil {

@@ -35,7 +35,42 @@ func TestMigrateSchema13(t *testing.T) {
 		LEFT JOIN trails t ON t.id = c.trail_id WHERE t.id IS NULL`, &foreignNoteID)
 	noteCount, noteDigest := tableDigest(t, fixture, "notes")
 	changeCount, changeDigest := tableDigest(t, fixture, "item_changes")
-	indexCount, indexDigest := tableDigest(t, fixture, "segment_lexical_fts")
+	var globalIndexCount int
+	scan(`SELECT count(*) FROM segment_lexical_fts`, &globalIndexCount)
+	type shardDigest struct {
+		table  string
+		count  int
+		digest string
+	}
+	scopeRows, err := db.Query(`SELECT id FROM lexical_scopes ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scopeIDs []int64
+	for scopeRows.Next() {
+		var id int64
+		if err := scopeRows.Scan(&id); err != nil || id <= 0 {
+			t.Fatalf("scan lexical scope id = %d, %v", id, err)
+		}
+		scopeIDs = append(scopeIDs, id)
+	}
+	if err := scopeRows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := scopeRows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	shardsBefore := make([]shardDigest, 0, len(scopeIDs))
+	shardRows := 0
+	for _, id := range scopeIDs {
+		table := fmt.Sprintf("lexical_scope_%d", id)
+		count, digest := tableDigest(t, fixture, table, "rowid", "text")
+		shardsBefore = append(shardsBefore, shardDigest{table: table, count: count, digest: digest})
+		shardRows += count
+	}
+	if shardRows != globalIndexCount {
+		t.Fatalf("fixture shard rows = %d, want global rows %d", shardRows, globalIndexCount)
+	}
 	db.Close()
 
 	_, migrated := run.run(false, "migrate")
@@ -63,12 +98,12 @@ func TestMigrateSchema13(t *testing.T) {
 	if foreignCitations != 0 {
 		t.Fatal("migration invented a citation for a foreign trail")
 	}
-	var hidden, shards, discarded int
+	var hidden, globalObjects, discarded int
 	scan(`SELECT count(*) FROM source_ingest_state WHERE collection_state = 'withdrawn'`, &hidden)
-	scan(`SELECT count(*) FROM sqlite_schema WHERE name GLOB 'lexical_scope_[0-9]*'`, &shards)
+	scan(`SELECT count(*) FROM sqlite_schema WHERE name='segment_lexical_fts' OR name GLOB 'segment_lexical_fts_*'`, &globalObjects)
 	scan(`SELECT count(*) FROM log WHERE kind IN ('trail','request_admission','request_outcome','access_event','grant','collection_member','source_history','ingest_receipt')`, &discarded)
-	if hidden != 2 || shards != 0 || discarded != 0 {
-		t.Fatalf("schema13: withdrawn=%d (want 2), old shard objects=%d, old log entries=%d", hidden, shards, discarded)
+	if hidden != 2 || globalObjects != 0 || discarded != 0 {
+		t.Fatalf("schema13: withdrawn=%d (want 2), global lexical objects=%d, old log entries=%d", hidden, globalObjects, discarded)
 	}
 	db.Close()
 
@@ -78,10 +113,14 @@ func TestMigrateSchema13(t *testing.T) {
 	}{
 		{"notes", noteDigest, noteCount},
 		{"item_changes", changeDigest, changeCount},
-		{"segment_lexical_fts", indexDigest, indexCount},
 	} {
 		if count, digest := tableDigest(t, fixture, want.table); count != want.count || digest != want.digest {
 			t.Errorf("migration changed %s count or bytes", want.table)
+		}
+	}
+	for _, shard := range shardsBefore {
+		if count, digest := tableDigest(t, fixture, shard.table, "rowid", "text"); count != shard.count || digest != shard.digest {
+			t.Errorf("migration changed %s row IDs or text bytes", shard.table)
 		}
 	}
 	run.run(false, "verify")
@@ -135,6 +174,29 @@ func TestMigrateSchema13(t *testing.T) {
 		  json_extract(CAST(s.record_json AS TEXT), '$.external_source_id') = 'fixture-denied'`, &converted)
 	if converted != oldTail+1 || firstNew != converted+1 {
 		t.Fatalf("new log sequences are %d and %d, want %d and %d", converted, firstNew, oldTail+1, oldTail+2)
+	}
+}
+
+func TestMigrateSchema13RejectsDisagreeingShard(t *testing.T) {
+	fixture := filepath.Join(t.TempDir(), "store.sqlite")
+	copyGzipFixture(t, "schema12_fixture.sqlite.gz", fixture)
+	run := testRun{t: t, binary: cliBinary, store: fixture}
+	rawExec(t, fixture, "UPDATE lexical_scope_1 SET text = 'different' WHERE rowid = (SELECT min(rowid) FROM lexical_scope_1)")
+	stderr, _ := run.run(true, "migrate")
+	if !strings.Contains(stderr, "integrity") {
+		t.Fatalf("migration error = %q, want integrity", stderr)
+	}
+	db := openRawStore(t, fixture)
+	defer db.Close()
+	var version, globalObjects int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name = 'segment_lexical_fts'`).Scan(&globalObjects); err != nil {
+		t.Fatal(err)
+	}
+	if version != 12 || globalObjects != 1 {
+		t.Fatalf("rollback state: user_version=%d global table objects=%d, want 12 and 1", version, globalObjects)
 	}
 }
 

@@ -247,12 +247,23 @@ func dropLegacySchema(ctx context.Context, conn *sql.Conn) error {
 		return err
 	}
 	for _, scope := range scopes {
-		// The name is generated from a checked integer, not from a catalog string.
-		if _, err := conn.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS lexical_scope_%d", scope.id)); err != nil {
-			return startupError("drop obsolete lexical index", err)
+		var disagreeing bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+scope.table()+` AS shard LEFT JOIN segment_lexical_rows AS r ON r.rowid = shard.rowid WHERE r.scope_id IS NOT ?) OR EXISTS(SELECT 1 FROM segment_lexical_rows AS r LEFT JOIN `+scope.table()+` AS shard ON shard.rowid = r.rowid LEFT JOIN segment_lexical_fts AS old ON old.rowid = r.rowid WHERE r.scope_id = ? AND (shard.text IS NULL OR old.text IS NULL OR CAST(shard.text AS BLOB) <> CAST(old.text AS BLOB)))`, scope.id, scope.id).Scan(&disagreeing); err != nil {
+			return startupError("check legacy lexical shard", err)
+		}
+		if disagreeing {
+			return integrity("migrate store", "lexical shard disagrees with global index")
 		}
 	}
-	_, err = conn.ExecContext(ctx, `ALTER TABLE log RENAME TO log_old;
+	var unmapped bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM segment_lexical_fts AS old LEFT JOIN segment_lexical_rows AS r ON r.rowid = old.rowid WHERE r.rowid IS NULL)`).Scan(&unmapped); err != nil {
+		return startupError("check legacy lexical text", err)
+	}
+	if unmapped {
+		return integrity("migrate store", "global lexical text has no relation row")
+	}
+	_, err = conn.ExecContext(ctx, `DROP TABLE segment_lexical_fts;
+		ALTER TABLE log RENAME TO log_old;
 		DROP INDEX log_source_kind_seq_idx;
 		DROP INDEX log_source_seq_idx;`+logSQL+`
 		UPDATE log_migration_tail SET seq = (SELECT coalesce(max(seq), 0) FROM log_old);

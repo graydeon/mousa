@@ -43,8 +43,8 @@ func TestVerifyCorruptionMatrix(t *testing.T) {
 		{"leaves swapped", `UPDATE log SET seq = 100 WHERE seq = 1; UPDATE log SET seq = 1 WHERE seq = 2; UPDATE log SET seq = 2 WHERE seq = 100`, true},
 		{"item change bytes", `UPDATE item_changes SET record_json = X'00'`, true},
 		{"item change disagrees with active projection", `UPDATE local_items SET active = 0, activation_seq = NULL, activated_at_usec = NULL`, true},
-		{"FTS content", `UPDATE segment_lexical_fts_content SET c0 = 'different'`, false},
-		{"FTS docsize", `UPDATE segment_lexical_fts_docsize SET sz = X'0400' WHERE id = 1`, false},
+		{"FTS content", `UPDATE lexical_scope_1_content SET c0 = 'different'`, false},
+		{"FTS docsize", `UPDATE lexical_scope_1_docsize SET sz = X'04' WHERE id = 1`, false},
 		{"note projection", `UPDATE notes SET item_id = 'wrong'`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

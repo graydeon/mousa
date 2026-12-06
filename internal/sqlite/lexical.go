@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
-	"fmt"
 	"math"
 	"slices"
 	"unicode/utf8"
@@ -257,79 +256,6 @@ func putLexicalRow(ctx context.Context, conn *sql.Conn, scope lexicalScope, segm
 	return nil
 }
 
-func verifyLexicalRecords(ctx context.Context, q queryer) error {
-	var relationCount, ftsCount int
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM segment_lexical_rows`).Scan(&relationCount); err != nil {
-		return lexicalIntegrityError(ctx, "verify lexical relations", err)
-	}
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM segment_lexical_fts`).Scan(&ftsCount); err != nil {
-		return lexicalIntegrityError(ctx, "verify lexical content", err)
-	}
-	if relationCount != ftsCount {
-		return integrity("verify lexical index", fmt.Sprintf("relation count %d disagrees with FTS count %d", relationCount, ftsCount))
-	}
-	rows, err := q.QueryContext(ctx, `
-		SELECT r.rowid, r.segment_id, f.text, f.content_sha256
-		FROM segment_lexical_rows AS r
-		LEFT JOIN segment_lexical_fts AS f ON f.rowid = r.rowid
-		ORDER BY r.rowid`)
-	if err != nil {
-		return lexicalIntegrityError(ctx, "verify lexical index", err)
-	}
-	type lexicalRow struct {
-		rowID  int64
-		rawID  []byte
-		text   sql.NullString
-		digest []byte
-	}
-	stored := make([]lexicalRow, 0, relationCount)
-	for rows.Next() {
-		var row lexicalRow
-		if err := rows.Scan(&row.rowID, &row.rawID, &row.text, &row.digest); err != nil {
-			rows.Close()
-			return lexicalIntegrityError(ctx, "verify lexical index", err)
-		}
-		row.rawID = append([]byte(nil), row.rawID...)
-		row.digest = append([]byte(nil), row.digest...)
-		stored = append(stored, row)
-	}
-	if err := rows.Close(); err != nil {
-		return lexicalIntegrityError(ctx, "verify lexical index", err)
-	}
-	if len(stored) != relationCount {
-		return integrity("verify lexical index", "relation scan count disagrees")
-	}
-	for _, row := range stored {
-		if !row.text.Valid {
-			return integrity("verify lexical index", "relation has no FTS row")
-		}
-		segment, err := lexicalSegmentByRawID(ctx, q, row.rawID)
-		if err != nil {
-			return err
-		}
-		if err := verifyLexicalPayload(segment, []byte(row.text.String), row.digest); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func verifyLexicalRow(ctx context.Context, q queryer, rowID int64, segment mousa.Segment) error {
-	var rawID, digest []byte
-	var text string
-	if err := q.QueryRowContext(ctx, `
-		SELECT r.segment_id, f.text, f.content_sha256
-		FROM segment_lexical_rows AS r
-		JOIN segment_lexical_fts AS f ON f.rowid = r.rowid
-		WHERE r.rowid = ?`, rowID).Scan(&rawID, &text, &digest); err != nil {
-		return lexicalIntegrityError(ctx, "verify lexical row", err)
-	}
-	if !equalBytes(rawID, segment.ID[:]) {
-		return integrity("verify lexical row", "relation Segment ID disagrees")
-	}
-	return verifyLexicalPayload(segment, []byte(text), digest)
-}
-
 func lexicalSegmentByRawID(ctx context.Context, q queryRower, raw []byte) (mousa.Segment, error) {
 	if len(raw) != sha256.Size {
 		return mousa.Segment{}, integrity("verify lexical index", "invalid Segment ID length")
@@ -386,11 +312,23 @@ func lexicalIntegrityError(ctx context.Context, op string, err error) error {
 // special command is an INSERT, so it requires a writable connection and runs once
 // per writable open from verifyStore, not per document or per query.
 func checkLexicalIndexIntegrity(ctx context.Context, db *sql.DB) error {
-	if _, err := db.ExecContext(ctx, `INSERT INTO segment_lexical_fts(segment_lexical_fts) VALUES('integrity-check')`); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return classify("check lexical index integrity", err)
+	}
+	defer conn.Close()
+	scopes, err := lexicalScopes(ctx, conn, nil)
+	if err != nil {
+		return err
+	}
+	for _, scope := range scopes {
+		table := scope.table()
+		if _, err := conn.ExecContext(ctx, `INSERT INTO `+table+`(`+table+`) VALUES('integrity-check')`); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return lexicalIntegrityError(ctx, "check lexical index integrity", err)
 		}
-		return lexicalIntegrityError(ctx, "check lexical index integrity", err)
 	}
 	return nil
 }

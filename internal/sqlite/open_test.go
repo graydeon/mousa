@@ -54,8 +54,7 @@ func TestOpenCreatesCanonicalSchema(t *testing.T) {
 	}
 	want := []string{
 		"artifacts", "collection_sources", "collections", "item_changes", "lexical_scopes", "local_items", "log", "log_migration_tail", "note_item_citations",
-		"note_supersessions", "notes", "observations", "path_moves", "representation_inputs", "representations", "segment_lexical_fts",
-		"segment_lexical_fts_config", "segment_lexical_fts_content", "segment_lexical_fts_data", "segment_lexical_fts_docsize", "segment_lexical_fts_idx",
+		"note_supersessions", "notes", "observations", "path_moves", "representation_inputs", "representations",
 		"segment_lexical_rows", "segments", "source_ingest_state", "source_withdrawals", "sources",
 	}
 	if !equalStrings(got, want) {

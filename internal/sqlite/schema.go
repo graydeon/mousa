@@ -64,12 +64,6 @@ var requiredObjects = []string{
 	"table:path_moves",
 	"table:representation_inputs",
 	"table:representations",
-	"table:segment_lexical_fts",
-	"table:segment_lexical_fts_config",
-	"table:segment_lexical_fts_content",
-	"table:segment_lexical_fts_data",
-	"table:segment_lexical_fts_docsize",
-	"table:segment_lexical_fts_idx",
 	"table:segment_lexical_rows",
 	"table:segments",
 	"table:source_ingest_state",
@@ -158,8 +152,18 @@ func verifyStore(ctx context.Context, db *sql.DB, requireWAL bool, readOnly bool
 	if err != nil {
 		return startupError("verify database", err)
 	}
-	if !equalStringSets(objects, requiredObjects) {
-		return integrity("verify database", fmt.Sprintf("schema objects are %v, want %v", objects, requiredObjects))
+	expected := slices.Clone(requiredObjects)
+	scopes, err := lexicalScopes(ctx, db, nil)
+	if err != nil {
+		return err
+	}
+	for _, scope := range scopes {
+		for _, suffix := range []string{"", "_config", "_content", "_data", "_docsize", "_idx"} {
+			expected = append(expected, "table:"+scope.table()+suffix)
+		}
+	}
+	if !equalStringSets(objects, expected) {
+		return integrity("verify database", fmt.Sprintf("schema objects are %v, want %v", objects, expected))
 	}
 
 	var quickCheck string
@@ -194,9 +198,6 @@ func verifyStore(ctx context.Context, db *sql.DB, requireWAL bool, readOnly bool
 	}
 	histories := pathHistories{}
 	if _, err := verifyLog(ctx, db, histories); err != nil {
-		return err
-	}
-	if err := verifyLexicalRecords(ctx, db); err != nil {
 		return err
 	}
 	if err := verifyLexicalScopes(ctx, db); err != nil {

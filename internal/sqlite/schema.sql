@@ -132,12 +132,6 @@ CREATE TABLE segment_lexical_rows (
 
 CREATE INDEX segment_lexical_rows_scope_idx ON segment_lexical_rows(scope_id);
 
-CREATE VIRTUAL TABLE segment_lexical_fts USING fts5(
-  text,
-  content_sha256 UNINDEXED,
-  tokenize='unicode61 remove_diacritics 2'
-);
-
 CREATE TABLE local_items (
   source_id BLOB NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
   item_id TEXT NOT NULL CHECK (length(item_id) > 0),

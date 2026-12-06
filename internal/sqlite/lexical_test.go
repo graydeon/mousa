@@ -33,19 +33,18 @@ func TestIndexTextRepresentationAtomicAndIdempotent(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM segment_lexical_rows`).Scan(&relationRows); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM segment_lexical_fts`).Scan(&ftsRows); err != nil {
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM lexical_scope_1`).Scan(&ftsRows); err != nil {
 		t.Fatal(err)
 	}
 	if relationRows != len(segments) || ftsRows != len(segments) {
 		t.Fatalf("lexical rows = relation %d fts %d, want %d", relationRows, ftsRows, len(segments))
 	}
 	var text string
-	var digest []byte
-	if err := store.db.QueryRowContext(ctx, `SELECT text, content_sha256 FROM segment_lexical_fts`).Scan(&text, &digest); err != nil {
+	if err := store.db.QueryRowContext(ctx, `SELECT text FROM lexical_scope_1`).Scan(&text); err != nil {
 		t.Fatal(err)
 	}
-	if text != string(content) || !bytes.Equal(digest, segments[0].ContentSHA256[:]) {
-		t.Fatalf("stored text/digest disagree: text=%q digest=%x", text, digest)
+	if text != string(content) {
+		t.Fatalf("stored text = %q, want canonical content", text)
 	}
 	candidates, err := store.SearchLexical(ctx, "omega", 10)
 	if err != nil || len(candidates) != 1 || candidates[0].Text != string(content) {
@@ -126,7 +125,7 @@ func TestIndexTextRepresentationRejectsInvalidAndRollsBack(t *testing.T) {
 		if err := store.IndexTextRepresentation(ctx, representation.ID, content); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.db.ExecContext(ctx, `UPDATE segment_lexical_fts SET text = 'changed'`); err != nil {
+		if _, err := store.db.ExecContext(ctx, `UPDATE lexical_scope_1 SET text = 'alpha changed'`); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.IndexTextRepresentation(ctx, representation.ID, content); !IsCode(err, CodeConflict) {
@@ -154,9 +153,9 @@ func TestIndexTextRepresentationRejectsInvalidAndRollsBack(t *testing.T) {
 		if err := store.db.QueryRow(`SELECT count(*) FROM segment_lexical_rows`).Scan(&relationRows); err != nil || relationRows != 0 {
 			t.Fatalf("relation rows after rollback = %d err=%v, want 0", relationRows, err)
 		}
-		var ftsRows int
-		if err := store.db.QueryRow(`SELECT count(*) FROM segment_lexical_fts`).Scan(&ftsRows); err != nil || ftsRows != 0 {
-			t.Fatalf("FTS rows after rollback = %d err=%v, want 0", ftsRows, err)
+		var shardObjects int
+		if err := store.db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name GLOB 'lexical_scope_[0-9]*'`).Scan(&shardObjects); err != nil || shardObjects != 0 {
+			t.Fatalf("shard objects after rollback = %d err=%v, want 0", shardObjects, err)
 		}
 	})
 }
@@ -301,7 +300,7 @@ func TestSearchLexicalIntegrityAndReadOnlyParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if _, err := store.db.ExecContext(ctx, `UPDATE segment_lexical_fts SET content_sha256 = randomblob(32)`); err != nil {
+	if _, err := store.db.ExecContext(ctx, `UPDATE lexical_scope_1 SET text = 'alpha changed'`); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := store.SearchLexical(ctx, "alpha", 10); got != nil || !IsCode(err, CodeIntegrity) {
@@ -354,7 +353,7 @@ func TestLexicalFTSStructuralTamperDetectedOnOpenStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := out.Exec(`UPDATE segment_lexical_fts_docsize SET sz = x'0500' WHERE id = 1`); err != nil {
+	if _, err := out.Exec(`UPDATE lexical_scope_1_docsize SET sz = x'05' WHERE id = 1`); err != nil {
 		t.Fatalf("tamper failed: %v", err)
 	}
 	if err := out.Close(); err != nil {
@@ -471,10 +470,23 @@ func addLexicalDocumentWithSegments(t *testing.T, store *Store, key string, cont
 
 func assertLexicalCounts(t *testing.T, store *Store, want int) {
 	t.Helper()
-	for _, table := range []string{"segment_lexical_rows", "segment_lexical_fts"} {
-		var got int
-		if err := store.db.QueryRow(`SELECT count(*) FROM ` + table).Scan(&got); err != nil || got != want {
-			t.Fatalf("%s count = %d err=%v, want %d", table, got, err, want)
+	var relations int
+	if err := store.db.QueryRow(`SELECT count(*) FROM segment_lexical_rows`).Scan(&relations); err != nil || relations != want {
+		t.Fatalf("segment_lexical_rows count = %d err=%v, want %d", relations, err, want)
+	}
+	scopes, err := lexicalScopes(context.Background(), store.db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, scope := range scopes {
+		var count int
+		if err := store.db.QueryRow(`SELECT count(*) FROM ` + scope.table()).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", scope.table(), err)
 		}
+		total += count
+	}
+	if total != want {
+		t.Fatalf("shard row count = %d, want %d", total, want)
 	}
 }
