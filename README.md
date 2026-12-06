@@ -1,157 +1,74 @@
-![Mousa — an experimental memory instrument](assets/mousa_readme_banner_v2_1600x480.png)
-
 # Mousa
 
-[![CI](https://github.com/graydeon/mousa/actions/workflows/ci.yml/badge.svg)](https://github.com/graydeon/mousa/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/graydeon/mousa?include_prereleases)](https://github.com/graydeon/mousa/releases)
-[![License: AGPL v3](https://img.shields.io/github/license/graydeon/mousa)](LICENSE)
+Mousa copies agent sessions into scrubbed Markdown files you can search with
+ripgrep. It also stores notes and documents in SQLite and searches them by
+text. It runs locally and does not need a model or an API key.
 
-Mousa is auditable memory for AI agents. It indexes documents and notes in
-SQLite, returns source-linked passages inside a byte budget, and records how
-each result was selected so that anyone can verify it later.
+## Install
 
-- **Budgeted context:** passages are packed inside an explicit byte budget,
-  with exact-content deduplication and the packing decision recorded.
-- **Verifiable trails:** every query writes a durable trail with the request,
-  the access decision, scores, ranking, packing and a result digest.
-- **Offline receipts:** an exported receipt carries the trail and a signed
-  inclusion proof. The Go CLI or the independent
-  [Python verifier](verifier/python/) can check it without the store.
-- **One binary, no model:** a single Go executable on SQLite FTS5. Retrieval is
-  lexical; nothing in the query path generates or judges an answer.
-
-> [!NOTE]
-> Mousa is alpha software. The first pre-release is
-> [v0.1.0-alpha.1](https://github.com/graydeon/mousa/releases/tag/v0.1.0-alpha.1).
-> Commands and formats can still change, and there is no stable SDK.
-
-## Installation
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/graydeon/mousa/main/install.sh | sh
-```
-
-The installer downloads the binary for linux/amd64, linux/arm64 or darwin/arm64,
-verifies it against the release checksums and places it in `~/.local/bin/mousa`.
-Releases are not signed yet. See [installing a release](docs/RELEASING.md#installing-a-release)
-for other options, or build from source with Go 1.25+ as shown below.
-
-## Quick start
-
-From the repository root, copy this whole block. It builds one binary, creates an
-empty workspace with two small example documents, indexes them, queries them, and
-reads the query trail. Python 3 is used only to read the trail ID from JSON.
+From this checkout, with Go 1.25 or later:
 
 ```sh
-(
-set -eu
-quickstart_dir=$(mktemp -d)
-printf 'workspace: %s\n' "$quickstart_dir"
-source_commit=${MOUSA_SOURCE_COMMIT:-$(git rev-parse HEAD)}
-CGO_ENABLED=0 go build -trimpath -buildvcs=false \
-  -ldflags "-X main.sourceCommit=$source_commit" \
-  -o "$quickstart_dir/mousa" ./cmd/mousa
-cd "$quickstart_dir"
-
-mkdir documents
-cat > documents/harbor.md <<'EOF'
-# Harbor inspection
-
-The harbor inspection uses dry dock 3.
-EOF
-cat > documents/tide.txt <<'EOF'
-The tide table for the north pier is posted at dawn.
-EOF
-
-./mousa version
-./mousa -store local.sqlite sync --preview ./documents
-./mousa -store local.sqlite sync --allow ./documents
-./mousa -store local.sqlite query --budget-bytes 4096 ./documents 'harbor inspection' > answer.json
-cat answer.json
-trail_id=$(python3 -c 'import json; print(json.load(open("answer.json", encoding="utf-8"))["trail"])')
-./mousa -store local.sqlite trail "$trail_id" > trail.json
-cat trail.json
-)
+mkdir -p "$HOME/.local/bin"
+CGO_ENABLED=0 go build -o "$HOME/.local/bin/mousa" ./cmd/mousa
 ```
 
-`version` prints the source commit embedded in the binary. When building from a
-source snapshot without git metadata, set `MOUSA_SOURCE_COMMIT` to that snapshot's
-commit first. Commands return JSON. Query returns `passages` and the top-level
-`trail` string read by the extraction above. The 4,096-byte budget covers
-released passage text, not JSON overhead or model tokens. Preview shows what would
-be imported without opening the store. A source with no access event is denied to
-every caller; `--allow` records allow after the sync. Without it, the query above
-would return empty `passages` with `access: "deny"`. See
-[access](docs/USAGE.md#access).
+Put `$HOME/.local/bin` on your `PATH`. See [releases](docs/RELEASING.md#installing-a-release)
+for prebuilt binaries. Older releases may have different commands.
 
-**Next:** [directory selection and resync](docs/USAGE.md#local-usage-cmdmousa),
-[JSONL input and administration](docs/USAGE.md#local-usage-cmdmousa), or
-[connect an agent to a served store](docs/USAGE.md#cli-over-the-endpoint).
+## Search sessions
 
-## Features
+Install Python 3 and ripgrep. From the checkout:
 
-| Need | What Mousa provides |
-|---|---|
-| Find useful passages | Lexical retrieval over one source, a source list, or a named collection. |
-| Control context size | A byte budget for returned text, with exact-content deduplication. |
-| Follow the evidence | Source identities, passage coordinates, digests and a durable trail for every query. |
-| Keep up with edits | Resync current items, read changes since a log index, and recheck citations. |
-| Remember across sessions | Durable notes with authorship and citation status, which agents can save, export, import and recall. |
-| Use your own tools | One Go executable, SQLite storage, JSON output and an opt-in loopback HTTP service. |
+```sh
+sessions="$HOME/.local/share/mousa/sessions"
+python3 adapters/sessions/refresh.py "$sessions"
+rg -n 'harbor inspection' "$sessions"
+```
 
-Access defaults to deny: a source contributes nothing to a query until it is
-allowed, and denied sources do not affect scores.
+Refresh reads the default session folders, skips missing harnesses, and uses
+`zstd` for compressed Codex sessions. Keep the output private and outside your
+source folders. Each Markdown file points back to the raw session. See the
+[session adapters](adapters/sessions/README.md) for supported harnesses, source
+folder overrides, and the reader check.
 
-## How it works
+## Store notes and documents
 
-![Mousa's nine stages, read left to right and top to bottom: ingest, normalize, segment; index, match, rank; verify, trace, pack.](assets/mousa-nine-stages.svg)
+Use `sync` to index a directory or JSONL input, `query` to find passages,
+and `remember` to save a note. Try these commands on a sample document.
 
-Sources move through nine stages: Mousa prepares your material, finds matching
-evidence, and assembles passages, writing one durable trail per query. The
-diagram shows the logical pipeline rather than the exact order of database
-operations. See [how Mousa works](docs/OVERVIEW.md#the-nine-stage-retrieval-backbone).
+```sh
+demo_dir=$(mktemp -d)
+mkdir "$demo_dir/documents"
+printf '%s\n' 'The harbor inspection uses dry dock 3.' > "$demo_dir/documents/harbor.txt"
+mousa -store "$demo_dir/memory.sqlite" sync "$demo_dir/documents"
+mousa -store "$demo_dir/memory.sqlite" query "$demo_dir/documents" 'harbor inspection'
+mousa -store "$demo_dir/memory.sqlite" remember --source notes 'The harbor inspection is Friday.'
+mousa -store "$demo_dir/memory.sqlite" query --source notes 'harbor inspection'
+```
 
-## Limitations
+For several agents, run `serve` on loopback and give each agent its own token.
+The server owns the store; agents run the same commands through it. See
+[usage](docs/USAGE.md) for setup, `--why`, and the read and change logs.
 
-- Retrieval is lexical only. Vector and hybrid retrieval are not supported.
-- Mousa returns evidence. It does not generate answers or decide whether a
-  passage is true.
-- There is no MCP server and no SDK; agents use the CLI or the loopback HTTP
-  service.
-- Scale at 100k documents and 1M retrieval units is a development target, not
-  yet a measured property. See [scale targets](docs/OVERVIEW.md#scale-targets).
+| Command | Purpose |
+| --- | --- |
+| `sync`, `query` | Index and search documents. |
+| `remember`, `notes import`, `notes export` | Save or supersede a note; import and export notes as JSONL. |
+| `move`, `withdraw` | Move an item or hide a source from search. |
+| `collection create`, `list`, `add`, `remove` | Name and manage sets of sources. |
+| `serve`, `agent add` | Share one store over loopback and issue a token per agent. |
+| `changes` | Read the change log. |
+| `status`, `verify`, `recheck` | Inspect a source, check a store, or check a note's citations. |
+| `migrate`, `version` | Upgrade a store and identify the binary. |
 
-The [capability matrix](docs/CAPABILITIES.md) lists exactly what is supported.
+## How it was tested
 
-## Benchmarks
+We built and measured embeddings, model reranking, query rewriting, packing
+to a budget, and one-shot retrieval. Plain files searched with ripgrep did as
+well or better. On 38 recall tasks from real agent work, an agent searching
+files with ripgrep found 33 with Opus and 31 with Haiku. The old Mousa query
+found 30 and 24, respectively. One-shot retrieval found 10. This was a small
+test from one person's setup.
 
-Results and the commands to reproduce them are in
-[docs/BENCHMARKS.md](docs/BENCHMARKS.md).
-
-## Documentation
-
-| Document | Contents |
-|---|---|
-| [Public quickstart](docs/QUICKSTART.md) | A full run on a public dataset, ending with a verified receipt. |
-| [Usage guide](docs/USAGE.md) | CLI commands, input limits, administration and agent examples. |
-| [How Mousa works](docs/OVERVIEW.md) | The nine-stage pipeline, trails and design principles. |
-| [Capability matrix](docs/CAPABILITIES.md) | Supported interfaces, exact contracts and limitations. |
-| [Tested models](docs/MODELS.md) | Offline replay results for planned model roles, including models not kept. |
-| [Trails](docs/TRAILS.md) and [checkpoints and receipts](docs/CHECKPOINTS.md) | The formats a verifier checks. |
-| [Releasing](docs/RELEASING.md) | Installing a release and [reproducing a release build](docs/RELEASING.md#reproducing-a-release-build). |
-
-## Contributing
-
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## About the name
-
-*Mousa* is the Ancient Greek singular of *Muse*. In Greek mythology, Mnemosyne,
-the Titan goddess of memory, is the mother of the nine Muses, which is where
-the nine stages come from.
-
-The banner portrait is Dante Gabriel Rossetti, *Mnemosyne* (c. 1876–1881), Delaware Art Museum, accession 1935-22. [Public-domain reproduction via Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Mnemosyne_DAM.jpg). Materially transformed for Mousa.
-
-## License
-
-Mousa is licensed under the GNU Affero General Public License v3.0. See [`LICENSE`](LICENSE).
+[AGPL-3.0](LICENSE)

@@ -28,12 +28,10 @@ token is not used by the dry run or the install test.
 
 ## Maintainer procedure
 
-Start on a Linux amd64 host with `git`, Python 3 with `venv` and `pip`,
+Start on a Linux amd64 host with `git`, Python 3,
 `curl`, `sha256sum`, and the Go release toolchain used by the release CI job.
-At the time of writing that job uses Go 1.25.0 and Python 3.12. The dry run
-installs the pinned Python verifier dependencies from PyPI into a temporary
-virtual environment. Use the commit intended for release, with CI green for
-that commit.
+At the time of writing that job uses Go 1.25.0 and Python 3.12. Use the commit
+intended for release, with CI green for that commit.
 
 Set the two release values before running the commands. The version is the new
 tag, which must not exist yet:
@@ -65,10 +63,9 @@ fi
 
 Run the release-candidate dry run before tagging. It builds linux/amd64,
 linux/arm64, and darwin/arm64 twice with separate Go caches, verifies
-`SHA256SUMS` across both builds, runs the README quickstart exactly as written,
-verifies the quickstart receipt with the Go CLI and independent Python
-verifier, checks rejection of a one-byte receipt mutation, and tests
-`install.sh` against the built artifacts on a local file server:
+`SHA256SUMS` across both builds, runs a sync and query smoke test against the
+built linux/amd64 binary, checks its version stamp, and tests `install.sh`
+against the built artifacts on a local file server:
 
 ```sh
 build_log=$(mktemp)
@@ -132,7 +129,7 @@ resolution and those two downloads.
 Release builds are reproducible. Anyone can rebuild a release on a Linux amd64
 host and check that the published checksums correspond to the source at the
 tagged commit. You need the published `SHA256SUMS`,
-the artifact you plan to run, Git, Python 3 with `venv` and `pip`, `curl`,
+the artifact you plan to run, Git, Python 3, `curl`,
 `sha256sum`, and the same Go toolchain recorded for the release.
 
 Clone the public source and check out the tag:

@@ -1,6 +1,6 @@
 # Session adapters
 
-These scripts turn agent session files (Claude Code, Codex, Hermes, OMP, Devin, Grok Build, Pi, Gemini CLI) into portable memory JSONL (one JSON record per line) and feed it to `mousa sync --source sessions`. They read session files without changing them, and reruns are safe: identical lines write nothing.
+These scripts turn agent session files (Claude Code, Codex, Hermes, OMP, Devin, Grok Build, Pi, Gemini CLI) into portable memory JSONL (one JSON record per line) for search files or optional sync into a store. They read session files without changing them, and reruns are safe: identical lines write nothing.
 
 ## Run
 
@@ -9,17 +9,17 @@ From the repo root, run this in Bash and replace `STORE` with your Mousa store p
 ```bash
 set -o pipefail
 python3 adapters/sessions/claude_code.py ~/.claude/projects \
-  | python3 adapters/sessions/sync_batches.py -- mousa -store STORE sync --source sessions --allow
+  | python3 adapters/sessions/sync_batches.py -- mousa -store STORE sync --source sessions
 ```
 
 The other positional readers run the same way: `codex.py ~/.codex`, `hermes.py ~/.hermes`, `omp.py ~/.omp`, each with the same `--tool-calls` switch. Devin, Grok Build, Pi and Gemini CLI use `devin.py --root ~/.local/share/devin/cli/transcripts`, `grok.py --root ~/.grok/sessions`, `pi.py --root ~/.pi/agent/sessions` and `gemini.py --root ~/.gemini/tmp`; omitting `--root` uses those default roots. Codex's compressed `.jsonl.zst` files need the `zstd` binary on `PATH`. Codex skips automatic guardian review sessions by default; pass `--guardian-reviews` to include them.
 
 With `pipefail`, the pipeline exits nonzero if either script fails; a partial run is safe to repeat because records already written replay as unchanged.
-For a served store, allow the source once offline with the server stopped (`mousa -store STORE access --source sessions --create allow`), then use `mousa -endpoint URL sync --source sessions` in place of `mousa -store STORE sync --source sessions --allow`; the server has no allow option. It sends one request per record, and each request is recorded, so a served rerun writes no items but still adds about 1 KB of request log per record.
+For a served store, use `mousa -endpoint URL sync --source sessions` as the sink.
 
 ## Session files
 
-`session_files.py` turns the same record stream into one Markdown file per session, for searching with `rg` and reading with plain shell tools. The tree is private: keep it outside any repository.
+`session_files.py` turns the same record stream into one Markdown file per session, for searching with ripgrep and reading with plain shell tools. The tree is private: keep it outside any repository.
 
 ```bash
 set -o pipefail
@@ -43,6 +43,19 @@ Run with `--help` to see the defaults and root overrides, such as `--claude-code
 A missing source is skipped. If a reader or writer fails, the remaining harnesses still run and the command exits nonzero at the end. Keep the private output tree separate from source folders. A rerun rewrites only files whose content changed.
 
 Refresh skips an unchanged harness as a unit. It uses the harness output folder's modification time and checks the reader's source files and directories. If any input changes, the whole harness is read, so sessions spread across files stay complete. Hermes treats its databases, write-ahead logs and older JSON as one input. Markdown file times change only when their bytes change. Use `--force` to rescan all sources. Root overrides always rescan; use one tree per default root set. Aliased source ancestors and a missing Codex decoder disable skipping.
+
+## Check readers
+
+```sh
+python3 adapters/sessions/check_readers.py
+```
+
+The check reads the three newest sessions at each default source by modification
+time. For Hermes it checks three recent sessions per database and three legacy
+JSON sessions. A missing source is fine. If a sample has sessions but no text,
+the check retries that reader across its full history. It exits nonzero and
+names the harness if reading fails or the retry still produces no records.
+It prints counts without transcript text and leaves session files alone.
 
 ## Records
 

@@ -1,6 +1,6 @@
 ---
 name: mousa-development
-description: Implement or review Mousa changes against its canonical identity, authorization, SQLite, retrieval and public evidence contracts.
+description: Implement or review Mousa changes against its canonical records, SQLite migrations, lexical retrieval and public behavior.
 ---
 
 # Develop Mousa
@@ -9,19 +9,15 @@ Read the current task, repository documentation and operator-supplied workflow b
 
 ## Find the affected contract
 
-Read [CAPABILITIES](../../docs/CAPABILITIES.md) for supported interfaces and evidence limits, and the relevant implementation and callers before editing.
+Read [CAPABILITIES](../../docs/CAPABILITIES.md) for input formats and limits, and the relevant implementation and callers before editing.
 
-Trace changed symbols and record callers and compatibility impact using available local code intelligence. Keep policy authorization, lifecycle rejection and packing dispositions distinct. A source-scoped decision must not silently broaden to another source or caller.
+Trace changed symbols and record callers and compatibility impact using available local code intelligence. Apply source and item eligibility before the ranked passage limit.
 
 ## Preserve canonical behavior
 
-Keep earlier schema versions, public signatures, canonical encodings and identity goldens unchanged unless the task explicitly authorizes a compatibility change. A hash binds fields; it does not prove stored existence, ancestry, authorization, byte equality or historical timing. Compare canonical bytes where exact-content packing requires equality; a digest is only a comparison shortlist.
+Keep earlier schema versions, public signatures, canonical encodings and identity goldens unchanged unless the task explicitly authorizes a compatibility change. Preserve canonical bytes and item identity across migration. Verify lineage and lifecycle from the same SQLite snapshot.
 
 Reuse the supplied SQLite transaction for candidate, administrative and provenance reads. Calling a public method that opens another transaction can mix snapshots. Distinguish verified no history from damaged recorded state: a missing event named by an existing projection is corruption; an unknown identity requested directly from a historical reader can be not-found. Fail without manufacturing, repairing or committing partial records.
-
-Historical trail reads verify immutable evidence. Query writes one `mousa.trail.v1`
-record and its leaf before returning passages. Keep caller-view masking and the
-unavailable historical text boundary explicit.
 
 ## Prove and deliver the change
 
