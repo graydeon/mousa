@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -114,14 +115,41 @@ type queryCandidate struct {
 }
 
 func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequest, allowed []mousa.SourceID, allowedSet map[mousa.SourceID]bool, result *mousa.QueryResult) error {
-	quoted, err := mousa.PrepareLexicalTerms(strings.Join(req.Texts, " "), false)
-	if err != nil {
-		return wrap(CodeInvalidQuery, "prepare lexical query", err)
+	var hits []LexicalCandidate
+	branches := make([][]string, 0, len(req.Texts))
+	frequency := make(map[string]uint64)
+	fused := make(map[mousa.SegmentID]float64)
+	for _, text := range req.Texts {
+		quoted, err := mousa.PrepareLexicalTerms(text, false)
+		if err != nil {
+			return wrap(CodeInvalidQuery, "prepare lexical query", err)
+		}
+		branchHits, stats, err := searchGlobalLexical(ctx, q, quoted, allowed, req.Limit, req.Scope.Collection != "", req.IncludeSuperseded)
+		if err != nil {
+			return err
+		}
+		branches = append(branches, quoted)
+		for i, phrase := range quoted {
+			frequency[phrase] = stats.Frequencies[i]
+		}
+		if len(req.Texts) == 1 {
+			hits = branchHits
+			break
+		}
+		for i, hit := range branchHits {
+			if _, found := fused[hit.Segment.ID]; !found {
+				hits = append(hits, hit)
+			}
+			fused[hit.Segment.ID] += 1 / float64(61+i)
+		}
 	}
-	hits, _, err := searchGlobalLexical(ctx, q, quoted, allowed, req.Limit, req.Scope.Collection != "", req.IncludeSuperseded)
-	if err != nil {
-		return err
+	if len(req.Texts) > 1 {
+		slices.SortFunc(hits, func(a, b LexicalCandidate) int {
+			return cmp.Or(cmp.Compare(fused[b.Segment.ID], fused[a.Segment.ID]), bytes.Compare(a.Segment.ID[:], b.Segment.ID[:]))
+		})
+		hits = hits[:min(req.Limit, len(hits))]
 	}
+	result.NoMatch = scopedNoMatch(branches, frequency)
 	reader := lexicalEvidenceReader{q: q, representations: make(map[mousa.RepresentationID]mousa.Representation), artifacts: make(map[mousa.ArtifactID]mousa.Artifact), observations: make(map[mousa.ObservationID]mousa.Observation), sources: make(map[mousa.SourceID]mousa.Source)}
 	candidates := make(map[mousa.SegmentID]*queryCandidate, len(hits))
 	rows := make([]mousa.Candidate, 0, len(hits))
@@ -158,6 +186,7 @@ func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequ
 		}
 		var effect *mousa.SupersessionEffect
 		if len(candidate.SourceIDs) == 1 {
+			var err error
 			effect, err = noteSupersessionEffect(ctx, q, candidate.SourceIDs[0], candidate.RepresentationID, candidate.SegmentID)
 			if err != nil {
 				return err

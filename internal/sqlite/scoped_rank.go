@@ -55,7 +55,7 @@ func decodeSQLiteVarints(blob []byte, count int) ([]uint64, error) {
 
 func lexicalDocLength(block []byte) (uint64, error) {
 	sizes, err := decodeSQLiteVarints(block, 2)
-	if err != nil || sizes[1] != 0 {
+	if err != nil || sizes[0] > mousa.MaxUTF8TextSegmentBytes || sizes[1] != 0 {
 		return 0, integrity("read lexical document size", "invalid FTS document size")
 	}
 	return sizes[0], nil
@@ -103,7 +103,7 @@ func scopeBM25Stats(ctx context.Context, q queryer, encoded string, quoted []str
 			}
 			counted[phrase] = count
 		}
-		stats.Frequencies[i] += count
+		stats.Frequencies[i] = count
 	}
 	return stats, nil
 }

@@ -12,6 +12,11 @@ import (
 
 const lexicalBatchSize = 128
 
+type rankedID struct {
+	RowID int64   `json:"rowid"`
+	Score float64 `json:"score"`
+}
+
 func searchGlobalLexical(ctx context.Context, q queryer, quoted []string, sources []mousa.SourceID, limit int, collection, includeSuperseded bool) ([]LexicalCandidate, *mousa.BM25Stats, error) {
 	expression := strings.Join(quoted, " OR ")
 	if err := validateLexicalQuery(expression, limit); err != nil {
@@ -124,11 +129,11 @@ func searchGlobalLexical(ctx context.Context, q queryer, quoted []string, source
 		return nil, stats, nil
 	}
 
-	pairs := make([][2]any, len(top))
+	rankedIDs := make([]rankedID, len(top))
 	for i, row := range top {
-		pairs[i] = [2]any{row.rowID, row.score}
+		rankedIDs[i] = rankedID{RowID: row.rowID, Score: row.score}
 	}
-	winnerIDs, err := json.Marshal(pairs)
+	winnerIDs, err := json.Marshal(rankedIDs)
 	if err != nil {
 		return nil, nil, classify("encode lexical winners", err)
 	}
@@ -169,9 +174,9 @@ const globalLexicalQuery = `
 	ORDER BY f.rowid`
 
 const scopedWinnerSQL = `
-	SELECT r.segment_id, f.text, f.content_sha256, json_extract(j.value,'$[1]')
+	SELECT r.segment_id, f.text, f.content_sha256, json_extract(j.value,'$.score')
 	FROM json_each(?) AS j
-	JOIN segment_lexical_rows AS r ON r.rowid = json_extract(j.value,'$[0]')
+	JOIN segment_lexical_rows AS r ON r.rowid = json_extract(j.value,'$.rowid')
 	JOIN segment_lexical_fts AS f ON f.rowid = r.rowid
 	ORDER BY CAST(j.key AS INTEGER)
 	LIMIT ?`
