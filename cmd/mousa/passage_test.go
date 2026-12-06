@@ -17,15 +17,14 @@ func TestPassagePolicyResyncAndHistory(t *testing.T) {
 	run.run(false, "sync", "--allow", root)
 	_, old := run.run(false, "query", "--full", root, "amber")
 	_, omitted := run.run(false, "query", "--full", "--budget-bytes", "1024", root, "amber")
-	// The fixed segment exceeds the budget: only marked extracts fit.
-	extracts := hits(omitted)
-	if len(extracts) == 0 {
-		t.Fatal("fixed evidence did not produce any extracts")
+	// The fixed segment exceeds the budget: its first 1024 bytes are released.
+	capped := hits(omitted)
+	if len(capped) != 1 || passageBytes(omitted) != 1024 {
+		t.Fatalf("fixed evidence did not produce one capped passage: %v", omitted)
 	}
-	for _, hit := range extracts {
-		if hit.(map[string]any)["extract"] != true {
-			t.Fatalf("fixed evidence unexpectedly fits whole: %v", omitted)
-		}
+	cappedHit := capped[0].(map[string]any)
+	if cappedHit["extract"] != true || cappedHit["text"] != text[:1024] {
+		t.Fatalf("fixed evidence is not the direct capped prefix: %v", cappedHit)
 	}
 	_, changed := run.run(false, "sync", "--segment-policy", "passage-v1", root)
 	if lenOf(changed, "updated") != 1 {
@@ -78,8 +77,12 @@ func TestPassageJSONLAccessAndWithdrawal(t *testing.T) {
 	}
 	sync(original)
 	_, tiny := run.run(false, "query", "--full", "--source", source, "--budget-bytes", "1", "café")
-	if len(hits(tiny)) != 0 || passageBytes(tiny) != 0 {
-		t.Fatalf("tiny budget released a fragment: %v", tiny)
+	if len(hits(tiny)) != 1 || passageBytes(tiny) != 1 {
+		t.Fatalf("tiny budget did not release a one-byte prefix: %v", tiny)
+	}
+	tinyHit := hits(tiny)[0].(map[string]any)
+	if tinyHit["text"] != original[:1] || tinyHit["extract"] != true {
+		t.Fatalf("tiny budget prefix = %v, want %q", tinyHit, original[:1])
 	}
 	old := querySource(t, run, source, "café")
 	hit := hits(old)[0].(map[string]any)

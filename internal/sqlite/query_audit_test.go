@@ -254,8 +254,8 @@ func TestCollectionOmitsMetaPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(limitedResult.Passages) != 0 {
-		t.Fatalf("limited collection backfilled past the omitted meta candidate: %+v", limitedResult.Passages)
+	if len(limitedResult.Passages) != 1 || limitedResult.Passages[0].SegmentID != regular.ID {
+		t.Fatalf("limited collection passages = %+v, want the first eligible regular passage", limitedResult.Passages)
 	}
 
 	moved, err = s.SetDocumentPath(ctx, a, "layout", "docs/layout", "test")

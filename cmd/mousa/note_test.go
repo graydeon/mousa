@@ -177,10 +177,16 @@ func TestMemoryCLI(t *testing.T) {
 	}
 	run.run(false, "access", "--source", "memory", "allow")
 
-	// A budget below one note omits the whole note; a note is never split.
+	// A tiny budget clips the first ranked note to exactly that byte prefix.
+	_, complete := run.run(false, "query", "--full", "--source", "memory", "harbor")
 	_, tiny := run.run(false, "query", "--full", "--source", "memory", "--budget-bytes", "4", "harbor")
-	if lenOf(tiny, "passages") != 0 {
-		t.Fatalf("tiny budget released a partial note: %v", tiny)
+	if lenOf(tiny, "passages") != 1 || passageBytes(tiny) != 4 {
+		t.Fatalf("tiny budget did not release one 4-byte prefix: %v", tiny)
+	}
+	completeHit := hits(complete)[0].(map[string]any)
+	tinyHit := hits(tiny)[0].(map[string]any)
+	if tinyHit["segment_id"] != completeHit["segment_id"] || tinyHit["extract"] != true || tinyHit["text"] != completeHit["text"].(string)[:4] {
+		t.Fatalf("tiny budget is not the first four bytes of the ranked note: %v vs %v", tinyHit, completeHit)
 	}
 
 	// Exact export: one JSONL object per note. Every canonical field must

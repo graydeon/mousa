@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -29,12 +30,12 @@ func TestQueryBudgetAndPassages(t *testing.T) {
 	if firstItem(t, original) != "b" {
 		t.Fatalf("repetition did not contribute to the ranking: %v", original)
 	}
-	_, packed := run.run(false, "query", "--full", "--budget-bytes", "5", "--source", source, "apple banana banana")
-	if len(hits(packed)) != 1 || firstItem(t, packed) != "a" || passageBytes(packed) != 5 {
-		t.Fatalf("packing did not skip the oversized first candidate and continue: %v", packed)
+	_, capped := run.run(false, "query", "--full", "--budget-bytes", "5", "--source", source, "apple banana banana")
+	if len(hits(capped)) != 1 || firstItem(t, capped) != "b" || passageBytes(capped) != 5 {
+		t.Fatalf("budget did not clip the first ranked candidate: %v", capped)
 	}
-	hit := hits(packed)[0].(map[string]any)
-	if hit["text"] != "apple" || hit["content_sha256"] != fmt.Sprintf("%x", sha256.Sum256([]byte("apple"))) {
+	hit := hits(capped)[0].(map[string]any)
+	if hit["text"] != "banan" || hit["extract"] != true || hit["content_sha256"] != fmt.Sprintf("%x", sha256.Sum256([]byte("banan"))) {
 		t.Fatalf("released text disagrees with its content digest: %v", hit)
 	}
 	jsonlSync(t, run, source, record("unicode", "é"))
@@ -110,6 +111,50 @@ func TestCLIQueryResultStable(t *testing.T) {
 	}
 	run.run(false, "query", "--full", "--source", source, "--limit", "200", "otters")
 	run.run(true, "query", "--full", "--source", source, "--limit", "201", "otters")
+}
+
+func TestQueryLimitAndUTF8Prefix(t *testing.T) {
+	run, root := setup(t)
+	for i := range 12 {
+		writeFile(t, root, fmt.Sprintf("doc-%02d.md", i), fmt.Sprintf("café harbor pair %02d", i))
+	}
+	run.run(false, "sync", "--allow", root)
+
+	_, reference := run.run(false, "query", "--full", "--limit", "12", root, "café harbor")
+	referenceHits := hits(reference)
+	if len(referenceHits) != 12 {
+		t.Fatalf("limit-12 query returned %d passages, want 12", len(referenceHits))
+	}
+	_, defaultResult := run.run(false, "query", "--full", root, "café harbor")
+	defaultHits := hits(defaultResult)
+	if len(defaultHits) != 10 || !reflect.DeepEqual(defaultHits, referenceHits[:10]) {
+		t.Fatalf("default query limit returned %d passages, want first 10 of limit-12: %v", len(defaultHits), defaultResult)
+	}
+	_, one := run.run(false, "query", "--full", "--limit", "1", root, "café harbor")
+	if oneHits := hits(one); len(oneHits) != 1 || !reflect.DeepEqual(oneHits[0], referenceHits[0]) {
+		t.Fatalf("limit-1 query = %v, want first reference passage %v", oneHits, referenceHits[0])
+	}
+
+	firstText := referenceHits[0].(map[string]any)["text"].(string)
+	_, capped := run.run(false, "query", "--full", "--limit", "12", "--budget-bytes", strconv.Itoa(len(firstText)+4), root, "café harbor")
+	cappedHits := hits(capped)
+	if len(cappedHits) != 2 {
+		t.Fatalf("byte-capped query returned %d passages, want 2: %v", len(cappedHits), capped)
+	}
+	if !reflect.DeepEqual(cappedHits[0], referenceHits[0]) {
+		t.Fatalf("first capped passage = %v, want %v", cappedHits[0], referenceHits[0])
+	}
+	second := cappedHits[1].(map[string]any)
+	if second["item"] != referenceHits[1].(map[string]any)["item"] || second["text"] != "caf" || second["extract"] != true {
+		t.Fatalf("second capped passage = %v", second)
+	}
+	byteRange, _ := second["range"].(map[string]any)
+	if int(byteRange["end"].(float64)-byteRange["start"].(float64)) != 3 {
+		t.Fatalf("capped range = %v, want three bytes", byteRange)
+	}
+	if second["content_sha256"] != fmt.Sprintf("%x", sha256.Sum256([]byte("caf"))) {
+		t.Fatalf("capped digest = %v", second["content_sha256"])
+	}
 }
 
 func TestQueryInterspersedFlags(t *testing.T) {

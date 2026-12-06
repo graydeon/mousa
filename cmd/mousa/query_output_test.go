@@ -133,13 +133,12 @@ func TestCompactQueryMarksExtracts(t *testing.T) {
 	run.runInput(record("port", text)+"\n", false, "sync", "--source", source, "--allow")
 	_, compact := run.run(false, "query", "--source", source, "--budget-bytes", "256", "harbor")
 	passages := hits(compact)
-	if len(passages) != 2 {
-		t.Fatalf("expected two extracts, got %v", passages)
+	if len(passages) != 1 {
+		t.Fatalf("expected one clipped passage, got %v", passages)
 	}
-	for _, raw := range passages {
-		if raw.(map[string]any)["extract"] != true {
-			t.Fatalf("compact passage has no extract marker: %v", raw)
-		}
+	passage := passages[0].(map[string]any)
+	if passage["extract"] != true || len(passage["text"].(string)) != 256 {
+		t.Fatalf("compact passage is not exactly one 256-byte clip: %v", passage)
 	}
 }
 

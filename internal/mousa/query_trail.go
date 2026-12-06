@@ -191,7 +191,7 @@ type TrailScore struct {
 }
 
 // ZeroDFV1 flags a result whose every branch has a term that occurs in no
-// document of the allowed scope. The flag annotates; it never changes packing.
+// document of the allowed scope. The flag annotates; it never changes passage release.
 const ZeroDFV1 = "zero-df-v1"
 
 // Abstention names the query terms that match nothing, distinct and in query

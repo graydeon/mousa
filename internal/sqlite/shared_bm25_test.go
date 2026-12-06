@@ -168,7 +168,6 @@ func TestSharedBM25FTS5Parity(t *testing.T) {
 
 // Equal shard scores tie at the shard cutoff by segment ID, not rowid:
 // the largest segment ID is dropped even when it was ingested first.
-// Distinct texts keep packing's content dedup out of the tie.
 func TestSharedBM25DeterministicCutoff(t *testing.T) {
 	ctx := t.Context()
 	s := openLexicalStore(t)
@@ -212,7 +211,7 @@ func TestSharedBM25CandidateLimitValidation(t *testing.T) {
 }
 
 // TestSharedBM25Abstention: a term that occurs in no allowed document flags
-// the result with the missing terms while packing stays unchanged.
+// the result with the missing terms while passage release stays unchanged.
 func TestSharedBM25Abstention(t *testing.T) {
 	s := openLexicalStore(t)
 	defer s.Close()
