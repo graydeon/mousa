@@ -419,6 +419,12 @@ func (s *nativeService) changes(w http.ResponseWriter, r *http.Request) {
 		_ = s.writeReply(w, failure.status, nil, &nativeFailure{code: failure.code})
 		return
 	}
+	gate := s.enter(r.Context(), false) // a whole-log read takes a query slot
+	if gate == nil {
+		_ = s.writeReply(w, http.StatusServiceUnavailable, nil, &nativeFailure{code: "busy"})
+		return
+	}
+	defer func() { <-gate }()
 	since, err := strconv.ParseUint(r.URL.Query().Get("since"), 10, 53)
 	if err != nil {
 		_ = s.writeReply(w, http.StatusBadRequest, nil, &nativeFailure{code: "invalid_request"})
@@ -441,6 +447,12 @@ func (s *nativeService) stats(w http.ResponseWriter, r *http.Request) {
 		_ = s.writeReply(w, failure.status, nil, &nativeFailure{code: failure.code})
 		return
 	}
+	gate := s.enter(r.Context(), false) // a whole-log read takes a query slot
+	if gate == nil {
+		_ = s.writeReply(w, http.StatusServiceUnavailable, nil, &nativeFailure{code: "busy"})
+		return
+	}
+	defer func() { <-gate }()
 	ctx, cancel := context.WithTimeout(r.Context(), nativeHandlerBound)
 	defer cancel()
 	var lines strings.Builder

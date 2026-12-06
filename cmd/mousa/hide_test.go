@@ -125,3 +125,19 @@ func TestHideInCollection(t *testing.T) {
 		t.Fatalf("after hiding only one/a: %v", got)
 	}
 }
+
+// TestStatsMarksWithdrawnSources: an item in a withdrawn source is not "live".
+func TestStatsMarksWithdrawnSources(t *testing.T) {
+	run, _ := setup(t)
+	run.runInput(record("plan", "Walrus plan.")+"\n", false, "sync", "--source", "gone")
+	run.runInput(record("kept", "Walrus kept.")+"\n", false, "sync", "--source", "here")
+	run.run(false, "withdraw", "--source", "gone")
+	out, err := exec.Command(cliBinary, "-store", run.store, "stats").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stats := string(out)
+	if !strings.Contains(stats, " withdrawn gone plan plan\n") || !strings.Contains(stats, " live here kept kept\n") {
+		t.Fatalf("stats = %q", stats)
+	}
+}

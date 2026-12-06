@@ -20,7 +20,7 @@ import (
 //
 //	reads last-read writes last-write state source id path
 //
-// Times are Unix seconds, 0 for never. state is live, hidden, superseded or
+// Times are Unix seconds, 0 for never. state is live, hidden, superseded, withdrawn or
 // retired. id is the note ID for a note and the item ID otherwise.
 func statsCommand(ctx context.Context, storePath string, client *nativeClient, args []string) error {
 	flags := newCommandFlags("stats")
@@ -100,6 +100,8 @@ func writeStats(ctx context.Context, store *sqlite.Store, out io.Writer) error {
 		switch {
 		case !item.Active:
 			state = "retired"
+		case item.Withdrawn:
+			state = "withdrawn"
 		case item.Superseded:
 			state = "superseded"
 		case strings.HasPrefix(item.Path, mousa.HiddenPrefix):
