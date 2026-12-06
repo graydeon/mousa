@@ -277,8 +277,8 @@ func TestJSONLStreamPartialFailureKeepsCommittedPrefixAndReplayCompletes(t *test
 		"{not a record}",
 	}, "\n") + "\n"
 	out, _ := run.runInput(broken, true, "sync", "--source", source)
-	if !strings.Contains(out, "line 3") {
-		t.Fatalf("failure should name line 3, got %q", out)
+	if !strings.Contains(out, "line 3") || !strings.Contains(out, "committed prefix: 2 row(s)") {
+		t.Fatalf("failure should name line 3 and the committed prefix, got %q", out)
 	}
 	run.run(false, "access", "--source", source, "allow")
 	// The prefix stays committed and retrievable.
