@@ -81,54 +81,36 @@ func legacyActivationTime(change mousa.ItemChange, admission mousa.RequestAdmiss
 	return 0
 }
 
-// readItemActivationTime verifies the activation leaf named by the projection
-// and returns its clock. Schema-9 records carry no clock, so their only valid
-// source is the paired served document outcome that proves activation.
+// readItemActivationTime verifies the activation leaf and reads its projected clock.
 func readItemActivationTime(ctx context.Context, q queryer, seq uint64, source mousa.SourceID, item string, repr mousa.RepresentationID) (int64, error) {
-	var leafSeq int64
-	var kind string
 	var recordID, leafSource, leaf, record, recordSource []byte
-	err := q.QueryRowContext(ctx, logRecordSQL+` WHERE l.seq = ? AND l.kind = 'item_change'`, seq).
-		Scan(&leafSeq, &kind, &recordID, &leafSource, &leaf, &record, &recordSource)
+	var at sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT l.record_id, l.source_id, l.leaf_hash, c.record_json, c.source_id, d.activated_at_usec
+		FROM local_items d JOIN log l ON l.seq = d.activation_seq AND l.kind = 'item_change'
+		JOIN item_changes c ON c.id = l.record_id
+		WHERE d.source_id = ? AND d.item_id = ? AND d.activation_seq = ?`, source[:], item, seq).
+		Scan(&recordID, &leafSource, &leaf, &record, &recordSource, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, integrity("read item activation", "item change leaf is missing")
 	}
 	if err != nil {
 		return 0, classify("read item activation", err)
 	}
-	if err := checkLeaf(kind, leafSource, leaf, record, recordSource); err != nil {
-		return 0, integrity("read item activation", err.Error())
+	if err := checkLeaf("item_change", leafSource, leaf, record, recordSource); err != nil {
+		return 0, wrap(CodeIntegrity, "read item activation", err)
 	}
-	change, err := readItemChange(uint64(leafSeq), recordID, leafSource, record)
+	change, err := readItemChange(seq, recordID, leafSource, record)
 	if err != nil {
 		return 0, err
 	}
 	if change.SourceID != source || change.ItemID != item || change.Current == nil || *change.Current != repr {
 		return 0, integrity("read item activation", "item change does not activate the released revision")
 	}
-	if change.Schema != mousa.ItemChangeSchemaV1 {
-		return change.ActivatedAtUsec, nil
+	// Schema 13 verified the legacy outcome before backfilling this date.
+	if !at.Valid || at.Int64 <= 0 || (change.Schema != mousa.ItemChangeSchemaV1 && change.ActivatedAtUsec != at.Int64) {
+		return 0, integrity("read item activation", "invalid projected activation date")
 	}
-	var outcomeRecordID, outcomeSource, outcomeLeaf, outcomeRecord []byte
-	err = q.QueryRowContext(ctx, `SELECT l.record_id, l.source_id, l.leaf_hash, o.record_json
-		FROM log l LEFT JOIN request_outcomes o ON l.record_id = o.id
-		WHERE l.seq = ? AND l.kind = 'request_outcome'`, seq+1).
-		Scan(&outcomeRecordID, &outcomeSource, &outcomeLeaf, &outcomeRecord)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, integrity("read item activation", "legacy activation outcome leaf is missing")
-	}
-	if err != nil {
-		return 0, classify("read legacy item activation", err)
-	}
-	entry, err := requestEntry(ctx, q, seq+1, outcomeRecordID, outcomeSource, outcomeLeaf, outcomeRecord)
-	if err != nil {
-		return 0, err
-	}
-	activated := legacyActivationTime(change, entry.Admission, entry.Outcome)
-	if activated == 0 {
-		return 0, integrity("read item activation", "legacy item change lacks activation proof")
-	}
-	return activated, nil
+	return at.Int64, nil
 }
 
 func readItemChange(seq uint64, recordID, sourceID, record []byte) (mousa.ItemChange, error) {

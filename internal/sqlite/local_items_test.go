@@ -40,14 +40,18 @@ func TestItemChangeProjectsActivationDate(t *testing.T) {
 	}
 	var date sql.NullInt64
 	var recorded int64
-	if err := db.QueryRowContext(ctx, `SELECT d.activated_at_usec,
+	var seq uint64
+	if err := db.QueryRowContext(ctx, `SELECT d.activation_seq, d.activated_at_usec,
 		json_extract(CAST(c.record_json AS TEXT), '$.activated_at_usec')
 		FROM local_items d JOIN log l ON l.seq = d.activation_seq
-		JOIN item_changes c ON c.id = l.record_id`).Scan(&date, &recorded); err != nil {
+		JOIN item_changes c ON c.id = l.record_id`).Scan(&seq, &date, &recorded); err != nil {
 		t.Fatal(err)
 	}
 	if !date.Valid || date.Int64 != recorded || recorded <= 0 {
 		t.Fatalf("projected date = %v, want recorded date %d", date, recorded)
+	}
+	if got, err := readItemActivationTime(ctx, db, seq, source, "doc", repr); got != recorded || err != nil {
+		t.Fatalf("read activation date = %d, %v; want %d", got, err, recorded)
 	}
 }
 
