@@ -61,7 +61,11 @@ after the prefix. Query leaves `hidden/` out unless `--include-hidden`. Pass
 note IDs or item IDs, `-` to read IDs from stdin, or `--prefix P/`. Move an
 item back to unhide it.
 
+`notes export` and `query` count as reads, so this example stores a new note first.
+An empty id list makes `hide` exit 2.
+
 ```sh
+mousa -store memory.sqlite remember --source notes 'A note nobody has read.'
 mousa -store memory.sqlite stats | awk '$1 == 0 && $5 == "live" && $6 == "notes" {print $7}' |
   mousa -store memory.sqlite hide --source notes --why 'never read' -
 ```
