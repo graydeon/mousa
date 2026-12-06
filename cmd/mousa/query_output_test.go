@@ -233,3 +233,20 @@ func TestCompactAndFullQueryEndpoint(t *testing.T) {
 		t.Fatalf("endpoint compact query mismatch:\n got: %q\nwant: %q", compact, want)
 	}
 }
+
+// TestQueryPlain prints passages as text an agent reads like ripgrep output.
+func TestQueryPlain(t *testing.T) {
+	run, _ := setup(t)
+	run.runInput(`{"id":"plan","path":"work/plan","text":"Walruses plan the harbor.\n"}`+"\n", false, "sync", "--source", "docs")
+	_, note := run.run(false, "remember", "--source", "notes", "--path", "work/note", "Walruses keep notes.")
+	day := time.Now().Local().Format(time.DateOnly)
+	_, out, _ := run.runExit("query", "--plain", "--source", "docs", "walruses")
+	if want := "== " + day + " document work/plan plan\nWalruses plan the harbor.\n\n"; out != want {
+		t.Fatalf("plain document:\n%q\nwant\n%q", out, want)
+	}
+	_, out, _ = run.runExit("query", "--source", "notes", "walruses", "--plain")
+	if want := "== " + day + " note work/note " + note["id"].(string) + "\nWalruses keep notes.\n\n"; out != want {
+		t.Fatalf("plain note:\n%q\nwant\n%q", out, want)
+	}
+	run.run(true, "query", "--plain", "--full", "--source", "docs", "walruses")
+}

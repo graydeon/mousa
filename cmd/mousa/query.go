@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -34,6 +35,7 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 	includeSuperseded := flags.Bool("include-superseded", false, "include passages whose notes were superseded")
 	includeHidden := flags.Bool("include-hidden", false, "also search items under hidden/")
 	full := flags.Bool("full", false, "show passage metadata")
+	plain := flags.Bool("plain", false, "print passages as plain text")
 	positional, err := parseQueryFlags(flags, args)
 	why := commandWhy(flags)
 	if err != nil {
@@ -48,8 +50,11 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 	if len(positional) == 0 {
 		return usageError{"query requires a source and query text"}
 	}
+	if *full && *plain {
+		return usageError{"choose --full or --plain"}
+	}
 	if client != nil {
-		return runEndpointQuery(ctx, client, externalSources, *collection, *budget, *limit, *includeSuperseded, *includeHidden, *full, positional, why)
+		return runEndpointQuery(ctx, client, externalSources, *collection, *budget, *limit, *includeSuperseded, *includeHidden, *full, *plain, positional, why)
 	}
 	var sources []mousa.SourceID
 	for _, external := range externalSources {
@@ -98,7 +103,7 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 	if *full {
 		return emit(result)
 	}
-	return emitCompactQuery(result)
+	return emitCompactQuery(result, *plain)
 }
 
 // parseQueryFlags separates positionals so flag.FlagSet can parse every option
@@ -134,7 +139,7 @@ func parseQueryFlags(flags *flag.FlagSet, args []string) ([]string, error) {
 
 // runEndpointQuery sends the query to the served store. Directory scopes have
 // no external identifier and stay offline.
-func runEndpointQuery(ctx context.Context, client *nativeClient, externalSources []string, collection string, budget uint64, limit int, includeSuperseded, includeHidden, full bool, positional []string, why string) error {
+func runEndpointQuery(ctx context.Context, client *nativeClient, externalSources []string, collection string, budget uint64, limit int, includeSuperseded, includeHidden, full, plain bool, positional []string, why string) error {
 	scope := nativeScope{Collection: collection}
 	switch {
 	case collection != "" || len(externalSources) != 0:
@@ -166,7 +171,7 @@ func runEndpointQuery(ctx context.Context, client *nativeClient, externalSources
 	if err := json.Unmarshal(result, &reply); err != nil {
 		return fmt.Errorf("decode endpoint query result: %w", err)
 	}
-	return emitCompactQuery(reply)
+	return emitCompactQuery(reply, plain)
 }
 
 type compactPassage struct {
@@ -183,7 +188,9 @@ type compactPassage struct {
 	Citations  []string       `json:"citations,omitempty"`
 }
 
-func emitCompactQuery(result mousa.QueryResult) error {
+// emitCompactQuery prints the passages as one JSON line, or with plain as
+// text: a header line "== date kind path id", the passage text, a blank line.
+func emitCompactQuery(result mousa.QueryResult, plain bool) error {
 	reply := struct {
 		NoMatch    []string           `json:"no_match,omitempty"`
 		Passages   []compactPassage   `json:"passages"`
@@ -210,6 +217,17 @@ func emitCompactQuery(result mousa.QueryResult) error {
 			}
 		}
 		reply.Passages = append(reply.Passages, compact)
+	}
+	if plain {
+		out := bufio.NewWriter(os.Stdout)
+		if len(reply.NoMatch) != 0 {
+			fmt.Fprintf(out, "no match: %s\n\n", strings.Join(reply.NoMatch, " "))
+		}
+		for _, p := range reply.Passages {
+			fmt.Fprintln(out, "==", cmp.Or(p.Date, "-"), p.Kind, cmp.Or(p.Path, "-"), cmp.Or(p.Note, p.Item))
+			fmt.Fprintf(out, "%s\n\n", strings.TrimRight(p.Text, "\n"))
+		}
+		return out.Flush()
 	}
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetEscapeHTML(false)
