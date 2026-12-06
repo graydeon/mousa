@@ -65,14 +65,14 @@ A window asked for with `--since` goes to its own file and does not move the str
 
 Under `~/.local/share/mousa/streams/` (private, created mode 0700):
 
-- `<name>/<YYYY-MM-DD>.log`: scrubbed text, appended per run, named by the UTC day the window ended (a window that crosses midnight goes wholly into that day). Search with `rg words ~/.local/share/mousa/streams/`.
+- `<name>/<YYYY-MM-DD>.log`: scrubbed text, appended per run, named by the UTC day of the window's last second. A window that crosses midnight goes wholly into the later day. Search with `rg words ~/.local/share/mousa/streams/`.
 - `<name>/<YYYY-MM-DD>.raw.gz`: the command's output exactly as received, one gzip member per run (`zcat` or `rg -z` read it).
 - `<name>/cursor` (window end), `<name>/source-cursor`, `<name>/last` (the last run line).
 - Day text files older than 7 days are gzipped on the next run (`--gzip-after DAYS`); `rg -z` searches them.
 - `runs-YYYY-MM.log`: one line per run: `<time> <name> ok|fail <since> <until> <text lines> <raw bytes> <seconds>`.
 - `CATALOG`: one line per stream: name, every, last window end, day files, text bytes, last status and time.
 
-A failed command or filter writes nothing and does not move the cursor, so the next run retries the same window. A run killed after writing but before saving its cursor repeats that one window next time: a duplicate, never a gap. Do not copy what a monitoring system already keeps: make it an `ask` stream and keep only the answers you asked for.
+A failed command or filter writes no day file and does not move the cursor, so the next run retries the same window. The runs log and `<name>/last` still record the failure. A run killed after writing but before saving its cursor repeats that one window next time: a duplicate, never a gap. Do not copy what a monitoring system already keeps: make it an `ask` stream and keep only the answers you asked for.
 
 ## What changed: digest
 
@@ -81,7 +81,7 @@ python3 adapters/streams/digest.py              # today so far, against the 7 da
 python3 adapters/streams/digest.py --day 2026-12-05 --top 10
 ```
 
-For a stream without earlier days it prints only its most frequent error-like lines, and says so once at the top. For each other stream with something to say it prints a volume line when today runs at three times or a third of the median day (pro rata for today), and the kinds of line never seen in the earlier days, most frequent first, error-like ones (`!`) ahead. Each points at `NAME/DAY.log:LINE`. Lines are compared after masking times, long numbers, decimals, hex IDs and process IDs, the same rule `condense` uses. No state: it reads the day files each time. Lines matching a regular expression in `~/.config/mousa/digest-ignore` (one per line, `#` comments; `--ignore FILE`) are never shown: keep it to clearly harmless lines.
+For a stream without earlier days it prints only its most frequent error-like lines, and says so once at the top. For each other stream with something to say it prints a volume line when the day has at least 50 lines and runs at three times or a third of the median day (pro rata for today), and the kinds of line never seen in the earlier days, most frequent first, error-like ones (`!`) ahead. Each points at `NAME/DAY.log:LINE`. Lines are compared after the `condense` mask (times, long numbers, decimals, hex IDs) and then every remaining digit, so status codes and short counts fold together. `condense` still keeps those short numbers apart. No state: it reads the day files each time. Lines matching a regular expression in `~/.config/mousa/digest-ignore` (one per line, `#` comments; `--ignore FILE`) are never shown: keep it to clearly harmless lines.
 
 From a digest line to the evidence:
 
