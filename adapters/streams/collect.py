@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -101,13 +102,25 @@ def keep(folder, stem, raw, text, mode):
             out.write(text)
 
 
+def compress(root, now, days):
+    """Gzip day text files older than days; ripgrep -z still searches them."""
+    cutoff = utc(now - days * 86400, "%Y-%m-%d")
+    for path in root.glob("*/????-??-??.log"):
+        if path.stem < cutoff:
+            temp = path.with_name(f".{path.name}.gz.tmp")
+            with open(path, "rb") as source, gzip.open(temp, "wb") as out:
+                shutil.copyfileobj(source, out)
+            os.replace(temp, path.with_name(path.name + ".gz"))
+            path.unlink()
+
+
 def catalog(root, streams):
     lines = ["# name every last-until days text-bytes last-run(status/time)\n"]
     for name, (every, _, _) in streams.items():
         folder = root / name
         cursor = folder / "cursor"
         last = folder / "last"
-        logs = list(folder.glob("*.log"))
+        logs = list(folder.glob("*.log")) + list(folder.glob("*.log.gz"))
         lines.append(" ".join((
             name, "ask" if every == "ask" else f"{every}s",
             utc(int(cursor.read_text())) if cursor.exists() else "-",
@@ -124,6 +137,7 @@ def main(argv):
     parser.add_argument("--root", default="~/.local/share/mousa/streams")
     parser.add_argument("--since", type=when, help="window start, Unix seconds or ISO time (UTC if no zone)")
     parser.add_argument("--until", type=when, help="window end, default now")
+    parser.add_argument("--gzip-after", type=int, default=7, metavar="DAYS", help="gzip day text files older than this")
     parser.add_argument("--timeout", type=int, default=600, help="seconds per command")
     args = parser.parse_args(argv)
     os.umask(0o077)
@@ -193,6 +207,7 @@ def main(argv):
         with open(root / "runs.log", "a") as out:
             out.write(line)
         replace(folder / "last", line)
+    compress(root, now, args.gzip_after)
     catalog(root, streams)
     return int(failed)
 

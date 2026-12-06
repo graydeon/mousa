@@ -116,6 +116,31 @@ class TestCollect(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertEqual(self.logs("k"), "")
 
+    def test_old_day_files_are_gzipped(self):
+        self.write("o 1h 'true'\n")
+        folder = self.root / "o"
+        folder.mkdir(parents=True)
+        folder.joinpath("2020-01-01.log").write_text("old\n")
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        folder.joinpath(f"{today}.log").write_text("new\n")
+        self.assertEqual(self.collect().returncode, 0)
+        self.assertFalse(folder.joinpath("2020-01-01.log").exists())
+        self.assertEqual(gzip.decompress(folder.joinpath("2020-01-01.log.gz").read_bytes()), b"old\n")
+        self.assertEqual(folder.joinpath(f"{today}.log").read_text(), "new\n")
+        self.assertTrue(self.root.joinpath("runs.log").exists())
+        self.assertRegex(self.root.joinpath("CATALOG").read_text(), r"\no 3600s \S+ 2 ")
+
+    def test_condense_folds_lines_that_differ_only_in_times_and_ids(self):
+        lines = "".join(f"2026-12-06T09:0{i}:01.5Z GET /healthz id=5f0c{i:04x}aa-1234 took {i}.25 ms 200\n"
+                        for i in range(5))
+        lines += ("2026-12-06T09:09:00Z disk full on sda\n"
+                  "2026-12-06T09:09:01Z GET /healthz id=5f0c0000aa-1234 took 1.5 ms 500\n")
+        out = subprocess.run([str(COLLECT.parent / "bin/condense")], input=lines,
+                             capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out, "2026-12-06T09:00:01.5Z GET /healthz id=5f0c0000aa-1234 took 0.25 ms 200 [x5]\n"
+                              "2026-12-06T09:09:00Z disk full on sda\n"
+                              "2026-12-06T09:09:01Z GET /healthz id=5f0c0000aa-1234 took 1.5 ms 500\n")
+
     def test_bad_config_is_refused(self):
         for line in ("x 5m\n", "X 5m 'echo'\n", "x 0m 'echo'\n", "x 5 'echo'\n", "x 1m a\nx 1m b\n"):
             self.write(line)

@@ -32,6 +32,7 @@ Write `bin/` as the full path to this folder. The helpers in `bin/` are short sh
 - `pve-guests HOST` reads the journal of every running Proxmox container for the window; a container whose journal cannot be read is skipped without an error. `pve-tasks HOST` lists Proxmox tasks started in the window.
 - `file-tail HOST PATH [RUNNER...]` reads what was appended to a file since the last run, by inode and byte offset. A rotated file starts again at its beginning; lines written to the old file after the last run are lost. A line still being written when read is split in two.
 - `docker-logs` reads every running container on this machine for the window.
+- `condense` is a text filter: lines that differ only in times, long numbers, decimals and hex IDs become the first of them plus ` [xN]`. A health check every second becomes one line per run. Short numbers such as status codes stay apart. Use it after any other filter (`'jq ... | bin/condense'`); search the raw file when you need every exact value.
 - `pihole HOST [RUNNER...]` reads Pi-hole's DNS query database read-only for the window: time, client, type, domain, status (Pi-hole's numeric codes). A busy network makes tens of thousands of lines an hour, so an `ask` stream fits.
 - `loki JOB [FILTER]` and `prom QUERY STEP` ask Loki and Prometheus for the window. Loki answers in pages of 5000 lines; lines that share a nanosecond across a page boundary can be skipped.
 
@@ -52,6 +53,7 @@ Under `~/.local/share/mousa/streams/` (private, created mode 0700):
 - `<name>/<YYYY-MM-DD>.log`: scrubbed text, appended per run, named by the UTC day the window ended (a window that crosses midnight goes wholly into that day). Search with `rg words ~/.local/share/mousa/streams/`.
 - `<name>/<YYYY-MM-DD>.raw.gz`: the command's output exactly as received, one gzip member per run (`zcat` or `rg -z` read it).
 - `<name>/cursor` (window end), `<name>/source-cursor`, `<name>/last` (the last run line).
+- Day text files older than 7 days are gzipped on the next run (`--gzip-after DAYS`); `rg -z` searches them.
 - `runs.log`: one line per run: `<time> <name> ok|fail <since> <until> <text lines> <raw bytes> <seconds>`.
 - `CATALOG`: one line per stream: name, every, last window end, day files, text bytes, last status and time.
 

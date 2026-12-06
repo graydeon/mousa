@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""condense: a text filter. Lines that differ only in times, long numbers, decimals and hex IDs
+become one line, the first of them, ending in " [xN]". Short numbers (status codes, counts under
+1000) stay, so "200" and "500" do not fold together. Order of first appearance is kept."""
+import re
+import sys
+
+VARIABLE = re.compile(
+    r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?"  # ISO time
+    r"|\d\d/\w{3}/\d{4}:\d\d:\d\d:\d\d(?: [+-]\d{4})?|\d\d:\d\d:\d\d(?:\.\d+)?"  # other times
+    r"|[0-9a-fA-F]{8,}(?:-[0-9a-fA-F]{4,})*|\d+\.\d+(?!\.\d)|\d{4,}")
+counts = {}
+for line in sys.stdin.buffer:
+    line = line.rstrip(b"\n").decode("utf-8", "replace")
+    key = VARIABLE.sub("#", line)
+    if key in counts:
+        counts[key][1] += 1
+    else:
+        counts[key] = [line, 1]
+for line, n in counts.values():
+    print(line if n == 1 else f"{line} [x{n}]")
