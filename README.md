@@ -58,7 +58,7 @@ The server owns the store; agents run the same commands through it. See
 | --- | --- |
 | `sync`, `query` | Index and search documents. |
 | `remember`, `notes import`, `notes export` | Save or supersede a note; import and export notes as JSONL. |
-| `move`, `withdraw` | Move an item or hide a source from search. |
+| `move`, `hide`, `withdraw` | Move an item, hide items from search, or withdraw a source. |
 | `collection create`, `list`, `add`, `remove` | Name and manage sets of sources. |
 | `serve`, `agent add` | Share one store over loopback and issue a token per agent. |
 | `changes`, `stats` | Read the change log and per-item activity counts. |

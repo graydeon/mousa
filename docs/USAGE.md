@@ -56,6 +56,19 @@ mousa -store restored.sqlite notes import --source notes < notes.jsonl
 Use `move` with `--note`, `--item`, or `--prefix` and a destination
 `--to`. Prefixes and their destinations end in `/`.
 
+`hide` moves notes or items under `hidden/`, keeping their text and old path
+after the prefix. Query leaves `hidden/` out unless `--include-hidden`. Pass
+note IDs or item IDs, `-` to read IDs from stdin, or `--prefix P/`. Move an
+item back to unhide it.
+
+```sh
+mousa -store memory.sqlite stats | awk '$1 == 0 && $5 == "live" && $6 == "notes" {print $7}' |
+  mousa -store memory.sqlite hide --source notes --why 'never read' -
+```
+
+`query --plain` prints each passage as a line `== date kind path id`, then its
+text and a blank line. A document imported with a source time shows that date.
+
 ## Read activity
 
 Pass `--why` to attach a reason to a write or a release of text. Local
@@ -72,14 +85,16 @@ mousa -store memory.sqlite changes --activity --since 0
 ```
 
 Continue with the returned `next_index`. Follow `more` until you reach
-the end of the page sequence. Activity includes attributed item changes,
+the end of the page sequence, or pass `--plain` to print every page as
+`seq time agent kind id why` lines. Activity includes attributed item changes,
 notes, moves and withdrawals. The cursor is a global log sequence. Its
 historical values can have gaps after migration.
 
 `stats` combines the read and change logs into one line per note or document.
 Its fields are `reads last-read writes last-write state source id path`. Times
 are Unix seconds, with zero for missing times. Read counts are keyed by item
-ID, so a document ID reused across sources shares its read counts.
+ID, so a document ID reused across sources shares its read counts. A served
+store answers `stats` too, at `GET /v1/stats`.
 
 ```sh
 mousa -store memory.sqlite stats | awk '$1 == 0 && $5 == "live"'
