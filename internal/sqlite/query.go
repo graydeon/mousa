@@ -124,7 +124,7 @@ func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequ
 		if err != nil {
 			return wrap(CodeInvalidQuery, "prepare lexical query", err)
 		}
-		branchHits, stats, err := searchGlobalLexical(ctx, q, quoted, allowed, req.Limit, req.Scope.Collection != "", req.IncludeSuperseded)
+		branchHits, stats, err := searchScopedLexical(ctx, q, quoted, allowed, req.Limit, req.Scope.Collection != "", req.IncludeSuperseded)
 		if err != nil {
 			return err
 		}

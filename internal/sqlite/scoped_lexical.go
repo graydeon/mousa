@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/graydeon/mousa/internal/mousa"
@@ -17,6 +18,8 @@ type lexicalScope struct {
 	id      int64
 	sources []mousa.SourceID
 }
+
+func (s lexicalScope) table() string { return "lexical_scope_" + strconv.FormatInt(s.id, 10) }
 
 func decodeLexicalScope(id int64, raw []byte) (lexicalScope, error) {
 	const width = len(mousa.SourceID{})

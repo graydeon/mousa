@@ -54,59 +54,65 @@ func decodeSQLiteVarints(blob []byte, count int) ([]uint64, error) {
 }
 
 func lexicalDocLength(block []byte) (uint64, error) {
-	sizes, err := decodeSQLiteVarints(block, 2)
-	if err != nil || sizes[0] > mousa.MaxUTF8TextSegmentBytes || sizes[1] != 0 {
+	sizes, err := decodeSQLiteVarints(block, 1)
+	if err != nil || sizes[0] > mousa.MaxUTF8TextSegmentBytes {
 		return 0, integrity("read lexical document size", "invalid FTS document size")
 	}
 	return sizes[0], nil
 }
 
-func scopeBM25Stats(ctx context.Context, q queryer, encoded string, quoted []string) (*mousa.BM25Stats, error) {
+// scopeBM25Stats sums the row count, token count and per-phrase document
+// frequencies of every eligible ancestry shard. Each shard's averages record
+// holds exactly two varints; an empty block is an empty index with zero rows
+// and zero tokens. A phrase's MATCH count reads the same postings FTS5's BM25
+// uses for the phrase's row frequency, and shards returning no hits still
+// contribute their rows to the totals.
+func scopeBM25Stats(ctx context.Context, q queryer, scopes []lexicalScope, quoted []string) (*mousa.BM25Stats, error) {
 	stats := &mousa.BM25Stats{Frequencies: make([]uint64, len(quoted))}
-	rows, err := q.QueryContext(ctx, `
-		SELECT d.sz FROM segment_lexical_rows AS r
-		LEFT JOIN segment_lexical_fts_docsize AS d ON d.id = r.rowid
-		WHERE r.scope_id IN (SELECT value FROM json_each(?))`, encoded)
-	if err != nil {
-		return nil, lexicalQueryError(ctx, err)
-	}
-	for rows.Next() {
+	for _, scope := range scopes {
 		var block []byte
-		if err := rows.Scan(&block); err != nil {
-			rows.Close()
-			return nil, lexicalIntegrityError(ctx, "read lexical document size", err)
+		if err := q.QueryRowContext(ctx, `SELECT block FROM `+scope.table()+`_data WHERE id=1`).Scan(&block); err != nil {
+			return nil, lexicalIntegrityError(ctx, "read lexical scope statistics", err)
 		}
-		length, err := lexicalDocLength(block)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		stats.Documents++
-		stats.Tokens += length
-	}
-	if err := rows.Close(); err != nil {
-		return nil, lexicalQueryError(ctx, err)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, lexicalQueryError(ctx, err)
-	}
-	counted := make(map[string]uint64, len(quoted))
-	for i, phrase := range quoted {
-		count, done := counted[phrase]
-		if !done {
-			if err := q.QueryRowContext(ctx, `
-				SELECT count(*) FROM segment_lexical_fts
-				JOIN segment_lexical_rows AS r ON r.rowid = segment_lexical_fts.rowid
-				WHERE segment_lexical_fts MATCH ?
-				  AND r.scope_id IN (SELECT value FROM json_each(?))`, phrase, encoded).Scan(&count); err != nil {
-				return nil, lexicalQueryError(ctx, err)
+		sizes := []uint64{0, 0}
+		if len(block) != 0 {
+			var err error
+			sizes, err = decodeSQLiteVarints(block, 2)
+			if err != nil {
+				return nil, integrity("read lexical scope statistics", "invalid averages record")
 			}
-			counted[phrase] = count
 		}
-		stats.Frequencies[i] = count
+		if sizes[0] > maxBM25JSONSafe-stats.Documents || sizes[1] > maxBM25JSONSafe-stats.Tokens ||
+			(sizes[0] == 0 && sizes[1] != 0) {
+			return nil, integrity("read lexical scope statistics", "invalid shard totals")
+		}
+		stats.Documents += sizes[0]
+		stats.Tokens += sizes[1]
+		if sizes[0] == 0 {
+			continue // an empty shard has no postings to scan
+		}
+		counted := make(map[string]uint64, len(quoted))
+		for i, phrase := range quoted {
+			count, done := counted[phrase]
+			if !done {
+				var rows int64
+				if err := q.QueryRowContext(ctx, `SELECT count(*) FROM `+scope.table()+
+					` WHERE `+scope.table()+` MATCH ?`, phrase).Scan(&rows); err != nil {
+					return nil, lexicalQueryError(ctx, err)
+				}
+				if rows < 0 || uint64(rows) > sizes[0] || (rows != 0 && sizes[1] == 0) {
+					return nil, integrity("read lexical scope statistics", "invalid phrase count")
+				}
+				count = uint64(rows)
+				counted[phrase] = count
+			}
+			stats.Frequencies[i] += count
+		}
 	}
 	return stats, nil
 }
+
+const maxBM25JSONSafe = 1<<53 - 1
 
 // bm25Scratch is one in-memory FTS5 index that normalizes the original query
 // phrases and counts their occurrences inside each candidate's text. It lives
