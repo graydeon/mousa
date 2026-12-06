@@ -392,7 +392,7 @@ func streamSource(externalSourceID string) (mousa.Source, error) {
 // itemRevisionObservationID derives the observation identity of a specific
 // revision: the item path plus its content digest. A changed file therefore
 // gets a fresh Observation (and fresh Artifact/Representation/Segments), while
-// re-ingesting the same content stays an exact receipt-identical retry.
+// re-ingesting the same content replays the same canonical revision.
 func itemRevisionObservationID(source mousa.Source, relativePath string, digest mousa.SHA256) (mousa.ObservationID, error) {
 	return mousa.NewObservationID(source.ID, fmt.Sprintf("%s%s@%x", itemPrefix, relativePath, digest))
 }
@@ -402,10 +402,9 @@ func itemRevisionObservationID(source mousa.Source, relativePath string, digest 
 // sync builds inputs from files; the JSONL stream builds them from records.
 // Both go through applyItem so the two input paths share one lifecycle.
 type itemInput struct {
-	ID       string
-	Content  []byte
-	Deleted  bool
-	Captured int64
+	ID      string
+	Content []byte
+	Deleted bool
 	// Path is an explicit destination location; nil leaves the current or
 	// default path alone. Served inputs record the requesting actor.
 	Path   *string
@@ -512,17 +511,17 @@ func checkImportedItemProvenance(ctx context.Context, store *sqlite.Store, input
 	if stored.OriginAuthor != input.Origin.Author {
 		return errors.New("unchanged imported memory text provenance conflicts with its stored origin author")
 	}
-	receipt, err := store.GetIngestReceipt(ctx, current.Artifact.ObservationID)
+	originTime, err := store.ItemOriginTime(ctx, current.Artifact.ObservationID)
 	if err != nil {
 		return err
 	}
-	if receipt.SourceReportedAtUsec == nil || *receipt.SourceReportedAtUsec != input.Origin.Time {
+	if originTime != input.Origin.Time {
 		return errors.New("unchanged imported memory text provenance conflicts with its stored source time")
 	}
 	return nil
 }
 
-// ingestRevision reuses accepted delivery evidence when restoring old content.
+// ingestRevision prepares immutable revision history before activation.
 // Partial preparation is immutable and can be retried without changing activation.
 func ingestRevision(ctx context.Context, store *sqlite.Store, source mousa.Source, input itemInput, digest mousa.SHA256, segmentPolicy string) (string, error) {
 	observationID, err := itemRevisionObservationID(source, input.ID, digest)
@@ -531,18 +530,6 @@ func ingestRevision(ctx context.Context, store *sqlite.Store, source mousa.Sourc
 	}
 	artifactID, err := mousa.NewArtifactID(observationID, segmentKeyPrefix)
 	if err != nil {
-		return "", err
-	}
-	capturedAtUsec := input.Captured
-	if capturedAtUsec <= 0 {
-		capturedAtUsec = time.Now().UnixMicro()
-	}
-	// No input path has a delivery sequence; only a receipt accepted earlier,
-	// possibly numbered by an older binary, carries one.
-	var sequence *uint64
-	if accepted, err := store.GetIngestReceipt(ctx, observationID); err == nil {
-		capturedAtUsec, sequence = accepted.CapturedAtUsec, accepted.Sequence
-	} else if !sqlite.IsCode(err, sqlite.CodeNotFound) {
 		return "", err
 	}
 	artifact := mousa.Artifact{
@@ -569,12 +556,7 @@ func ingestRevision(ctx context.Context, store *sqlite.Store, source mousa.Sourc
 		observation.OriginAuthor = input.Origin.Author
 		sourceReported = &input.Origin.Time
 	}
-	batch := mousa.IngestBatch{
-		AdapterID: adapterID, AdapterVersion: adapterVersion, Initiative: mousa.InitiativePush, Form: mousa.FormItem,
-		CapturedAtUsec: capturedAtUsec, Sequence: sequence, SourceReportedAtUsec: sourceReported,
-		Source: source, Observation: observation, Artifacts: []mousa.Artifact{artifact},
-	}
-	if err := store.ApplyIngest(ctx, batch); err != nil {
+	if err := store.ApplyItemIngest(ctx, source, observation, artifact, sourceReported); err != nil {
 		return "", err
 	}
 	if err := store.PutRepresentation(ctx, representation); err != nil {
@@ -645,7 +627,7 @@ func runStatus(ctx context.Context, storePath string, source mousa.Source, label
 }
 
 func sourceStatus(ctx context.Context, store *sqlite.Store, source mousa.Source, label string) (statusResult, error) {
-	state, err := store.GetIngestState(ctx, source.ID)
+	state, err := store.SourceLifecycle(ctx, source.ID)
 	if err != nil {
 		if sqlite.IsCode(err, sqlite.CodeNotFound) {
 			return statusResult{Source: label, CollectionState: "absent"}, nil
@@ -710,7 +692,7 @@ func runSyncDirectory(ctx context.Context, storePath, root string, options direc
 	}
 	for _, item := range selection.Items {
 		selected[item.ID] = struct{}{}
-		if err := add(itemInput{ID: item.ID, Content: item.content, Captured: item.captured}); err != nil {
+		if err := add(itemInput{ID: item.ID, Content: item.content}); err != nil {
 			return err
 		}
 	}

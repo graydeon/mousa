@@ -78,7 +78,7 @@ func withdrawCommand(ctx context.Context, storePath string, args []string) error
 	}
 	defer store.Close()
 	store = store.WithActivity(directActivity(commandWhy(flags)))
-	state, err := store.GetIngestState(ctx, source.ID)
+	state, err := store.SourceLifecycle(ctx, source.ID)
 	if err != nil {
 		return err
 	}

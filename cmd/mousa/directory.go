@@ -55,7 +55,6 @@ type directoryItem struct {
 	ID         string `json:"item"`
 	ByteLength int    `json:"byte_length"`
 	content    []byte
-	captured   int64
 }
 
 type directorySkip struct {
@@ -224,5 +223,5 @@ func readDirectoryItem(root *os.Root, name string, limit int64) (directoryItem, 
 	if !utf8.Valid(content) {
 		return directoryItem{}, fmt.Errorf("selected file is not UTF-8")
 	}
-	return directoryItem{ID: name, ByteLength: len(content), content: content, captured: info.ModTime().UnixMicro()}, nil
+	return directoryItem{ID: name, ByteLength: len(content), content: content}, nil
 }

@@ -922,8 +922,8 @@ func (s *nativeService) handleNote(ctx context.Context, admission mousa.RequestA
 	text := []byte(request.Text)
 	store = store.WithActivity(sqlite.Activity{Agent: admission.Principal, Why: request.Why})
 	note, created, err := store.RememberAdmitted(ctx, source.ID, text, request.Citations, request.Supersedes, request.Path, admission,
-		func(scoped *sqlite.Store, itemID string, createdAtUsec int64) error {
-			_, err := applyItem(ctx, scoped, source, itemInput{ID: itemID, Content: text, Captured: createdAtUsec, Path: request.Path, Actor: admission.Principal}, mousa.TextSegmentNoteV1)
+		func(scoped *sqlite.Store, itemID string, _ int64) error {
+			_, err := applyItem(ctx, scoped, source, itemInput{ID: itemID, Content: text, Path: request.Path, Actor: admission.Principal}, mousa.TextSegmentNoteV1)
 			return err
 		})
 	if err != nil {

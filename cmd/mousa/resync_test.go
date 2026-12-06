@@ -1,20 +1,15 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/graydeon/mousa/internal/mousa"
-	"github.com/graydeon/mousa/internal/sqlite"
 )
 
 // The resync tests cover one invariant: a second directory sync over a grown
-// or shrunken folder must number only the revisions it really ingests, so the
-// stored sequence stream stays contiguous no matter where unchanged items sort.
+// or shrunken folder ingests only the revisions that really changed, no matter
+// where unchanged items sort.
 
 func writeResyncRepro(t *testing.T, root string) {
 	t.Helper()
@@ -193,127 +188,15 @@ func TestDirectoryResyncThroughServer(t *testing.T) {
 	run.run(false, "verify")
 }
 
-// directoryReceiptSequences returns each ingest receipt's sequence, nil when
-// it carries none.
-func directoryReceiptSequences(t *testing.T, store string) []*uint64 {
-	t.Helper()
-	rows, err := openRawStore(t, store).Query(`SELECT record_json FROM ingest_receipts`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var sequences []*uint64
-	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			t.Fatal(err)
-		}
-		var receipt struct {
-			Sequence *uint64 `json:"sequence"`
-		}
-		if err := json.Unmarshal([]byte(raw), &receipt); err != nil {
-			t.Fatal(err)
-		}
-		sequences = append(sequences, receipt.Sequence)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return sequences
-}
-
-// File order in a folder is not delivery evidence, so a directory sync
-// records no sequence.
-func TestDirectoryResyncRecordsNoSequence(t *testing.T) {
+func TestDirectoryResyncDoesNotWriteReceipts(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "m.md", "Marmosets stay unchanged.")
 	writeFile(t, root, "z.md", "Zebrafish swim in the first revision.")
 	run.run(false, "sync", root)
 	writeResyncRepro(t, root)
 	run.run(false, "sync", root)
-	sequences := directoryReceiptSequences(t, run.store)
-	if len(sequences) != 5 {
-		t.Fatalf("receipts = %d, want 5", len(sequences))
-	}
-	for _, sequence := range sequences {
-		if sequence != nil {
-			t.Fatalf("directory receipt carries sequence %d", *sequence)
-		}
-	}
-}
-
-// seedNumberedReceipt accepts one item revision the way an older binary did,
-// with the delivery sequence it gave the item's sorted position.
-func seedNumberedReceipt(t *testing.T, store *sqlite.Store, source mousa.Source, id, content string, sequence uint64) {
-	t.Helper()
-	digest := mousa.SHA256(sha256.Sum256([]byte(content)))
-	observationID, err := itemRevisionObservationID(source, id, digest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	artifactID, err := mousa.NewArtifactID(observationID, segmentKeyPrefix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.ApplyIngest(t.Context(), mousa.IngestBatch{
-		AdapterID: adapterID, AdapterVersion: adapterVersion, Initiative: mousa.InitiativePush, Form: mousa.FormItem,
-		CapturedAtUsec: 1_000_000, Sequence: &sequence, Source: source,
-		Observation: mousa.Observation{Schema: mousa.ObservationSchema, ID: observationID, SourceID: source.ID, ExternalObservationID: fmt.Sprintf("%s%s@%x", itemPrefix, id, digest)},
-		Artifacts: []mousa.Artifact{{
-			Schema: mousa.ArtifactSchema, ID: artifactID, ObservationID: observationID, ArtifactKey: segmentKeyPrefix,
-			MediaType: mousa.UTF8TextMediaType, ContentSHA256: digest, ByteLength: uint64(len(content)),
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// A store an older binary numbered, including the repeated numbers a refused
-// re-sync left behind, syncs and verifies: earlier receipts keep their
-// numbers when their content returns, and new revisions carry none.
-func TestDirectoryResyncKeepsOldNumberedReceipts(t *testing.T) {
-	run, root := setup(t)
-	run.run(false, "sync", root)
-	source, _, err := directorySource(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := sqlite.Open(t.Context(), run.store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// First old run over {m, z}, then the prefix {a, b} of a refused one.
-	seedNumberedReceipt(t, store, source, "m.md", "harbor map", 1)
-	seedNumberedReceipt(t, store, source, "z.md", "harbor zone", 2)
-	seedNumberedReceipt(t, store, source, "a.md", "harbor anchor", 1)
-	seedNumberedReceipt(t, store, source, "b.md", "harbor buoy", 2)
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	writeFile(t, root, "a.md", "harbor anchor")
-	writeFile(t, root, "b.md", "harbor buoy")
-	writeFile(t, root, "m.md", "harbor map")
-	writeFile(t, root, "z.md", "harbor zone revised")
-	_, report := run.run(false, "sync", root)
-	requireItemList(t, report, "added", "a.md", "b.md", "m.md", "z.md")
-	writeFile(t, root, "z.md", "harbor zone")
-	_, report = run.run(false, "sync", root)
-	requireItemList(t, report, "updated", "z.md")
-	requireItemList(t, report, "unchanged", "a.md", "b.md", "m.md")
-
-	numbered := 0
-	for _, sequence := range directoryReceiptSequences(t, run.store) {
-		if sequence != nil {
-			numbered++
-		}
-	}
-	if numbered != 4 {
-		t.Fatalf("numbered receipts = %d, want the 4 seeded ones", numbered)
-	}
-	_, found := run.run(false, "query", "--full", root, "zone")
-	if item := firstItem(t, found); item != "z.md" {
-		t.Fatalf("restored z.md not found, got %q", item)
+	if got := countRows(t, openRawStore(t, run.store), "ingest_receipts"); got != 0 {
+		t.Fatalf("receipts = %d, want 0", got)
 	}
 	run.run(false, "verify")
 }
