@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime, timedelta, timezone
 import gzip
+import json
 import os
 from pathlib import Path
 import re
@@ -22,7 +23,15 @@ ALARM = re.compile(r"error|fail|fatal|panic|denied|refused|timed out|unreachable
 
 
 def normalize(line):
-    """A line's kind for novelty: every number masked, so counters and serials do not make it new."""
+    """A line's kind for novelty: every number masked, so counters and serials do not make it new.
+    A JSON log line's kind is its level, logger and message, not its per-request fields."""
+    if line.startswith("{"):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            record = None
+        if isinstance(record, dict):
+            line = " ".join(str(record.get(k, "")) for k in ("level", "logger", "msg", "error"))
     return DIGITS.sub("#", VARIABLE.sub("#", line))
 
 

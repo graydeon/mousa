@@ -105,6 +105,14 @@ class TestDigest(unittest.TestCase):
         self.assertNotIn("error reading block", "\n".join(lines[top:top + 4]))
         self.assertTrue(lines[top + 3] == "" or not lines[top + 3].startswith(" x"))
 
+    def test_json_lines_fold_by_level_logger_and_message(self):
+        line = ('{{"level":"error","ts":17939902{i}.36,"logger":"http.log.error","msg":"dial tcp 10.0.0.{i}:8800: '
+                'connect: no route to host","request":{{"remote_port":"4{i}366","uri":"/item/{w}"}}}}\n')
+        self.web.joinpath("2026-01-08.log").write_text(normal("2026-01-08") + "".join(line.format(i=i, w=chr(97 + i % 26) * 3) for i in range(10, 40)))
+        out = self.digest()
+        self.assertIn("new x30 web/2026-01-08.log:101", out)
+        self.assertNotIn("more new kinds", out)
+
 
 if __name__ == "__main__":
     unittest.main()
