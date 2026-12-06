@@ -61,7 +61,7 @@ The server owns the store; agents run the same commands through it. See
 | `move`, `withdraw` | Move an item or hide a source from search. |
 | `collection create`, `list`, `add`, `remove` | Name and manage sets of sources. |
 | `serve`, `agent add` | Share one store over loopback and issue a token per agent. |
-| `changes` | Read the change log. |
+| `changes`, `stats` | Read the change log and per-item activity counts. |
 | `status`, `verify`, `recheck` | Inspect a source, check a store, or check a note's citations. |
 | `migrate`, `version` | Upgrade a store and identify the binary. |
 

@@ -75,6 +75,15 @@ the end of the page sequence. Activity includes attributed item changes,
 notes, moves and withdrawals. The cursor is a global log sequence. Its
 historical values can have gaps after migration.
 
+`stats` combines the read and change logs into one line per note or document.
+Its fields are `reads last-read writes last-write state source id path`. Times
+are Unix seconds, with zero for missing times. Read counts are keyed by item
+ID, so a document ID reused across sources shares its read counts.
+
+```sh
+mousa -store memory.sqlite stats | awk '$1 == 0 && $5 == "live"'
+```
+
 ## Share a store on loopback
 
 Create a token per agent and keep the token files private. A token gives
@@ -82,7 +91,11 @@ the agent read and write access to the shared store. The principal ID
 attributes served reads and writes. Existing principal files can be reused.
 The server ignores legacy `read_sources` and `write_sources` fields.
 
+A new server needs a store file. Run the empty sync below once if you have
+yet to index any content.
+
 ```sh
+mousa -store memory.sqlite sync --source bootstrap </dev/null
 mousa agent add reader --config principals.json --token-file reader.token
 mousa -store memory.sqlite serve --config principals.json --listen 127.0.0.1:8787
 ```
