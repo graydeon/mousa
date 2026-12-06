@@ -43,7 +43,7 @@ def day_file(folder, day):
     return None
 
 
-def digest(folder, day, history, fraction, top):
+def digest(folder, day, history, fraction, top, ignore=None):
     """Return (report lines, whether the stream has earlier days). Empty when nothing stands out.
     Without earlier days every line is new, so only error-like kinds are shown."""
     today = day_file(folder, day)
@@ -62,7 +62,7 @@ def digest(folder, day, history, fraction, top):
     for number, text, count in read(today):
         total += count
         key = normalize(text)
-        if key not in seen:
+        if key not in seen and not (ignore and ignore.search(text)):
             entry = new.setdefault(key, [0, number, text])
             entry[0] += count
     report = []
@@ -89,8 +89,19 @@ def main(argv):
     parser.add_argument("--day", help="UTC day YYYY-MM-DD, default today (compared pro rata)")
     parser.add_argument("--days", type=int, default=7, help="earlier days to compare with")
     parser.add_argument("--top", type=int, default=5, help="new kinds of line shown per stream")
+    parser.add_argument("--ignore", default="~/.config/mousa/digest-ignore",
+                        help="file of regular expressions, one per line, for lines never worth showing")
     args = parser.parse_args(argv)
     root = Path(os.path.expanduser(args.root))
+    ignore = None
+    try:
+        patterns = [line for line in Path(os.path.expanduser(args.ignore)).read_text().splitlines()
+                    if line.strip() and not line.startswith("#")]
+        ignore = re.compile("|".join(f"(?:{p})" for p in patterns)) if patterns else None
+    except FileNotFoundError:
+        pass
+    except (OSError, re.error) as error:
+        parser.error(f"--ignore: {error}")
     now = datetime.now(timezone.utc)
     day = args.day or now.strftime("%Y-%m-%d")
     midnight = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
@@ -99,7 +110,7 @@ def main(argv):
           f" in {root} ('!' = error-like; raw: rg -z -F 'text' NAME/{day}.raw.gz)")
     quiet, fresh, sections = 0, [], []
     for folder in sorted(p for p in root.iterdir() if p.is_dir()):
-        report, history = digest(folder, day, args.days, fraction, args.top)
+        report, history = digest(folder, day, args.days, fraction, args.top, ignore)
         if not history:
             fresh.append(folder.name)
         if report:

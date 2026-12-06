@@ -81,7 +81,7 @@ python3 adapters/streams/digest.py              # today so far, against the 7 da
 python3 adapters/streams/digest.py --day 2026-12-05 --top 10
 ```
 
-For a stream without earlier days it prints only its most frequent error-like lines, and says so once at the top. For each other stream with something to say it prints a volume line when today runs at three times or a third of the median day (pro rata for today), and the kinds of line never seen in the earlier days, most frequent first, error-like ones (`!`) ahead. Each points at `NAME/DAY.log:LINE`. Lines are compared after masking times, long numbers, decimals, hex IDs and process IDs, the same rule `condense` uses. No state: it reads the day files each time.
+For a stream without earlier days it prints only its most frequent error-like lines, and says so once at the top. For each other stream with something to say it prints a volume line when today runs at three times or a third of the median day (pro rata for today), and the kinds of line never seen in the earlier days, most frequent first, error-like ones (`!`) ahead. Each points at `NAME/DAY.log:LINE`. Lines are compared after masking times, long numbers, decimals, hex IDs and process IDs, the same rule `condense` uses. No state: it reads the day files each time. Lines matching a regular expression in `~/.config/mousa/digest-ignore` (one per line, `#` comments; `--ignore FILE`) are never shown: keep it to clearly harmless lines.
 
 From a digest line to the evidence:
 

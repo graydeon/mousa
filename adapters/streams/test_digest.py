@@ -30,8 +30,9 @@ class TestDigest(unittest.TestCase):
                 self.web.joinpath(f"{day}.log").write_text(text)
         (self.root / "empty").mkdir()
 
-    def digest(self):
-        result = subprocess.run([sys.executable, str(DIGEST), "--root", str(self.root), "--day", "2026-01-08"],
+    def digest(self, *extra):
+        result = subprocess.run([sys.executable, str(DIGEST), "--root", str(self.root), "--day", "2026-01-08",
+                                 "--ignore", str(self.root / "no-ignore-file"), *extra],
                                 capture_output=True, text=True, check=True)
         return result.stdout
 
@@ -70,6 +71,17 @@ class TestDigest(unittest.TestCase):
         self.assertIn("fresh\n !x7 fresh/2026-01-08.log:101  ", out)
         self.assertNotIn("GET /api/item", out)
         self.assertIn("2 streams with nothing to show", out)
+
+    def test_ignore_file_drops_harmless_lines_only(self):
+        self.web.joinpath("2026-01-08.log").write_text(
+            normal("2026-01-08") + "perl: warning: Setting locale failed. [x203]\n"
+            "2026-01-08T11:00:01Z disk[42]: error writing block 123456 on sda\n")
+        ignore = self.root / "ignore"
+        ignore.write_text("# harmless\nSetting locale failed\n")
+        out = self.digest("--ignore", str(ignore))
+        self.assertNotIn("locale", out)
+        self.assertIn("error writing block", out)
+        self.assertIn("locale", self.digest())
 
 
 if __name__ == "__main__":
