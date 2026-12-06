@@ -171,8 +171,7 @@ func TestNoteSupersessionLeafTamper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Query filters superseded notes in SQL and does not re-verify leaves;
-	// verify must catch the tampered replacement leaf.
+	// Default query omits the superseded note; an explicit include must still verify the replacement's leaf.
 	run.run(false, "remember", "--source", "notes", "other latest")
 	rawExec(t, run.store, fmt.Sprintf(`UPDATE log SET leaf_hash = x'%s' WHERE kind = 'note' AND record_id = x'%x'`,
 		hex.EncodeToString(bytes.Repeat([]byte{0x55}, 32)), replacement))
@@ -180,6 +179,7 @@ func TestNoteSupersessionLeafTamper(t *testing.T) {
 	if stderr == "" {
 		t.Fatal("verify accepted a tampered replacement leaf")
 	}
+	run.run(true, "query", "--include-superseded", "--source", "notes", "dock")
 }
 
 func TestServedNoteSupersession(t *testing.T) {
