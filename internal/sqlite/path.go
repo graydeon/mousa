@@ -43,7 +43,7 @@ func localItemPath(ctx context.Context, q queryer, sourceID mousa.SourceID, item
 // comparison, active and inactive rows alike. A single selector on a missing
 // item is not found; a prefix that moves nothing and a single item already
 // at the destination are both an empty result.
-func moveEntries(ctx context.Context, q queryer, sourceID mousa.SourceID, selector mousa.MoveSelector, grants grantSet) ([]mousa.PathMoveEntry, error) {
+func moveEntries(ctx context.Context, q queryer, sourceID mousa.SourceID, selector mousa.MoveSelector) ([]mousa.PathMoveEntry, error) {
 	entries := []mousa.PathMoveEntry{}
 	add := func(itemID, old string) error {
 		to := selector.To
@@ -53,9 +53,6 @@ func moveEntries(ctx context.Context, q queryer, sourceID mousa.SourceID, select
 				return integrity("move", "item path disagrees with prefix selection")
 			}
 			to = strings.TrimSuffix(selector.To, "/") + "/" + rest
-		}
-		if !grants.allowsPath(sourceID, old) || !grants.allowsPath(sourceID, to) {
-			return deniedWritePath()
 		}
 		if !mousa.ValidPath(to) {
 			return wrap(CodeInvalidRecord, "move", fmt.Errorf("destination %q is not a valid path", to))
@@ -336,6 +333,9 @@ func (store *Store) SetDocumentPath(ctx context.Context, sourceID mousa.SourceID
 	}
 	moved := false
 	err := store.writeImmediate(ctx, "set item path", func(conn *sql.Conn) error {
+		if err := requireSourceWritable(ctx, conn, sourceID); err != nil {
+			return err
+		}
 		old, err := localItemPath(ctx, conn, sourceID, itemID)
 		if err != nil {
 			return err
@@ -367,7 +367,7 @@ func moveActor(actor string) string {
 // Move relocates one note, one document item, or every item under a path
 // prefix, logging exactly one path_move leaf per operation. An unchanged
 // single destination or an empty prefix result is a no-op with no leaf.
-func (store *Store) Move(ctx context.Context, sourceID mousa.SourceID, selector mousa.MoveSelector, actor string, served bool) ([]mousa.PathMoveEntry, error) {
+func (store *Store) Move(ctx context.Context, sourceID mousa.SourceID, selector mousa.MoveSelector, actor string, _ bool) ([]mousa.PathMoveEntry, error) {
 	if err := store.requireWritable("move"); err != nil {
 		return nil, err
 	}
@@ -391,21 +391,11 @@ func (store *Store) Move(ctx context.Context, sourceID mousa.SourceID, selector 
 	}
 	var entries []mousa.PathMoveEntry
 	err := store.writeImmediate(ctx, "move", func(conn *sql.Conn) error {
-		// The destination source must allow access and stay live; the check
-		// reruns inside the write transaction on every call.
-		var grants sourceGrants
-		var accessErr error
-		if served {
-			grants, accessErr = writableSourceGrants(ctx, conn, actor, sourceID)
-		}
-		if accessErr == nil {
-			accessErr = requireAllowedSource(ctx, conn, sourceID)
-		}
-		if accessErr != nil {
-			return accessErr
+		if err := requireSourceWritable(ctx, conn, sourceID); err != nil {
+			return err
 		}
 		var err error
-		entries, err = moveEntries(ctx, conn, sourceID, selector, grants.Write)
+		entries, err = moveEntries(ctx, conn, sourceID, selector)
 		if err != nil {
 			return err
 		}

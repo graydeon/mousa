@@ -67,9 +67,9 @@ func writeNoteItemCitations(_ context.Context, _ *sql.Conn, _ mousa.SHA256, cita
 	return nil
 }
 
-// RequireDocumentSource refuses document writes on a source that holds notes.
-// An absent or empty source is still a document source. Inside a document
-// batch it joins the scoped write transaction.
+// RequireDocumentSource refuses document writes on a withdrawn source or one
+// that holds notes. An absent or empty source is still a document source.
+// Inside a document batch it joins the scoped write transaction.
 func (store *Store) RequireDocumentSource(ctx context.Context, id mousa.SourceID) error {
 	if store.writeConn != nil {
 		return requireDocumentSource(ctx, store.writeConn, id)
@@ -78,6 +78,9 @@ func (store *Store) RequireDocumentSource(ctx context.Context, id mousa.SourceID
 }
 
 func requireDocumentSource(ctx context.Context, q queryRower, id mousa.SourceID) error {
+	if err := requireSourceWritable(ctx, q, id); err != nil {
+		return err
+	}
 	hasNotes, err := sourceHasNotes(ctx, q, id)
 	if err != nil {
 		return classify("check document source", err)
@@ -241,7 +244,7 @@ func (store *Store) RememberForPrincipal(ctx context.Context, sourceID mousa.Sou
 	return store.remember(ctx, sourceID, principal, text, citations, supersedes, path, apply, true)
 }
 
-func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, author string, text []byte, citations []string, supersedes []mousa.SHA256, path *string, apply func(*Store, string, int64) error, served bool) (RememberedNote, error) {
+func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, author string, text []byte, citations []string, supersedes []mousa.SHA256, _ *string, apply func(*Store, string, int64) error, _ bool) (RememberedNote, error) {
 	if err := store.requireWritable("remember note"); err != nil {
 		return RememberedNote{}, err
 	}
@@ -251,27 +254,7 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 	}
 	var result RememberedNote
 	err = store.writeImmediate(ctx, "remember note", func(conn *sql.Conn) error {
-		var write grantSet
-		if served {
-			grants, accessErr := writableSourceGrants(ctx, conn, author, sourceID)
-			write = grants.Write
-			destination := mousa.DefaultNotePath
-			if path != nil {
-				destination = *path
-			}
-			if accessErr == nil && !write.allowsPath(sourceID, destination) {
-				accessErr = deniedWritePath()
-			}
-			if accessErr == nil {
-				accessErr = requireAllowedSource(ctx, conn, sourceID)
-			}
-			if accessErr == nil {
-				accessErr = requireNoteItems(ctx, conn, sourceID)
-			}
-			if accessErr != nil {
-				return accessErr
-			}
-		} else if err := requireNoteDestination(ctx, conn, sourceID); err != nil {
+		if err := requireNoteDestination(ctx, conn, sourceID); err != nil {
 			return err
 		}
 		contentDigest := mousa.SHA256(sha256.Sum256(text))
@@ -283,9 +266,6 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 		existing, _, err := getNote(ctx, conn, sourceID, itemID)
 		switch {
 		case err == nil:
-			if err := checkNoteWritePaths(ctx, conn, write, sourceID, existing.ID, existing.Supersedes); err != nil {
-				return err
-			}
 			// A replay that omits the flag keeps the stored edges; only an
 			// explicitly different set conflicts.
 			if len(targets) != 0 && !slices.Equal(existing.Supersedes, targets) {
@@ -302,9 +282,6 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 			return nil
 		case IsCode(err, CodeNotFound):
 		default:
-			return err
-		}
-		if err := checkNoteWritePaths(ctx, conn, write, sourceID, mousa.SHA256{}, targets); err != nil {
 			return err
 		}
 		// Every replacement target must already exist as a note of this
@@ -336,50 +313,11 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 	return result, nil
 }
 
-func checkNoteWritePaths(ctx context.Context, q queryer, grants grantSet, source mousa.SourceID, existing mousa.SHA256, targets []mousa.SHA256) error {
-	if len(grants[source]) == 0 {
-		return nil
-	}
-	check := func(id mousa.SHA256) error {
-		var item, path string
-		err := resolveNoteLocation(ctx, q, source, id).Scan(&item, &path)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && !grants.allowsPath(source, path) {
-			return deniedWritePath()
-		}
-		return classify("read note path for write", err)
-	}
-	if existing != (mousa.SHA256{}) {
-		if err := check(existing); err != nil {
-			return err
-		}
-	}
-	for _, target := range targets {
-		if err := check(target); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func requireNoteDestination(ctx context.Context, q queryer, sourceID mousa.SourceID) error {
-	if err := requireNoteAccess(ctx, q, sourceID); err != nil {
+	if err := requireSourceWritable(ctx, q, sourceID); err != nil {
 		return err
 	}
 	return requireNoteItems(ctx, q, sourceID)
-}
-
-// requireNoteAccess keeps the offline conflict-coded destination check so
-// direct callers keep their existing error; admitted requests use the typed
-// access-denied variant.
-func requireNoteAccess(ctx context.Context, q queryer, sourceID mousa.SourceID) error {
-	decision, err := currentSourceDecision(ctx, q, sourceID)
-	if err != nil {
-		return err
-	}
-	if decision.Access != mousa.SourceAccessAllow || decision.WithdrawalID != nil {
-		return wrap(CodeConflict, "write note", errors.New("destination source must allow access and not be withdrawn"))
-	}
-	return nil
 }
 
 func requireNoteItems(ctx context.Context, q queryer, sourceID mousa.SourceID) error {
@@ -580,21 +518,7 @@ func (store *Store) ExportNotes(ctx context.Context, sourceID mousa.SourceID) ([
 	if _, err := getSource(ctx, tx, sourceID); err != nil {
 		return nil, err
 	}
-	access, _, err := snapshotAccess(ctx, tx, sourceID)
-	if err != nil {
-		return nil, err
-	}
-	if access != mousa.SourceAccessAllow {
-		return nil, wrap(CodeConflict, "export notes", errors.New("source access is denied"))
-	}
-	state, err := getIngestState(ctx, tx, sourceID)
-	switch {
-	case err == nil:
-		if state.CollectionState == mousa.CollectionWithdrawn {
-			return nil, wrap(CodeConflict, "export notes", errors.New("source is withdrawn"))
-		}
-	case IsCode(err, CodeNotFound):
-	default:
+	if err := requireSourceWritable(ctx, tx, sourceID); err != nil {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT item_id FROM notes WHERE source_id = ? ORDER BY item_id`, sourceID[:])

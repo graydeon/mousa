@@ -366,26 +366,14 @@ func removeRepresentationIndex(ctx context.Context, conn *sql.Conn, sourceID mou
 	return nil
 }
 
-// WritableLocalItemIDs lists the active item IDs of a document source whose
-// current path the principal may write. It applies the write checks of a
-// served document request, so a client can name exactly the items it could
-// delete: a denied, withdrawn, unknown or ungranted source is access denied.
-func (store *Store) WritableLocalItemIDs(ctx context.Context, principal string, source mousa.SourceID) ([]string, error) {
+// WritableLocalItemIDs lists the active item IDs of a document source. The
+// principal argument is retained for the transitional served API and ignored.
+func (store *Store) WritableLocalItemIDs(ctx context.Context, _ string, source mousa.SourceID) ([]string, error) {
 	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, classify("begin writable item list", err)
 	}
 	defer tx.Rollback()
-	grants, err := currentGrants(ctx, tx, principal)
-	if err != nil {
-		return nil, err
-	}
-	if !grants.Write.allowsSource(source) {
-		return nil, deniedWritePath()
-	}
-	if err := requireAllowedSource(ctx, tx, source); err != nil {
-		return nil, err
-	}
 	if err := requireDocumentSource(ctx, tx, source); err != nil {
 		return nil, err
 	}
@@ -403,9 +391,7 @@ func (store *Store) WritableLocalItemIDs(ctx context.Context, principal string, 
 		if !validStoredPath(path, item) {
 			return nil, integrity("list writable items", "invalid item path projection")
 		}
-		if grants.Write.allowsPath(source, path) {
-			items = append(items, item)
-		}
+		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, classify("list writable items", err)
@@ -531,44 +517,13 @@ func (store *Store) LocalSourceCounts(ctx context.Context, sourceID mousa.Source
 	return active, observations, nil
 }
 
-func (store *Store) ApplyServedDocument(ctx context.Context, principal string, source mousa.SourceID, item string, path *string, apply func(*Store) error) error {
+func (store *Store) ApplyServedDocument(ctx context.Context, _ string, source mousa.SourceID, _ string, _ *string, apply func(*Store) error) error {
 	return store.writeImmediateAttempts(ctx, "apply served document", syncWriteAttempts, func(conn *sql.Conn) error {
 		scoped := *store
 		scoped.writeConn = conn
-		grants, err := writableSourceGrants(ctx, conn, principal, source)
-		if err != nil {
-			return err
-		}
-		if err := requireAllowedSource(ctx, conn, source); err != nil {
-			return err
-		}
 		if err := requireDocumentSource(ctx, conn, source); err != nil {
 			return err
 		}
-		if len(grants.Write[source]) != 0 {
-			if err := checkDocumentWritePaths(ctx, conn, grants.Write, source, item, path); err != nil {
-				return err
-			}
-		}
 		return apply(&scoped)
 	})
-}
-
-func checkDocumentWritePaths(ctx context.Context, q queryer, grants grantSet, source mousa.SourceID, item string, path *string) error {
-	current, err := localItemPath(ctx, q, source, item)
-	switch {
-	case IsCode(err, CodeNotFound):
-		current = item
-	case err != nil:
-		return err
-	case !grants.allowsPath(source, current):
-		return deniedWritePath()
-	}
-	if path != nil {
-		current = *path
-	}
-	if !grants.allowsPath(source, current) {
-		return deniedWritePath()
-	}
-	return nil
 }

@@ -14,16 +14,15 @@ func (store *Store) ApplyItemIngest(ctx context.Context, source mousa.Source, ob
 		return wrap(CodeInvalidRecord, "ingest item", errors.New("invalid item lineage or origin time"))
 	}
 	return store.writeImmediate(ctx, "ingest item", func(conn *sql.Conn) error {
-		if err := requireSourceWritable(ctx, conn, source.ID); err != nil {
+		if store.noteWrite {
+			if err := requireSourceWritable(ctx, conn, source.ID); err != nil {
+				return err
+			}
+		} else if err := requireDocumentSource(ctx, conn, source.ID); err != nil {
 			return err
 		}
 		scoped := *store
 		scoped.writeConn = conn
-		if !store.noteWrite {
-			if err := requireDocumentSource(ctx, conn, source.ID); err != nil {
-				return err
-			}
-		}
 		if err := scoped.PutSource(ctx, source); err != nil {
 			return err
 		}
