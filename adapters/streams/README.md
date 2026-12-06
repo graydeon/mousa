@@ -30,7 +30,7 @@ Write `bin/` as the full path to this folder. The helpers in `bin/` are short sh
 
 - `journal HOST` (`-` for this machine) and `vm-journal HOST VMID` (Proxmox guest agent) read a journal by cursor, so no entry is missed or repeated. The guest agent caps its output; a backlog bigger than that cap fails every run (see the runs log). To skip the backlog, delete the stream's `cursor` and `source-cursor`: the next run starts one interval back.
 - `pve-guests HOST` reads the journal of every running Proxmox container for the window; a container whose journal cannot be read is skipped without an error. `pve-tasks HOST` lists Proxmox tasks started in the window.
-- `file-tail HOST PATH [RUNNER...]` reads what was appended to a file since the last run, by inode and byte offset. A rotated file starts again at its beginning; lines written to the old file after the last run are lost. A line still being written when read is split in two.
+- `file-tail HOST PATH [RUNNER...]` reads what was appended to a file since the last run, by inode and byte offset. A rotated file starts again at its beginning; lines written to the old file after the last run are lost. A line still being written when read is split in two. The helper needs Linux procfs and GNU coreutils. If the file shrinks during a read, the run fails and retries; a truncate-and-regrow inside one read can remain indistinguishable.
 - `docker-logs [HOST [RUNNER...]]` reads every running Docker container for the window, on this machine or inside a guest (`docker-logs host1 pct exec 300 --`).
 - `condense` is a text filter: lines that differ only in times, long numbers, decimals and hex IDs become the first of them plus ` [xN]`. A health check every second becomes one line per run. Short numbers such as status codes stay apart. Use it after any other filter (`'jq ... | bin/condense'`); search the raw file when you need every exact value.
 - `pihole HOST [RUNNER...]` reads Pi-hole's DNS query database read-only for the window: time, client, type, domain, status (Pi-hole's numeric codes). A busy network makes tens of thousands of lines an hour, so an `ask` stream fits.
@@ -43,6 +43,21 @@ python3 adapters/streams/collect.py                      # every due stream; run
 python3 adapters/streams/collect.py host1-journal        # one stream now
 python3 adapters/streams/collect.py cpu-hourly --since 2026-12-01 --until 2026-12-02
 ```
+
+A stream can also own the periodic Markdown session tree refresh described in
+[../sessions/README.md](../sessions/README.md):
+
+```text
+sessions 75m 'python3 /path/to/adapters/sessions/refresh.py "$HOME/.local/share/mousa/sessions"'
+```
+
+This refreshes the existing tree. The refresh leaves stdout empty, so the collector
+tracks only the run status rather than copying session prose into stream logs. A
+75-minute stream becomes due at 60 minutes on a five-minute timer because the
+collector runs streams at 80% of their configured interval. Use this instead of a
+separate session refresh timer; it is not a replacement for the reader check timer.
+The collector's per-command timeout applies to the refresh, so do not remove the old
+timer before verifying that one catch-up pass succeeds within its configured timeout.
 
 A window asked for with `--since` goes to its own file and does not move the stream's cursor; asking again replaces that file. Exit status is 1 if any stream failed; the others still run.
 

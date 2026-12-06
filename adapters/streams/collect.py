@@ -83,7 +83,10 @@ def run(name, stream, since, until, cursor, timeout):
     # A source with its own cursor (journalctl --show-cursor) ends with "-- cursor: X".
     head, _, tail = raw.rstrip(b"\n").rpartition(b"\n")
     if tail.startswith(b"-- cursor: "):
-        cursor = tail[11:].decode()
+        try:
+            cursor = tail[11:].decode()
+        except UnicodeDecodeError:
+            raise RuntimeError("source cursor is not UTF-8") from None
         head = head.rstrip(b"\n")  # blank lines before the cursor line are dropped
         raw = head + b"\n" if head else b""
     text = shell(text_filter, env, raw, timeout, "text filter") if text_filter else raw
@@ -94,11 +97,13 @@ def run(name, stream, since, until, cursor, timeout):
 
 
 def keep(folder, stem, raw, text, mode):
-    if raw:
-        with gzip.open(folder / f"{stem}.raw.gz", mode + "b") as out:
+    raw_path = folder / f"{stem}.raw.gz"
+    text_path = folder / f"{stem}.log"
+    if raw or (mode == "w" and raw_path.exists()):
+        with gzip.open(raw_path, mode + "b") as out:
             out.write(raw)
-    if text:
-        with open(folder / f"{stem}.log", mode) as out:
+    if text or (mode == "w" and text_path.exists()):
+        with open(text_path, mode) as out:
             out.write(text)
 
 
