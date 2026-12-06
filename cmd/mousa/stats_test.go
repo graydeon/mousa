@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
@@ -52,5 +53,28 @@ func TestStats(t *testing.T) {
 	}
 	if served != string(out) {
 		t.Fatalf("served stats differ from local:\nlocal:\n%s\nserved:\n%s", out, served)
+	}
+}
+
+func TestServedLongLineListsMatchLocal(t *testing.T) {
+	run, _ := setup(t)
+	var input strings.Builder
+	suffix := strings.Repeat("a", 4090)
+	for i := range 2100 {
+		fmt.Fprintln(&input, record(fmt.Sprintf("%06d%s", i, suffix), "Sample text."))
+	}
+	run.runInput(input.String(), false, "sync", "--source", "docs")
+	endpoint, writerToken, _ := readLogDaemon(t, run)
+	for _, args := range [][]string{{"stats"}, {"changes", "--activity", "--plain", "--since", "0"}} {
+		t.Run(args[0], func(t *testing.T) {
+			_, local, _ := run.runExit(args...)
+			if len(local) <= nativeMaxResponseBytes {
+				t.Fatalf("local output is %d bytes, fixture must exceed the JSON response limit", len(local))
+			}
+			code, served, stderr := runEndpoint(t, endpoint, writerToken, "", args...)
+			if code != 0 || served != local {
+				t.Fatalf("served result: status %d, %d bytes, want %d bytes; stderr: %s", code, len(served), len(local), stderr)
+			}
+		})
 	}
 }

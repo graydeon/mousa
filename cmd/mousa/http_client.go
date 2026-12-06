@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -105,17 +106,25 @@ func (c *nativeClient) send(ctx context.Context, method, route string, request a
 		}
 		body = data
 	}
+	suffix := ""
+	if method == http.MethodPost {
+		suffix = "; outcome unknown"
+	}
+	response, err := c.request(ctx, method, route, body, suffix)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	return readNativeReply(response, suffix)
+}
+
+func (c *nativeClient) request(ctx context.Context, method, route string, body []byte, suffix string) (*http.Response, error) {
 	httpRequest, err := http.NewRequestWithContext(ctx, method, c.base+route, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
 	httpRequest.Header.Set("Authorization", "Bearer "+c.token)
-	write := method == http.MethodPost
-	suffix := ""
-	if write {
-		suffix = "; outcome unknown"
-	}
 	response, err := c.http.Do(httpRequest)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -123,7 +132,10 @@ func (c *nativeClient) send(ctx context.Context, method, route string, request a
 		}
 		return nil, errors.New("endpoint request did not complete" + suffix)
 	}
-	defer response.Body.Close()
+	return response, nil
+}
+
+func readNativeReply(response *http.Response, suffix string) (json.RawMessage, error) {
 	data, err := io.ReadAll(io.LimitReader(response.Body, nativeMaxResponseBytes+1))
 	if err != nil || len(data) > nativeMaxResponseBytes {
 		return nil, errors.New("endpoint response could not be read" + suffix)
@@ -169,6 +181,52 @@ func (c *nativeClient) post(ctx context.Context, route string, request any) (jso
 // get reads one endpoint and returns the envelope's raw result.
 func (c *nativeClient) get(ctx context.Context, route string) (json.RawMessage, error) {
 	return c.send(ctx, http.MethodGet, route, nil)
+}
+
+// getLines decodes a successful {"result":{"lines":[...]}} reply one line at
+// a time. Whole-store listings can grow past the cap on ordinary JSON replies.
+func (c *nativeClient) getLines(ctx context.Context, route string, out io.Writer) error {
+	response, err := c.request(ctx, http.MethodGet, route, nil, "")
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		_, err := readNativeReply(response, "")
+		return err
+	}
+	decoder := json.NewDecoder(response.Body)
+	expect := func(tokens ...json.Token) bool {
+		for _, want := range tokens {
+			got, err := decoder.Token()
+			if err != nil || got != want {
+				return false
+			}
+		}
+		return true
+	}
+	unreadable := errors.New("endpoint returned an unreadable reply")
+	if !expect(json.Delim('{'), "result", json.Delim('{'), "lines", json.Delim('[')) {
+		return unreadable
+	}
+	buffer := bufio.NewWriter(out)
+	for decoder.More() {
+		token, err := decoder.Token()
+		line, ok := token.(string)
+		if err != nil || !ok {
+			return unreadable
+		}
+		if _, err := fmt.Fprintln(buffer, line); err != nil {
+			return err
+		}
+	}
+	if !expect(json.Delim(']'), json.Delim('}'), json.Delim('}')) {
+		return unreadable
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return unreadable
+	}
+	return buffer.Flush()
 }
 
 // emitRawResult prints a raw endpoint result in the same indented shape the

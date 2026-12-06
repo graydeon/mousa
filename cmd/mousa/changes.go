@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -33,18 +32,7 @@ func changesCommand(ctx context.Context, path string, client *nativeClient, args
 		if !*activity || !*plain {
 			return usageError{"a served store supports changes --activity --plain --since SEQ"}
 		}
-		result, err := client.get(ctx, "/v1/changes?since="+strconv.FormatUint(since, 10))
-		if err != nil {
-			return err
-		}
-		var reply struct{ Lines []string }
-		if err := json.Unmarshal(result, &reply); err != nil {
-			return err
-		}
-		for _, line := range reply.Lines {
-			fmt.Println(line)
-		}
-		return nil
+		return client.getLines(ctx, "/v1/changes?since="+strconv.FormatUint(since, 10), os.Stdout)
 	}
 	scope := mousa.Scope{Collection: *collection}
 	if *source != "" {

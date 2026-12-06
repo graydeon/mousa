@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -28,18 +27,7 @@ func statsCommand(ctx context.Context, storePath string, client *nativeClient, a
 		return usageError{"stats takes no arguments"}
 	}
 	if client != nil {
-		result, err := client.get(ctx, "/v1/stats")
-		if err != nil {
-			return err
-		}
-		var reply struct{ Lines []string }
-		if err := json.Unmarshal(result, &reply); err != nil {
-			return err
-		}
-		for _, line := range reply.Lines {
-			fmt.Println(line)
-		}
-		return nil
+		return client.getLines(ctx, "/v1/stats", os.Stdout)
 	}
 	store, err := sqlite.OpenReadOnly(ctx, storePath)
 	if err != nil {
