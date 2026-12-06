@@ -81,7 +81,13 @@ python3 adapters/streams/digest.py              # today so far, against the 7 da
 python3 adapters/streams/digest.py --day 2026-12-05 --top 10
 ```
 
-It opens with the error-like kinds of line that no earlier day of the same stream had, across all streams, most frequent first. For a stream without earlier days it prints only its most frequent error-like lines, and says so once at the top. For each other stream with something to say it prints a volume line when the day has at least 50 lines and runs at three times or a third of the median day (pro rata for today), and the kinds of line never seen in the earlier days, most frequent first, error-like ones (`!`) ahead. Each points at `NAME/DAY.log:LINE`. Lines are compared after the `condense` mask (times, long numbers, decimals, hex IDs) and then every remaining digit, so status codes and short counts fold together. `condense` still keeps those short numbers apart. No state: it reads the day files each time. Lines matching a regular expression in `~/.config/mousa/digest-ignore` (one per line, `#` comments; `--ignore FILE`) are never shown: keep it to clearly harmless lines.
+No separate timer. One collector line appends each run under `digest/`:
+
+```text
+digest 6h 'python3 /path/to/adapters/streams/digest.py'
+```
+
+The directory named `digest` is never read, and `--skip NAME` (repeatable) leaves out others, so a run cannot list itself. It opens with the error-like kinds of line that no earlier day of the same stream had, across all streams, most frequent first. For a stream without earlier days it prints only its most frequent error-like lines, and says so once at the top. For each other stream with something to say it prints a volume line when the day has at least 50 lines and runs at three times or a third of the median day (pro rata for today), and the kinds of line never seen in the earlier days, most frequent first, error-like ones (`!`) ahead. Each points at `NAME/DAY.log:LINE`. Lines are compared after the `condense` mask (times, long numbers, decimals, hex IDs) and then every remaining digit, so status codes and short counts fold together. `condense` still keeps those short numbers apart. No state: it reads the day files each time. Lines matching a regular expression in `~/.config/mousa/digest-ignore` (one per line, `#` comments; `--ignore FILE`) are never shown: keep it to clearly harmless lines.
 
 From a digest line to the evidence:
 

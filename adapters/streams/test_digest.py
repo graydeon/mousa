@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import gzip
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -112,6 +113,58 @@ class TestDigest(unittest.TestCase):
         out = self.digest()
         self.assertIn("new x30 web/2026-01-08.log:101", out)
         self.assertNotIn("more new kinds", out)
+
+    def test_own_digest_stream_and_skip_list_are_left_out(self):
+        self.web.joinpath("2026-01-08.log").write_text(
+            normal("2026-01-08") + "2026-01-08T11:00:01Z disk[42]: error writing block 123456 on sda\n")
+        own = self.root / "digest"
+        own.mkdir()
+        own.joinpath("2026-01-08.log").write_text(
+            " x1 web/2026-01-08.log:1  error writing block never seen\n")
+        other = self.root / "other"
+        other.mkdir()
+        other.joinpath("2026-01-08.log").write_text("2026-01-08T11:00:01Z app: panic: skipped stream\n")
+
+        out = self.digest()
+        self.assertIn("error writing block 123456", out)
+        self.assertNotIn("digest/", out)
+        self.assertNotIn("never seen", out)
+        self.assertIn("other/2026-01-08.log", out)
+        self.assertIn("panic: skipped stream", out)
+        self.assertIn("1 streams with nothing to show", out)
+        self.assertIn("no earlier days for 1 streams", out)
+
+        skipped = self.digest("--skip", "other")
+        self.assertNotIn("other/", skipped)
+        self.assertNotIn("panic", skipped)
+        self.assertNotIn("digest/", skipped)
+        self.assertNotIn("no earlier days", skipped)
+        self.assertIn("error writing block 123456", skipped)
+        self.assertIn("1 streams with nothing to show", skipped)
+
+    def test_collector_stores_the_run_and_the_report_skips_itself(self):
+        self.web.joinpath("2026-01-08.log").write_text(
+            normal("2026-01-08") + "2026-01-08T11:00:01Z disk[42]: error writing block 123456 on sda\n")
+        own = self.root / "digest"
+        own.mkdir()
+        own.joinpath("2026-01-08.log").write_text("marker own-stream-line should stay unread\n")
+        held = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, held, True)
+        store = held / "store"
+        config = held / "streams"
+        config.write_text(
+            "digest 6h "
+            f"'{sys.executable} {DIGEST} --root {self.root} --day 2026-01-08 --ignore {self.root / 'no-ignore-file'}'\n")
+        result = subprocess.run(
+            [sys.executable, str(DIGEST.parent / "collect.py"), "--config", str(config), "--root", str(store), "digest"],
+            capture_output=True, text=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        logs = list((store / "digest").glob("*.log"))
+        self.assertEqual(1, len(logs))
+        text = logs[0].read_text()
+        self.assertIn("error writing block 123456", text)
+        self.assertNotIn("own-stream-line", text)
+        self.assertNotIn("digest/", text)
 
     def test_json_lines_without_known_keys_keep_their_text(self):
         self.web.joinpath("2026-01-08.log").write_text(

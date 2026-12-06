@@ -104,7 +104,10 @@ def main(argv):
     parser.add_argument("--top", type=int, default=5, help="new kinds of line shown per stream")
     parser.add_argument("--ignore", default="~/.config/mousa/digest-ignore",
                         help="file of regular expressions, one per line, for lines never worth showing")
+    parser.add_argument("--skip", action="append", default=[], metavar="NAME",
+                        help="stream directory to leave out, besides digest (repeatable)")
     args = parser.parse_args(argv)
+    skip = {"digest", *args.skip}
     root = Path(os.path.expanduser(args.root))
     ignore = None
     try:
@@ -122,7 +125,7 @@ def main(argv):
     print(f"streams digest {day}, {fraction:.0%} of the day, against {args.days} days before"
           f" in {root} ('!' = error-like; raw: rg -z -F 'text' NAME/{day}.raw.gz)")
     quiet, fresh, sections, errors = 0, [], [], []
-    for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+    for folder in sorted(p for p in root.iterdir() if p.is_dir() and p.name not in skip):
         report, history, new_errors = digest(folder, day, args.days, fraction, args.top, ignore)
         errors += [(count, f"{folder.name}/{day_file(folder, day).name}:{number}", text)
                    for count, number, text in new_errors]
