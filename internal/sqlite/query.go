@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 
@@ -87,7 +86,7 @@ func (store *Store) query(ctx context.Context, request mousa.QueryRequest) (mous
 		result.Access = mousa.SourceAccessDeny
 	}
 	if len(allowed) != 0 {
-		if err := store.retrieve(ctx, tx, request, allowed, allowedSet, nil, &result); err != nil {
+		if err := store.retrieve(ctx, tx, request, allowed, allowedSet, &result); err != nil {
 			return mousa.QueryResult{}, err
 		}
 	}
@@ -125,89 +124,33 @@ type queryCandidate struct {
 	location  passageLocation
 }
 
-func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequest, allowed []mousa.SourceID, allowedSet map[mousa.SourceID]bool, noteGrants grantSet, result *mousa.QueryResult) error {
-	getProposals := store.propose
-	if getProposals == nil {
-		getProposals = func(ctx context.Context, q queryer, quoted []string, sources []mousa.SourceID, limit int) ([]proposal, *mousa.BM25Stats, error) {
-			return proposeLexical(ctx, q, quoted, sources, limit, noteGrants)
-		}
+func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequest, allowed []mousa.SourceID, allowedSet map[mousa.SourceID]bool, result *mousa.QueryResult) error {
+	quoted, err := mousa.PrepareLexicalTerms(strings.Join(req.Texts, " "), true)
+	if err != nil {
+		return wrap(CodeInvalidQuery, "prepare lexical query", err)
 	}
-	retrieval := &mousa.Retrieval{}
-	if len(req.Texts) > 1 {
-		retrieval.Fusion = "rrf-k60-v1"
+	hits, err := searchGlobalLexical(ctx, q, strings.Join(quoted, " OR "), allowed, req.Limit, req.Scope.Collection != "", req.IncludeSuperseded)
+	if err != nil {
+		return err
 	}
-	reader := lexicalEvidenceReader{
-		q:               q,
-		representations: make(map[mousa.RepresentationID]mousa.Representation),
-		artifacts:       make(map[mousa.ArtifactID]mousa.Artifact),
-		observations:    make(map[mousa.ObservationID]mousa.Observation),
-		sources:         make(map[mousa.SourceID]mousa.Source),
-	}
-	candidates := make(map[mousa.SegmentID]*queryCandidate)
-	for i, text := range req.Texts {
-		quoted, err := mousa.PrepareLexicalTerms(text, false)
-		if err != nil {
-			return wrap(CodeInvalidQuery, "prepare lexical query", err)
-		}
-		branch := mousa.Branch{Kind: "lexical", Scoring: mousa.ScopedBM25, TermPolicy: "original", Text: i}
-		for _, term := range quoted {
-			// The splitter does not retain quote characters.
-			branch.Terms = append(branch.Terms, term[1:len(term)-1])
-		}
-		proposals, stats, err := getProposals(ctx, q, quoted, allowed, req.Limit)
+	reader := lexicalEvidenceReader{q: q, representations: make(map[mousa.RepresentationID]mousa.Representation), artifacts: make(map[mousa.ArtifactID]mousa.Artifact), observations: make(map[mousa.ObservationID]mousa.Observation), sources: make(map[mousa.SourceID]mousa.Source)}
+	candidates := make(map[mousa.SegmentID]*queryCandidate, len(hits))
+	rows := make([]mousa.Candidate, 0, len(hits))
+	for _, hit := range hits {
+		row, err := reader.checkProposal(ctx, hit.Segment.ID, allowedSet)
 		if err != nil {
 			return err
 		}
-		if stats != nil {
-			branch.Scoring = mousa.SharedBM25
-			branch.SharedBM25 = stats
-			retrieval.Fusion = mousa.SharedBM25
-			if len(req.Texts) > 1 {
-				retrieval.Fusion = mousa.SharedBM25RRF
-			}
+		if row == nil {
+			return integrity("verify query scope", "lexical scope disagrees with canonical ancestry")
 		}
-		branch.Proposed = len(proposals)
-		if len(proposals) > req.Limit {
-			return integrity("query proposals", "proposer exceeded the candidate limit")
-		}
-		for _, proposed := range proposals {
-			row, exists := candidates[proposed.SegmentID]
-			if !exists {
-				var err error
-				row, err = reader.checkProposal(ctx, proposed.SegmentID, allowedSet, noteGrants)
-				switch {
-				case IsCode(err, CodeNotFound):
-					continue
-				case err != nil:
-					return err
-				case row == nil:
-					continue
-				}
-				candidates[proposed.SegmentID] = row
-			}
-			if proposed.Sources != nil && !slices.Equal(proposed.Sources, row.candidate.SourceIDs) {
-				return integrity("verify query scope", "proposal shard disagrees with canonical ancestry")
-			}
-			if proposed.ContentSHA256 != row.candidate.ContentSHA256 {
-				row.candidate.Rejected = []string{"content_mismatch"}
-			}
-			row.candidate.Scores = append(row.candidate.Scores, mousa.TrailScore{
-				Branch: i, Level: "block", BM25: proposed.Match, ValueBits: fmt.Sprintf("%016x", math.Float64bits(proposed.Score)),
-			})
-		}
-		retrieval.Branches = append(retrieval.Branches, branch)
-	}
-	rows := make([]mousa.Candidate, 0, len(candidates))
-	for _, row := range candidates {
+		row.candidate.Rank = len(rows) + 1
+		candidates[hit.Segment.ID] = row
 		rows = append(rows, row.candidate)
 	}
-	err := mousa.RankCandidates(rows, len(req.Texts))
-	if slots := mousa.AllTermsSlots(*retrieval); err == nil && slots != nil {
-		mousa.ApplyAllTermsFirst(rows, slots)
-		retrieval.Tier = mousa.AllTermsFirstV1
-	}
-	if err != nil {
-		return wrap(CodeIntegrity, "rank candidates", err)
+	branch := mousa.Branch{Terms: make([]string, 0, len(quoted))}
+	for _, term := range quoted {
+		branch.Terms = append(branch.Terms, term[1:len(term)-1])
 	}
 	// Record snapshot exclusions without changing the ranked candidates.
 	supersession := []mousa.SupersessionEffect{}
@@ -258,7 +201,7 @@ func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequ
 	if !req.IncludeSuperseded {
 		packSupersession = supersession
 	}
-	weights := mousa.ExtractWeights(retrieval.Branches)
+	weights := mousa.ExtractWeights([]mousa.Branch{branch})
 	_, err = mousa.ApplyExtractV1(rows, req.Budget.Limit, packSupersession, func(i int) (bool, error) {
 		return wholeItem(ctx, reader.representation, rows[i])
 	}, func(i int, limit uint64) ([]mousa.ByteRange, error) {
@@ -267,15 +210,12 @@ func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequ
 	if err != nil {
 		return wrap(CodeIntegrity, "pack candidates", err)
 	}
-	if abstention := mousa.DecideAbstention(*retrieval); abstention != nil {
-		result.NoMatch = abstention.Missing
-	}
 	for _, candidate := range rows {
 		if candidate.Packed == "none" {
 			continue
 		}
 		row := candidates[candidate.SegmentID]
-		passage, err := reader.queryPassage(ctx, row, noteGrants)
+		passage, err := reader.queryPassage(ctx, row)
 		if err != nil {
 			return err
 		}
@@ -356,7 +296,7 @@ func noteSupersessionEffect(ctx context.Context, q queryer, sourceID mousa.Sourc
 	return &mousa.SupersessionEffect{NoteID: targetID, SegmentID: segmentID, SupersededBy: supersededBy}, nil
 }
 
-func (r lexicalEvidenceReader) checkProposal(ctx context.Context, id mousa.SegmentID, allowed map[mousa.SourceID]bool, grants grantSet) (*queryCandidate, error) {
+func (r lexicalEvidenceReader) checkProposal(ctx context.Context, id mousa.SegmentID, allowed map[mousa.SourceID]bool) (*queryCandidate, error) {
 	segment, err := getSegment(ctx, r.q, id)
 	if err != nil {
 		return nil, err
@@ -379,23 +319,6 @@ func (r lexicalEvidenceReader) checkProposal(ctx context.Context, id mousa.Segme
 		ContentSHA256: segment.ContentSHA256, SegmentID: segment.ID, RepresentationID: segment.RepresentationID,
 		SourceIDs: sources, Range: mousa.ByteRange{End: rangeInRepr.End, Start: rangeInRepr.Start},
 	}}
-	// Check canonical ancestry as well as the SQL projection. In a mixed
-	// shard every contributing path in a limited source must be covered.
-	for _, evidence := range paths {
-		if len(grants[evidence.SourceID]) == 0 {
-			continue
-		}
-		location, err := r.evidenceLocation(ctx, evidence)
-		if err != nil {
-			return nil, err
-		}
-		if !grants.allowsPath(evidence.SourceID, location.path) {
-			return nil, nil
-		}
-		if evidence.SourceID == sources[0] && row.location.item == "" {
-			row.location = location
-		}
-	}
 	text, err := indexedSegmentText(ctx, r.q, segment)
 	if IsCode(err, CodeIntegrity) || (err == nil && uint64(len(text)) != rangeInRepr.End-rangeInRepr.Start) {
 		row.candidate.Rejected = []string{"content_mismatch"}
@@ -503,7 +426,7 @@ func (r lexicalEvidenceReader) evidenceLocation(ctx context.Context, evidence mo
 	return location, nil
 }
 
-func (r lexicalEvidenceReader) queryPassage(ctx context.Context, row *queryCandidate, noteGrants grantSet) (mousa.Passage, error) {
+func (r lexicalEvidenceReader) queryPassage(ctx context.Context, row *queryCandidate) (mousa.Passage, error) {
 	candidate := row.candidate
 	location := row.location
 	if location.item == "" {
