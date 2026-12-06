@@ -157,6 +157,27 @@ class TestCollect(unittest.TestCase):
         self.assertIn(" next ok ", self.runs())
         self.assertNotIn("Traceback", result.stderr)
 
+    def test_empty_source_cursor_does_not_replace_saved_cursor(self):
+        self.write('bad 1s \'printf "%s\\n" row "-- cursor: "\'\n')
+        folder = self.root / "bad"
+        folder.mkdir(parents=True)
+        (folder / "cursor").write_text("50\n")
+        (folder / "source-cursor").write_text("saved\n")
+
+        result = self.collect("bad")
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((folder / "source-cursor").read_text(), "saved\n")
+        self.assertEqual((folder / "cursor").read_text(), "50\n")
+        self.assertEqual(self.logs("bad"), "")
+
+    def test_until_requires_since(self):
+        self.write("a 1s 'echo unexpected'\n")
+        result = self.collect("a", "--until", "2026-01-01")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--until requires --since", result.stderr)
+        self.assertFalse(self.root.exists())
+
     def test_asked_empty_window_replaces_prior_files(self):
         source = self.dir / "source"
         source.write_text("first\n")

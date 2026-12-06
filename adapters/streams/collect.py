@@ -97,9 +97,11 @@ def run(name, stream, since, until, cursor, timeout):
     marker = next((value for value in (b"-- cursor: ", b"-- cursor-bytes: ") if tail.startswith(value)), b"")
     if marker:
         try:
-            cursor = tail[len(marker):].decode()
+            cursor = tail[len(marker):].decode().strip()
         except UnicodeDecodeError:
             raise RuntimeError("source cursor is not UTF-8") from None
+        if not cursor or "\r" in cursor:
+            raise RuntimeError("invalid source cursor (expected one nonempty line)")
         if marker == b"-- cursor-bytes: ":
             raw = head
         else:
@@ -205,7 +207,7 @@ def main(argv):
     parser.add_argument("--config", default="~/.config/mousa/streams")
     parser.add_argument("--root", default="~/.local/share/mousa/streams")
     parser.add_argument("--since", type=when, help="window start, Unix seconds or ISO time (UTC if no zone)")
-    parser.add_argument("--until", type=when, help="window end, default now")
+    parser.add_argument("--until", type=when, help="window end for --since, default now")
     parser.add_argument("--gzip-after", type=int, default=7, metavar="DAYS", help="gzip day text files older than this")
     parser.add_argument("--timeout", type=int, default=600, help="seconds per command")
     args = parser.parse_args(argv)
@@ -219,6 +221,8 @@ def main(argv):
         parser.error(f"unknown stream: {' '.join(unknown)}")
     if args.since is not None and not args.names:
         parser.error("--since needs stream names")
+    if args.until is not None and args.since is None:
+        parser.error("--until requires --since")
     root = Path(os.path.expanduser(args.root))
     root.mkdir(parents=True, exist_ok=True)
     lock = open(root / ".lock", "w")
