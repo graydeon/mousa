@@ -1,0 +1,5 @@
+#!/bin/sh
+# pve-tasks HOST: Proxmox tasks that started in [SINCE, UNTIL), one tab-separated line each.
+json=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$1" pvesh get /cluster/tasks --output-format json) || exit 1
+printf %s "$json" | jq -r --argjson s "$SINCE" --argjson u "$UNTIL" '.[] | select(.starttime >= $s and .starttime < $u)
+    | [(.starttime|todate), .node, .type, (.id // ""), .user, (.status // "running")] | @tsv'

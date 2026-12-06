@@ -65,6 +65,13 @@ class TestCollect(unittest.TestCase):
         raw = gzip.decompress(next(self.root.glob("j/*.raw.gz")).read_bytes())
         self.assertNotIn(b"-- cursor:", raw)
 
+    def test_blank_lines_before_cursor_line_are_dropped(self):
+        self.write("b 1s 'printf \"x\\n\\n-- cursor: 1:2\\n\"'\nc 1s 'printf \"\\n-- cursor: 1:2\\n\"'\n")
+        self.assertEqual(self.collect("b", "c").returncode, 0)
+        self.assertEqual(self.logs("b"), "x\n")
+        self.assertEqual(self.logs("c"), "")
+        self.assertEqual(self.root.joinpath("c/source-cursor").read_text(), "1:2\n")
+
     def test_raw_kept_text_filtered_and_scrubbed(self):
         self.write("t 1s 'printf \"a token=hunter2hunter2\\nb\\n\"' 'tr a-z A-Z'\n")
         self.assertEqual(self.collect("t").returncode, 0)

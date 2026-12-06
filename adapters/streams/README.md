@@ -7,18 +7,32 @@
 `~/.config/mousa/streams`, one stream per line, fields quoted like a shell:
 
 ```
-# name         every  command                                                     [text filter]
-host1-journal  5m     'if [ -n "$CURSOR" ]; then o="--after-cursor=$CURSOR"; else o="--since=@$SINCE"; fi; ssh host1 journalctl -q -o short-iso --show-cursor "\"$o\""'
-host1-tasks    15m    'ssh host1 pvesh get /cluster/tasks --output-format json' 'jq -r ".[] | select(.starttime >= $SINCE and .starttime < $UNTIL) | [(.starttime|todate), .node, .type, .id, .user, .status] | @tsv"'
-ct101-journal  5m     'ssh host1 pct exec 101 -- journalctl -q -o short-iso --since=@$SINCE --until=@$UNTIL'
-proxy-errors   1h     'ssh proxy journalctl -q -u caddy -p warning --since=@$SINCE --until=@$UNTIL'
-cpu-hourly     ask    'curl -sG "$PROM/api/v1/query_range" --data-urlencode "query=avg by (instance) (rate(node_cpu_seconds_total{mode!=\"idle\"}[5m]))" -d start=$SINCE -d end=$UNTIL -d step=3600' 'jq -r ".data.result[] | .metric.instance as \$i | .values[] | [(.[0]|todate), \$i, .[1]] | @tsv"'
+# name         every  command                                         [text filter]
+here-journal   5m     'bin/journal -'
+host1-journal  5m     'bin/journal host1'                              'grep -v sshd-session; test $? -le 1'
+host1-guests   15m    'bin/pve-guests host1'
+host1-vm7      15m    'bin/vm-journal host1 7'
+host1-tasks    15m    'bin/pve-tasks host1'
+host1-api      15m    'bin/file-tail host1 /var/log/pveproxy/access.log'
+proxy-log      15m    'bin/file-tail host1 /var/log/caddy/access.log pct exec 4 -- docker exec caddy'
+containers     15m    'bin/docker-logs'
+alerts         5m     'PROM=http://prom:9090 bin/prom "ALERTS{alertstate=\"firing\"}" 300'
+switch-syslog  ask    'LOKI=http://loki:3100 bin/loki switch-syslog'
+cpu-hourly     ask    'PROM=http://prom:9090 bin/prom "avg by (instance) (1 - rate(node_cpu_seconds_total{mode=\"idle\"}[1h]))" 3600'
 ```
 
 - `every` is how often the stream is due (`30s`, `5m`, `1h`, `1d`), or `ask` for a stream that runs only on request.
 - The command runs with `SINCE` and `UNTIL` (Unix seconds) set. The window starts where the last good run ended, so a command that honours both neither skips nor repeats lines.
 - A source with its own cursor can end its output with a line `-- cursor: X` (journalctl `--show-cursor` does). `X` is kept beside the stream and given back as `CURSOR` next time. A journal read by cursor never misses an entry that arrived late.
 - The optional text filter turns the raw output into searchable text (JSON to lines, numbers to a summary). It gets the same variables.
+
+Write `bin/` as the full path to this folder. The helpers in `bin/` are short shell scripts; read them before use:
+
+- `journal HOST` (`-` for this machine) and `vm-journal HOST VMID` (Proxmox guest agent) read a journal by cursor, so no entry is missed or repeated.
+- `pve-guests HOST` reads the journal of every running Proxmox container for the window. `pve-tasks HOST` lists Proxmox tasks started in the window.
+- `file-tail HOST PATH [RUNNER...]` reads what was appended to a file since the last run, by inode and byte offset. A rotated file starts again at its beginning; lines written to the old file after the last run are lost. A line still being written when read is split in two.
+- `docker-logs` reads every running container on this machine for the window.
+- `loki JOB [FILTER]` and `prom QUERY STEP` ask Loki and Prometheus for the window.
 
 ## Run
 

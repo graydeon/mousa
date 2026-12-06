@@ -1,0 +1,5 @@
+#!/bin/sh
+# docker-logs: output of every running container on this machine in [SINCE, UNTIL), each line prefixed with its name.
+for name in $(docker ps --format '{{.Names}}'); do
+  docker logs --timestamps --since "$SINCE" --until "$UNTIL" "$name" 2>&1 | sed "s/^/$name /"
+done

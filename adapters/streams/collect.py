@@ -71,6 +71,7 @@ def run(name, stream, since, until, cursor, timeout):
         head, _, tail = raw.rstrip(b"\n").rpartition(b"\n")
         if tail.startswith(b"-- cursor: "):
             cursor = tail[11:].decode()
+            head = head.rstrip(b"\n")  # blank lines before the cursor line are dropped
             raw = head + b"\n" if head else b""
         text = raw
         if text_filter:
