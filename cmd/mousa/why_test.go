@@ -91,10 +91,18 @@ func TestMigrateSchema11WriteWhy(t *testing.T) {
 	}
 	_, verified := run.run(false, "verify")
 	counts := verified["record_counts"].(map[string]any)
-	for _, kind := range []string{"note", "trail", "request_admission", "request_outcome", "grant", "collection_member"} {
+	for _, kind := range []string{"note", "grant", "collection_member"} {
 		if counts[kind].(float64) == 0 {
 			t.Fatalf("migrated fixture has no %s rows: %v", kind, counts)
 		}
+	}
+	db := openRawStore(t, run.store)
+	var legacyRows int
+	if err := db.QueryRow(`SELECT count(*) FROM log WHERE kind IN ('trail', 'request_admission', 'request_outcome')`).Scan(&legacyRows); err != nil {
+		t.Fatal(err)
+	}
+	if legacyRows == 0 {
+		t.Fatal("schema-11 fixture no longer pins legacy trail/request verification")
 	}
 	for _, table := range tables {
 		if _, digest := tableDigest(t, run.store, table); digest != digests[table] {

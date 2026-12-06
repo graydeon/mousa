@@ -254,9 +254,8 @@ func TestLocalSliceBudgetBoundsOutput(t *testing.T) {
 	writeFile(t, root, "large.md", large.String())
 	run.run(false, "sync", "--allow", root)
 	_, query := run.run(false, "query", "--full", root, "quokkas")
-	limit := trailOf(query)["request"].(map[string]any)["budget"].(map[string]any)["limit"].(float64)
-	if used := packingOf(query)["used"].(float64); used > limit {
-		t.Fatalf("used bytes %v exceed budget %v", used, limit)
+	if used := passageBytes(query); used > 8192 {
+		t.Fatalf("used bytes %v exceed budget %v", used, 8192)
 	}
 	if hits := len(query["passages"].([]any)); hits < 2 {
 		t.Fatalf("expected several segments selected, got %d", hits)

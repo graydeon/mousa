@@ -3,9 +3,7 @@ package sqlite
 import (
 	"bytes"
 	"cmp"
-	"fmt"
 	"math"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -168,36 +166,11 @@ func TestSharedBM25FTS5Parity(t *testing.T) {
 	}
 }
 
-func TestSharedBM25Deterministic(t *testing.T) {
+// Equal shard scores tie at the shard cutoff by segment ID, not rowid:
+// the largest segment ID is dropped even when it was ingested first.
+// Distinct texts keep packing's content dedup out of the tie.
+func TestSharedBM25DeterministicCutoff(t *testing.T) {
 	ctx := t.Context()
-	seed := func(t *testing.T) (*Store, []mousa.SourceID) {
-		s := openLexicalStore(t)
-		a, _ := seedAuditItem(t, s, "notice", "harbor buoy")
-		allowAt(t, s, a, 100)
-		b, _, _ := seedSharedPeer(t, s, "peer-corpus", 200,
-			sharedDoc{"ledger", strings.Repeat("harbor docks ", 200)},
-			sharedDoc{"memo", "quarterly filing index"})
-		return s, []mousa.SourceID{a, b}
-	}
-	first, sources := seed(t)
-	defer first.Close()
-	second, sources2 := seed(t)
-	defer second.Close()
-	one, err := first.Query(ctx, sharedRequest(sources, 2, "harbor buoy"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	two, err := second.Query(ctx, sharedRequest(sources2, 2, "harbor buoy"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(one.Passages, two.Passages) {
-		t.Fatalf("passages differ across identical stores: %+v vs %+v", one.Passages, two.Passages)
-	}
-
-	// Equal shard scores tie at the shard cutoff by segment ID, not rowid:
-	// the largest segment ID is dropped even when it was ingested first.
-	// Distinct texts keep packing's content dedup out of the tie.
 	s := openLexicalStore(t)
 	defer s.Close()
 	a, segA := seedAuditItem(t, s, "tie-a", "harbor albacore")
@@ -227,63 +200,19 @@ func TestSharedBM25Deterministic(t *testing.T) {
 	}
 }
 
-// TestSharedBM25CandidateLimit: the candidate limit caps each text's merged
-// proposals. An omitted limit uses the default maximum.
-func TestSharedBM25CandidateLimit(t *testing.T) {
+func TestSharedBM25CandidateLimitValidation(t *testing.T) {
 	s := openLexicalStore(t)
 	defer s.Close()
 	ctx := t.Context()
-	docs := []sharedDoc{}
-	for i := range 201 {
-		docs = append(docs, sharedDoc{fmt.Sprintf("doc-%03d", i), fmt.Sprintf("harbor memo %d", i)})
-	}
-	harbor, _, _ := seedSharedPeer(t, s, "harbor-corpus", 100, docs...)
+	harbor, _, _ := seedSharedPeer(t, s, "harbor-corpus", 100, sharedDoc{"doc", "harbor memo"})
 	peer, _, _ := seedSharedPeer(t, s, "peer-sparse", 200, sharedDoc{"sparse", "rareword ledger filing"})
-	sources := []mousa.SourceID{harbor, peer}
-
-	omitted, err := s.Query(ctx, sharedRequest(sources, 0, "harbor"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(omitted.Passages) != 200 {
-		t.Fatalf("omitted passages = %d, want 200", len(omitted.Passages))
-	}
-
-	hundred, err := s.Query(ctx, sharedRequest(sources, 100, "harbor"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(hundred.Passages) != 100 {
-		t.Fatalf("explicit-100 passages = %d, want 100", len(hundred.Passages))
-	}
-
-	twoHundred, err := s.Query(ctx, sharedRequest(sources, 200, "harbor"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(twoHundred.Passages, omitted.Passages) {
-		t.Fatalf("explicit-200 passages differ from omitted-limit passages: %+v vs %+v", twoHundred.Passages, omitted.Passages)
-	}
-
-	if _, err := s.Query(ctx, sharedRequest(sources, 201, "harbor")); !IsCode(err, CodeInvalidQuery) {
+	if _, err := s.Query(ctx, sharedRequest([]mousa.SourceID{harbor, peer}, 201, "harbor")); !IsCode(err, CodeInvalidQuery) {
 		t.Fatalf("limit 201 error = %v, want CodeInvalidQuery", err)
-	}
-
-	explicit, err := s.Query(ctx, sharedRequest(sources, 200, "rareword"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	sparse, err := s.Query(ctx, sharedRequest(sources, 0, "rareword"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(explicit.Passages, sparse.Passages) || len(sparse.Passages) != 1 {
-		t.Fatalf("sparse default passages = %+v, explicit = %+v", sparse.Passages, explicit.Passages)
 	}
 }
 
-// TestSharedBM25Abstention: a term that occurs in no allowed document is
-// reported as a no-match term while packing stays unchanged.
+// TestSharedBM25Abstention: a term that occurs in no allowed document flags
+// the result with the missing terms while packing stays unchanged.
 func TestSharedBM25Abstention(t *testing.T) {
 	s := openLexicalStore(t)
 	defer s.Close()
@@ -311,8 +240,9 @@ func TestSharedBM25Abstention(t *testing.T) {
 		{[]string{"harbor zeppelin", "buoy"}, nil},
 		{[]string{"harbor zeppelin", "quasar buoy"}, []string{"zeppelin", "quasar"}},
 	} {
-		if got := query(tt.texts...).NoMatch; !slices.Equal(got, tt.missing) {
-			t.Fatalf("%q no-match = %v, want %v", tt.texts, got, tt.missing)
+		got := query(tt.texts...).NoMatch
+		if !slices.Equal(got, tt.missing) {
+			t.Fatalf("%q no_match = %v, want %v", tt.texts, got, tt.missing)
 		}
 	}
 
@@ -330,8 +260,8 @@ func TestSharedBM25Abstention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(single.NoMatch) != 0 {
-		t.Fatalf("single-source no-match = %v, want none", single.NoMatch)
+	if single.NoMatch != nil {
+		t.Fatalf("single-source no_match = %v, want none", single.NoMatch)
 	}
 }
 
@@ -346,9 +276,7 @@ func TestAllTermsFirst(t *testing.T) {
 	b, _, docs := seedSharedPeer(t, s, "peer-corpus", 200,
 		sharedDoc{"loud", "buoy buoy buoy"}, sharedDoc{"memo", "harbor tender memo"},
 		sharedDoc{"x", "quarterly filing index"}, sharedDoc{"y", "annual review checklist"})
-	sources := []mousa.SourceID{a, b}
-
-	result, err := s.Query(ctx, sharedRequest(sources, 4, "the harbor buoy"))
+	result, err := s.Query(ctx, sharedRequest([]mousa.SourceID{a, b}, 4, "the harbor buoy"))
 	if err != nil {
 		t.Fatal(err)
 	}

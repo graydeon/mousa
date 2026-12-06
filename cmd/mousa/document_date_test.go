@@ -261,7 +261,7 @@ func schema9RestoredActivationProof(t *testing.T, path string) (finishedAtUsec i
 func TestMigrateSchema9DocumentDates(t *testing.T) {
 	fixture := schema9Fixture(t)
 	run := testRun{t: t, binary: cliBinary, store: fixture}
-	wantActivated, trailID := schema9RestoredActivationProof(t, fixture)
+	wantActivated, _ := schema9RestoredActivationProof(t, fixture)
 
 	tables := []string{"item_changes", "log", "notes", "note_citations", "trails", "request_admissions", "request_outcomes"}
 	legacyColumns := map[string][]string{"log": {"seq", "kind", "record_id", "source_id", "leaf_hash"}}
@@ -282,7 +282,6 @@ func TestMigrateSchema9DocumentDates(t *testing.T) {
 		t.Fatalf("migrate = %v, want schema 12", migrated)
 	}
 	run.run(false, "verify")
-	run.run(false, "verify", "--trail", trailID)
 
 	for _, table := range tables {
 		count, digest := tableDigest(t, fixture, table, legacyColumns[table]...)

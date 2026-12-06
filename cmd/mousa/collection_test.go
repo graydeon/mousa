@@ -14,8 +14,8 @@ func TestCollectionPersistentScope(t *testing.T) {
 	run.run(true, "query", "--collection", "fleet", "harbor")
 	run.run(false, "collection", "create", "fleet")
 	_, empty := run.run(false, "query", "--full", "--collection", "fleet", "harbor")
-	if len(hits(empty)) != 0 || len(trailOf(empty)["sources"].([]any)) != 0 {
-		t.Fatalf("an empty collection released evidence or source decisions: %v", empty)
+	if len(hits(empty)) != 0 {
+		t.Fatalf("an empty collection released evidence: %v", empty)
 	}
 	run.run(false, "collection", "add", "--source", "first", "fleet")
 	run.run(false, "collection", "add", "--source", "second", "fleet")
@@ -30,17 +30,16 @@ func TestCollectionPersistentScope(t *testing.T) {
 	} {
 		_, query := run.run(false, args...)
 		passages := hits(query)
-		if len(passages) != 1 || passages[0].(map[string]any)["item"] != "a" ||
-			len(trailOf(query)["sources"].([]any)) != 2 {
-			t.Fatalf("scope did not enforce the mixed source decisions: %v", query)
+		if len(passages) != 1 || passages[0].(map[string]any)["item"] != "a" {
+			t.Fatalf("scope released the denied source or missed the allowed one: %v", query)
 		}
 	}
 	run.run(true, "query", "--collection", "fleet", "--source", "first", "harbor")
 	run.run(false, "collection", "remove", "--source", "second", "fleet")
 	run.run(false, "collection", "remove", "--source", "second", "fleet")
 	_, query := run.run(false, "query", "--full", "--collection", "fleet", "harbor")
-	if len(trailOf(query)["sources"].([]any)) != 1 {
-		t.Fatalf("remove did not change the resolved scope: %v", query)
+	if len(hits(query)) != 1 {
+		t.Fatalf("remove did not keep the remaining allowed source in scope: %v", query)
 	}
 }
 
@@ -64,16 +63,15 @@ func TestDeniedCorpusDoesNotShiftScores(t *testing.T) {
 	_, before := run.run(false, args...)
 	run.runInput(record("old", "harbor pilot pilot pilot")+"\n"+record("new", "tides tides")+"\n", false, "sync", "--source", "second")
 	_, after := run.run(false, args...)
-	a, b := trailOf(before), trailOf(after)
-	candidates := func(trail map[string]any) string {
+	passageJSON := func(report map[string]any) string {
 		t.Helper()
-		data, err := json.Marshal(trail["candidates"])
+		data, err := json.Marshal(hits(report))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return string(data)
 	}
-	if len(hits(before)) != 2 || a["result_sha256"] != b["result_sha256"] || candidates(a) != candidates(b) {
-		t.Fatalf("denied corpus changed score or result digest: before=%v after=%v", a, b)
+	if len(hits(before)) != 2 || passageJSON(before) != passageJSON(after) {
+		t.Fatalf("denied corpus changed the released passages: before=%v after=%v", before, after)
 	}
 }

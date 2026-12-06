@@ -15,9 +15,8 @@ import (
 
 // Supersession is verified through the public surface: a new durable note can
 // declare the notes it replaces; default queries then omit the replaced
-// notes, --include-superseded returns them marked, and the trail records the
-// effect. Edges are immutable, replay-checked and preserved through export
-// and import.
+// notes, and --include-superseded returns them marked. Edges are immutable,
+// replay-checked and preserved through export and import.
 
 func passageNoteIDs(t *testing.T, result map[string]any) (ids []string, supersededBy map[string][]any) {
 	t.Helper()
@@ -46,8 +45,6 @@ func TestNoteSupersession(t *testing.T) {
 	oldA := noteIDOf(t, orig)
 	_, second := run.run(false, "remember", "--source", "notes", "dock second")
 	oldB := noteIDOf(t, second)
-	_, beforeQuery := run.run(false, "query", "--full", "--source", "notes", "dock")
-	preTrail, _ := beforeQuery["trail"].(map[string]any)["id"].(string)
 
 	// A new note can supersede both old ones.
 	_, revised := run.run(false, "remember", "--source", "notes",
@@ -64,35 +61,6 @@ func TestNoteSupersession(t *testing.T) {
 	if len(marked) != 0 {
 		t.Fatalf("default query marked passages: %v", marked)
 	}
-	trail, _ := queried["trail"].(map[string]any)
-	effects, _ := trail["supersession"].([]any)
-	covered := map[string]bool{}
-	for _, raw := range effects {
-		effect, _ := raw.(map[string]any)
-		old, _ := effect["note_id"].(string)
-		by, _ := effect["superseded_by"].([]any)
-		segment, _ := effect["segment_id"].(string)
-		if segment == "" || len(by) != 1 || by[0] != newID {
-			t.Fatalf("supersession effect = %v, want replacement %s", effect, newID)
-		}
-		covered[old] = true
-	}
-	if !covered[oldA] || !covered[oldB] || len(covered) != 2 {
-		t.Fatalf("trail supersession covers %v, want both old notes", covered)
-	}
-	omitted := map[string]bool{}
-	candidates, _ := trail["candidates"].([]any)
-	for _, raw := range candidates {
-		candidate, _ := raw.(map[string]any)
-		omitted[candidate["segment_id"].(string)] = candidate["omitted"] == "superseded"
-	}
-	for _, raw := range effects {
-		effect := raw.(map[string]any)
-		if !omitted[effect["segment_id"].(string)] {
-			t.Fatalf("superseded candidate not marked omitted: %v", effect)
-		}
-	}
-
 	// --include-superseded returns the old notes, each marked, packed when
 	// the budget admits them.
 	_, included := run.run(false, "query", "--full", "--source", "notes", "--include-superseded", "dock")
@@ -107,15 +75,12 @@ func TestNoteSupersession(t *testing.T) {
 		}
 	}
 
-	// The trail recorded before the write still resolves, before and after
-	// another move of the replacement note.
-	run.run(false, "trail", preTrail)
+	// Moves of the replacement note stay verifiable.
 	run.run(false, "verify")
 	_, moved := run.run(false, "move", "--source", "notes", "--note", newID, "--to", "work/n")
 	if lenOf(moved, "moved") != 1 {
 		t.Fatalf("replacement move = %v", moved)
 	}
-	run.run(false, "trail", preTrail)
 	run.run(false, "verify")
 
 	// A repeat with the same targets in reverse order returns the stored
@@ -266,11 +231,6 @@ func TestServedNoteSupersession(t *testing.T) {
 	ids, _ := passageNoteIDs(t, result)
 	if !slices.Equal(ids, []string{revised}) {
 		t.Fatalf("served default note ids = %v, want only %s", ids, revised)
-	}
-	callerTrail, _ := result["trail"].(map[string]any)
-	effects, _ := callerTrail["supersession"].([]any)
-	if len(effects) != 1 {
-		t.Fatalf("served trail supersession = %v", callerTrail)
 	}
 	status, envelope = postJSON(t, endpoint+"/v1/query", writerToken,
 		[]byte(`{"scope":{"source":"notes"},"text":"dock","include_superseded":true}`))

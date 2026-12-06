@@ -89,31 +89,30 @@ func TestQueryFaultyProposalsDoNotReleaseEvidence(t *testing.T) {
 	}
 }
 
-func TestQuerySnapshotAndAllDenied(t *testing.T) {
+func TestQueryIsAnAtomicRead(t *testing.T) {
 	s := openLexicalStore(t)
 	defer s.Close()
 	ctx := t.Context()
 	a, _ := seedAuditItem(t, s, "allowed", "harbor evidence")
-	if _, _, err := s.SetSourceAccess(ctx, a, mousa.SourceAccessAllow, "test"); err != nil {
+	allowSource(t, s, a)
+	if _, err := s.db.ExecContext(ctx, `CREATE TEMP TRIGGER refuse_query_write BEFORE INSERT ON log
+		BEGIN SELECT RAISE(ABORT, 'injected query write'); END`); err != nil {
 		t.Fatal(err)
 	}
-	first, err := s.Query(ctx, auditRequest(a))
-	if err != nil {
+	var before int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM log`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.Query(ctx, auditRequest(a))
-	if err != nil {
+	result, err := s.Query(ctx, auditRequest(a))
+	if err != nil || len(result.Passages) != 1 {
+		t.Fatalf("query = %+v, %v; want one passage", result, err)
+	}
+	var after int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM log`).Scan(&after); err != nil {
 		t.Fatal(err)
 	}
-	if first.Access != "" || len(first.Passages) != 1 || !reflect.DeepEqual(first, second) {
-		t.Fatalf("unstable allowed query: first=%+v second=%+v", first, second)
-	}
-	denied, err := s.Query(ctx, auditRequest(mousa.SourceID{7}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if denied.Access != mousa.SourceAccessDeny || len(denied.Passages) != 0 {
-		t.Fatalf("denied query released results: %+v", denied)
+	if after != before {
+		t.Fatalf("query wrote log rows: before %d, after %d", before, after)
 	}
 }
 
@@ -135,8 +134,8 @@ func TestQueryResultSurvivesReopen(t *testing.T) {
 	if len(first.Passages) != 1 || first.Passages[0].SegmentID != segment.ID {
 		t.Fatalf("query lost the seeded passage: %+v", first.Passages)
 	}
-	if !reflect.DeepEqual(first, second) {
-		t.Fatalf("repeated query changed the result: %+v vs %+v", first, second)
+	if !reflect.DeepEqual(first.Passages, second.Passages) {
+		t.Fatalf("repeated query changed the passages: %+v vs %+v", first, second)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -150,8 +149,8 @@ func TestQueryResultSurvivesReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(first, again) {
-		t.Fatalf("reopen changed the result: %+v vs %+v", first, again)
+	if !reflect.DeepEqual(first.Passages, again.Passages) {
+		t.Fatalf("reopen changed the passages: %+v vs %+v", first, again)
 	}
 }
 
@@ -248,6 +247,7 @@ func TestCollectionOmitsMetaPath(t *testing.T) {
 	if released.SegmentID != regular.ID || released.Path != "topics/_guide" || released.Rank != 2 {
 		t.Fatalf("collection passage = %+v, want regular at topics/_guide rank 2", released)
 	}
+
 	limitedReq := collectionReq
 	limitedReq.Limit = 1
 	limitedResult, err := s.Query(ctx, limitedReq)
@@ -255,7 +255,7 @@ func TestCollectionOmitsMetaPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(limitedResult.Passages) != 0 {
-		t.Fatalf("limited collection released %+v", limitedResult.Passages)
+		t.Fatalf("limited collection backfilled past the omitted meta candidate: %+v", limitedResult.Passages)
 	}
 
 	moved, err = s.SetDocumentPath(ctx, a, "layout", "docs/layout", "test")
@@ -266,11 +266,8 @@ func TestCollectionOmitsMetaPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(movedResult.Passages) != 2 {
-		t.Fatalf("moved collection passages = %+v, want two", movedResult.Passages)
-	}
-	if movedResult.Passages[0].SegmentID != meta.ID || movedResult.Passages[0].Path != "docs/layout" {
-		t.Fatalf("moved collection first passage = %+v, want docs/layout meta first", movedResult.Passages[0])
+	if len(movedResult.Passages) != 2 || movedResult.Passages[0].SegmentID != meta.ID || movedResult.Passages[0].Path != "docs/layout" {
+		t.Fatalf("moved collection passages = %+v, want docs/layout first of two", movedResult.Passages)
 	}
 	if _, err := s.Verify(ctx); err != nil {
 		t.Fatalf("verify after path move: %v", err)
@@ -360,21 +357,32 @@ func TestItemPathAtSeq(t *testing.T) {
 // A query's read snapshot runs on the query-only pool, so it finishes while
 // another request holds the single write connection.
 func TestQuerySnapshotDoesNotWaitForWriter(t *testing.T) {
+	ctx := t.Context()
 	s := openLexicalStore(t)
 	defer s.Close()
 	a, _ := seedAuditItem(t, s, "allowed", "harbor parallel evidence")
-	if _, _, err := s.SetSourceAccess(t.Context(), a, mousa.SourceAccessAllow, "test"); err != nil {
+	if _, _, err := s.SetSourceAccess(ctx, a, mousa.SourceAccessAllow, "test"); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	writer, err := s.db.Conn(t.Context())
+	writer, err := s.db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer writer.Close()
-	got, err := s.Query(ctx, auditRequest(a))
-	if err != nil || len(got.Passages) != 1 {
-		t.Fatalf("read snapshot waited for writer: %+v, %v", got, err)
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		writer.Close()
+		close(released)
+	}()
+	start := time.Now()
+	if _, err := s.Query(ctx, auditRequest(a)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-released:
+		if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+			t.Fatalf("snapshot waited for the writer: %v", elapsed)
+		}
+	default:
 	}
 }

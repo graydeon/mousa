@@ -79,7 +79,7 @@ func main() {
 				os.Exit(1)
 			}
 		default:
-			fmt.Fprintf(os.Stderr, "mousa: a served store supports only query, remember, sync --source or sync <dir>, move and recheck --trail --text; use -store for %s\n", command)
+			fmt.Fprintf(os.Stderr, "mousa: a served store supports only query, remember, sync --source or sync <dir>, move; use -store for %s\n", command)
 			os.Exit(2)
 		}
 	}
