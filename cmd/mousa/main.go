@@ -117,6 +117,8 @@ func main() {
 		err = notesCommand(ctx, *storePath, rest)
 	case "withdraw":
 		err = withdrawCommand(ctx, *storePath, rest)
+	case "stats":
+		err = statsCommand(ctx, *storePath, rest)
 	case "serve":
 		err = serveCommand(ctx, *storePath, rest)
 	case "version":
@@ -202,6 +204,9 @@ commands:
                             import exported notes or portable memory JSONL from stdin
   withdraw <dir>             withdraw a directory source from retrieval (JSON)
   withdraw --source <id>     withdraw a JSONL source from retrieval (JSON)
+  stats                     one line per note or item: reads last-read writes
+                            last-write state source id path (from the logs;
+                            reads count by item ID, which the read log keeps)
   serve --config <file> [--listen 127.0.0.1:PORT] [--open-monitor]
                             own the store and serve it on loopback HTTP;
                             query, remember, sync --source and sync <dir> also
