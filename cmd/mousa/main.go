@@ -71,7 +71,7 @@ func main() {
 		case "verify":
 			fmt.Fprintln(os.Stderr, "mousa: verify runs locally with -store")
 			os.Exit(2)
-		case "query", "remember", "sync", "move":
+		case "query", "remember", "sync", "move", "hide":
 			var clientErr error
 			client, clientErr = newNativeClient(*endpoint, config)
 			if clientErr != nil {
@@ -111,6 +111,8 @@ func main() {
 		err = withdrawCommand(ctx, *storePath, rest)
 	case "stats":
 		err = statsCommand(ctx, *storePath, rest)
+	case "hide":
+		err = hideCommand(ctx, *storePath, client, rest)
 	case "serve":
 		err = serveCommand(ctx, *storePath, rest)
 	case "version":
@@ -177,6 +179,9 @@ commands:
   stats                     one line per note or item: reads last-read writes
                             last-write state source id path (from the logs;
                             reads count by item ID, which the read log keeps)
+  hide --source <id> [--prefix P/] [ID... | -]
+                            move notes or items under hidden/, out of search;
+                            - reads IDs from stdin; move them back to unhide
   serve --config <file> [--listen 127.0.0.1:PORT]
                             own the store and serve it on loopback HTTP;
                             query, remember, sync --source and sync <dir> also

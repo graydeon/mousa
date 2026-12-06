@@ -50,7 +50,14 @@ type MoveSelector struct {
 	ItemID string
 	Prefix string
 	To     string
+	// Hide moves the selection under HiddenPrefix, keeping each old path
+	// after it, instead of to To.
+	Hide bool
 }
+
+// HiddenPrefix is the reserved path for hidden items: query leaves them out
+// unless asked, and moving them back unhides them.
+const HiddenPrefix = "hidden/"
 
 // EncodePathMove returns the canonical record bytes and the move identity:
 // RFC 8785 JSON with no trailing newline, hashed once.

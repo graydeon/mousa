@@ -47,7 +47,12 @@ func moveEntries(ctx context.Context, q queryer, sourceID mousa.SourceID, select
 	entries := []mousa.PathMoveEntry{}
 	add := func(itemID, old string) error {
 		to := selector.To
-		if selector.Prefix != "" {
+		switch {
+		case selector.Hide && strings.HasPrefix(old, mousa.HiddenPrefix):
+			to = old
+		case selector.Hide:
+			to = mousa.HiddenPrefix + old
+		case selector.Prefix != "":
 			rest, ok := strings.CutPrefix(old, selector.Prefix)
 			if !ok {
 				return integrity("move", "item path disagrees with prefix selection")
@@ -377,10 +382,14 @@ func (store *Store) Move(ctx context.Context, sourceID mousa.SourceID, selector 
 			selected++
 		}
 	}
-	if selected != 1 || selector.To == "" {
-		return nil, wrap(CodeInvalidRecord, "move", errors.New("choose exactly one of note, item or prefix, and a destination"))
+	if selected != 1 || (selector.To != "") == selector.Hide {
+		return nil, wrap(CodeInvalidRecord, "move", errors.New("choose exactly one of note, item or prefix, and a destination or hide"))
 	}
-	if selector.Prefix != "" {
+	if selector.Hide {
+		if selector.Prefix != "" && (!strings.HasSuffix(selector.Prefix, "/") || !mousa.ValidPath(strings.TrimSuffix(selector.Prefix, "/"))) {
+			return nil, wrap(CodeInvalidRecord, "move", errors.New("a prefix needs a valid path ending in /"))
+		}
+	} else if selector.Prefix != "" {
 		old, ok := strings.CutSuffix(selector.Prefix, "/")
 		to, okTo := strings.CutSuffix(selector.To, "/")
 		if !ok || !okTo || old == "" || to == "" || !mousa.ValidPath(old) || !mousa.ValidPath(to) {

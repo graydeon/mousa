@@ -1,0 +1,94 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+
+	"github.com/graydeon/mousa/internal/mousa"
+	"github.com/graydeon/mousa/internal/sqlite"
+)
+
+// hideCommand moves notes or document items under the hidden/ path, which
+// query leaves out unless asked. Text and history stay; moving an item back
+// unhides it. IDs come as arguments or, with "-", one per line on stdin. A
+// lowercase SHA-256 names a note; anything else names a document item.
+func hideCommand(ctx context.Context, storePath string, client *nativeClient, args []string) error {
+	flags := newCommandFlags("hide")
+	sourceID := flags.String("source", "", "external source ID (required)")
+	prefix := flags.String("prefix", "", "hide every item under this path prefix ending in /")
+	if err := flags.Parse(args); err != nil {
+		return usageError{err.Error()}
+	}
+	ids := flags.Args()
+	if len(ids) == 1 && ids[0] == "-" {
+		ids = nil
+		lines := bufio.NewScanner(os.Stdin)
+		for lines.Scan() {
+			if id := strings.TrimSpace(lines.Text()); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		if err := lines.Err(); err != nil {
+			return err
+		}
+	}
+	if *sourceID == "" || (len(ids) == 0) == (*prefix == "") {
+		return usageError{"hide requires --source ID and either --prefix P/ or note or item IDs (- reads them from stdin)"}
+	}
+	requests := []nativeMove{}
+	if *prefix != "" {
+		requests = append(requests, nativeMove{Prefix: *prefix})
+	}
+	for _, id := range ids {
+		if _, err := mousa.ParseSHA256(id); err == nil {
+			requests = append(requests, nativeMove{Note: id})
+		} else {
+			requests = append(requests, nativeMove{Item: id})
+		}
+	}
+	why := commandWhy(flags)
+	var move func(nativeMove) ([]mousa.PathMoveEntry, error)
+	if client != nil {
+		move = func(request nativeMove) ([]mousa.PathMoveEntry, error) {
+			request.nativeLabels = nativeLabels{Client: client.metadata, Why: why}
+			request.Source, request.Hide = *sourceID, true
+			result, err := client.post(ctx, "/v1/moves", request)
+			if err != nil {
+				return nil, err
+			}
+			var reply nativeMoveResult
+			return reply.Moved, json.Unmarshal(result, &reply)
+		}
+	} else {
+		source, err := streamSource(*sourceID)
+		if err != nil {
+			return err
+		}
+		store, err := sqlite.Open(ctx, storePath)
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		store = store.WithActivity(directActivity(why))
+		move = func(request nativeMove) ([]mousa.PathMoveEntry, error) {
+			selector := mousa.MoveSelector{ItemID: request.Item, Prefix: request.Prefix, Hide: true}
+			selector.NoteID, _ = mousa.ParseSHA256(request.Note)
+			return store.Move(ctx, source.ID, selector, accessActor, false)
+		}
+	}
+	moved := []mousa.PathMoveEntry{}
+	for _, request := range requests {
+		entries, err := move(request)
+		if err != nil {
+			return err
+		}
+		moved = append(moved, entries...)
+	}
+	return emit(struct {
+		Source string                `json:"source"`
+		Moved  []mousa.PathMoveEntry `json:"moved"`
+	}{Source: *sourceID, Moved: moved})
+}

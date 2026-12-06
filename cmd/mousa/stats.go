@@ -18,7 +18,7 @@ import (
 //
 //	reads last-read writes last-write state source id path
 //
-// Times are Unix seconds, 0 for never. state is live, superseded or
+// Times are Unix seconds, 0 for never. state is live, hidden, superseded or
 // retired. id is the note ID for a note and the item ID otherwise.
 func statsCommand(ctx context.Context, storePath string, args []string) error {
 	flags := newCommandFlags("stats")
@@ -79,6 +79,8 @@ func statsCommand(ctx context.Context, storePath string, args []string) error {
 			state = "retired"
 		case item.Superseded:
 			state = "superseded"
+		case strings.HasPrefix(item.Path, mousa.HiddenPrefix):
+			state = "hidden"
 		}
 		id := item.ItemID
 		if item.NoteID != "" {

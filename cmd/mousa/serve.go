@@ -444,6 +444,7 @@ type nativeMove struct {
 	Item   string `json:"item,omitempty"`
 	Prefix string `json:"prefix,omitempty"`
 	To     string `json:"to"`
+	Hide   bool   `json:"hide,omitempty"`
 }
 
 type nativeMoveResult struct {
@@ -649,7 +650,7 @@ func (s *nativeService) handleMove(ctx context.Context, principal string, store 
 	if err != nil {
 		return nil, &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
 	}
-	selector := mousa.MoveSelector{ItemID: request.Item, Prefix: request.Prefix, To: request.To}
+	selector := mousa.MoveSelector{ItemID: request.Item, Prefix: request.Prefix, To: request.To, Hide: request.Hide}
 	if request.Note != "" {
 		id, err := mousa.ParseSHA256(request.Note)
 		if err != nil {
