@@ -113,6 +113,13 @@ class TestDigest(unittest.TestCase):
         self.assertIn("new x30 web/2026-01-08.log:101", out)
         self.assertNotIn("more new kinds", out)
 
+    def test_json_lines_without_known_keys_keep_their_text(self):
+        self.web.joinpath("2026-01-08.log").write_text(
+            normal("2026-01-08") + '{"event":"login failed","user":"aa"}\n{"stream":"x","log":"disk error on sdz"}\n')
+        out = self.digest()
+        self.assertIn("login failed", out)
+        self.assertIn("disk error on sdz", out)
+
 
 if __name__ == "__main__":
     unittest.main()

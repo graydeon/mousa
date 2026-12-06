@@ -30,8 +30,10 @@ def normalize(line):
             record = json.loads(line)
         except ValueError:
             record = None
-        if isinstance(record, dict):
-            line = " ".join(str(record.get(k, "")) for k in ("level", "logger", "msg", "error"))
+        keys = [k for k in ("level", "logger", "msg", "message", "event", "error") if k in record] \
+            if isinstance(record, dict) else []
+        if keys:
+            line = " ".join(f"{k}={record[k]}" for k in keys)
     return DIGITS.sub("#", VARIABLE.sub("#", line))
 
 
