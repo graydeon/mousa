@@ -8,7 +8,7 @@ import (
 	"github.com/graydeon/mousa/internal/mousa"
 )
 
-// seedLocalItem ingests one additional local item of an existing source with passage segmentation,
+// seedLocalItem writes one additional local item of an existing source with passage segmentation,
 // so the item carries addressable passages and declarable item identity.
 func seedLocalItem(t *testing.T, store *Store, source mousa.Source, item, text string) {
 	t.Helper()
@@ -26,10 +26,8 @@ func seedLocalItem(t *testing.T, store *Store, source mousa.Source, item, text s
 	}
 	artifact := mousa.Artifact{Schema: mousa.ArtifactSchema, ID: artifactID, ObservationID: observationID, ArtifactKey: "body",
 		MediaType: mousa.UTF8TextMediaType, ContentSHA256: digest, ByteLength: uint64(len(text))}
-	batch := mousa.IngestBatch{AdapterID: "test", AdapterVersion: "1", Initiative: mousa.InitiativePush, Form: mousa.FormItem,
-		CapturedAtUsec: 2, Source: source, Observation: observation, Artifacts: []mousa.Artifact{artifact}}
-	if err := store.ApplyIngest(ctx, batch); err != nil {
-		t.Fatalf("ApplyIngest: %v", err)
+	if err := store.ApplyItemIngest(ctx, source, observation, artifact, nil); err != nil {
+		t.Fatalf("ApplyItemIngest: %v", err)
 	}
 	representation, normalized, err := mousa.NormalizeUTF8TextWithPolicy(artifact, []byte(text), mousa.TextSegmentPassageV1)
 	if err != nil {

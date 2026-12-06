@@ -89,8 +89,7 @@ func prepareLocalRevision(t *testing.T, store *Store, item, text string, policie
 		t.Fatal(err)
 	}
 	artifact := mousa.Artifact{Schema: mousa.ArtifactSchema, ID: artifactID, ObservationID: observationID, ArtifactKey: "body", MediaType: mousa.UTF8TextMediaType, ContentSHA256: digest, ByteLength: uint64(len(text))}
-	batch := mousa.IngestBatch{AdapterID: "test", AdapterVersion: "1", Initiative: mousa.InitiativePush, Form: mousa.FormItem, CapturedAtUsec: 1, Source: source, Observation: observation, Artifacts: []mousa.Artifact{artifact}}
-	if err := store.ApplyIngest(ctx, batch); err != nil {
+	if err := store.ApplyItemIngest(ctx, source, observation, artifact, nil); err != nil {
 		t.Fatal(err)
 	}
 	policy := mousa.TextSegmentFixedV1

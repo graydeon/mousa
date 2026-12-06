@@ -27,7 +27,6 @@ type Store struct {
 	reads    *sql.DB
 	readOnly bool
 	path     string
-	propose  proposer
 	// Scoped copies of Store let item writers join the owning transaction.
 	writeConn *sql.Conn
 	noteWrite bool

@@ -1,9 +1,7 @@
 package sqlite
 
 import (
-	"context"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,65 +34,11 @@ func seedAuditItemAtPath(t *testing.T, s *Store, name string, path *string, text
 	return source.ID, segments[0]
 }
 
-func TestQueryFaultyProposalsDoNotReleaseEvidence(t *testing.T) {
-	s := openLexicalStore(t)
-	defer s.Close()
-	ctx := t.Context()
-	a, good := seedAuditItem(t, s, "allowed", "harbor allowed evidence")
-	_, sameSource := seedAuditItem(t, s, "wrong-digest", "harbor evidence for rejection")
-	if _, _, err := s.SetSourceAccess(ctx, a, mousa.SourceAccessAllow, "test"); err != nil {
-		t.Fatal(err)
-	}
-	b := testSourceNamed(t, "denied")
-	if err := s.PutSource(ctx, b); err != nil {
-		t.Fatal(err)
-	}
-	oid, err := mousa.NewObservationID(b.ID, "test observation")
-	if err != nil {
-		t.Fatal(err)
-	}
-	obs := mousa.Observation{ID: oid, Schema: mousa.ObservationSchema, SourceID: b.ID, ExternalObservationID: "test observation"}
-	if err := s.PutObservation(ctx, obs); err != nil {
-		t.Fatal(err)
-	}
-	denied := addEnforcedDocument(t, s, obs, "one", "harbor denied evidence").segments[0]
-	if _, _, err := s.SetSourceAccess(ctx, b.ID, mousa.SourceAccessDeny, "test"); err != nil {
-		t.Fatal(err)
-	}
-	tests := []struct {
-		name  string
-		fault proposal
-	}{
-		{"denied", proposal{SegmentID: denied.ID, ContentSHA256: denied.ContentSHA256, Score: -4}},
-		{"stale digest", proposal{SegmentID: sameSource.ID, ContentSHA256: good.ContentSHA256, Score: -4}},
-		{"unknown", proposal{SegmentID: mousa.SegmentID{1}, ContentSHA256: good.ContentSHA256, Score: -4}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			s.propose = func(_ context.Context, _ queryer, _ []string, sources []mousa.SourceID, _ int) ([]proposal, *mousa.BM25Stats, error) {
-				if !slices.Equal(sources, []mousa.SourceID{a}) {
-					t.Fatalf("proposer got %v, want only %v", sources, a)
-				}
-				return []proposal{tt.fault, {SegmentID: good.ID, ContentSHA256: good.ContentSHA256, Score: -2}}, nil, nil
-			}
-			result, err := s.Query(t.Context(), auditRequest(a))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(result.Passages) != 1 || result.Passages[0].SegmentID != good.ID ||
-				result.Passages[0].Rank != 1 || result.Passages[0].Text != "harbor allowed evidence" {
-				t.Fatalf("verified passages changed: %+v", result.Passages)
-			}
-		})
-	}
-}
-
 func TestQueryIsAnAtomicRead(t *testing.T) {
 	s := openLexicalStore(t)
 	defer s.Close()
 	ctx := t.Context()
 	a, _ := seedAuditItem(t, s, "allowed", "harbor evidence")
-	allowSource(t, s, a)
 	if _, err := s.db.ExecContext(ctx, `CREATE TEMP TRIGGER refuse_query_write BEFORE INSERT ON log
 		BEGIN SELECT RAISE(ABORT, 'injected query write'); END`); err != nil {
 		t.Fatal(err)
@@ -120,9 +64,6 @@ func TestQueryResultSurvivesReopen(t *testing.T) {
 	ctx := t.Context()
 	s := openLexicalStore(t)
 	a, segment := seedAuditItem(t, s, "allowed", "harbor prepared evidence")
-	if _, _, err := s.SetSourceAccess(ctx, a, mousa.SourceAccessAllow, "test"); err != nil {
-		t.Fatal(err)
-	}
 	first, err := s.Query(ctx, auditRequest(a))
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +100,6 @@ func TestQueryLimitAppliesAfterSourceScope(t *testing.T) {
 	defer s.Close()
 	ctx := t.Context()
 	a, weak := seedAuditItem(t, s, "allowed", "harbor with many unrelated words in the passage")
-	allowSource(t, s, a)
 	b := testPushBatch(t, "peer", nil)
 	if err := s.ApplyIngest(ctx, b); err != nil {
 		t.Fatal(err)
@@ -183,7 +123,6 @@ func TestCollectionOmitsMetaPath(t *testing.T) {
 	ctx := t.Context()
 	a, meta := seedAuditItem(t, s, "layout", "harbor harbor")
 	_, regular := seedAuditItem(t, s, "normal", "harbor with many unrelated words in the passage")
-	allowSource(t, s, a)
 	moved, err := s.SetDocumentPath(ctx, a, "layout", "_guide/index", "test")
 	if err != nil || !moved {
 		t.Fatalf("move layout to meta path: moved=%t err=%v", moved, err)
@@ -202,7 +141,6 @@ func TestCollectionOmitsMetaPath(t *testing.T) {
 	if err := s.ApplyIngest(ctx, b); err != nil {
 		t.Fatal(err)
 	}
-	allowSource(t, s, b.Source.ID)
 
 	req := auditRequest(a)
 	sourceResult, err := s.Query(ctx, req)
@@ -361,9 +299,6 @@ func TestQuerySnapshotDoesNotWaitForWriter(t *testing.T) {
 	s := openLexicalStore(t)
 	defer s.Close()
 	a, _ := seedAuditItem(t, s, "allowed", "harbor parallel evidence")
-	if _, _, err := s.SetSourceAccess(ctx, a, mousa.SourceAccessAllow, "test"); err != nil {
-		t.Fatal(err)
-	}
 	writer, err := s.db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)

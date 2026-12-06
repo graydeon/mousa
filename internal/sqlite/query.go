@@ -14,18 +14,6 @@ import (
 	"github.com/graydeon/mousa/internal/mousa"
 )
 
-type proposer func(ctx context.Context, q queryer, quoted []string, sources []mousa.SourceID, limit int) ([]proposal, *mousa.BM25Stats, error)
-
-type proposal struct {
-	SegmentID     mousa.SegmentID
-	ContentSHA256 mousa.SHA256
-	Score         float64
-	Sources       []mousa.SourceID
-	text          string
-	length        uint64
-	Match         *mousa.BM25Match
-}
-
 func (store *Store) Query(ctx context.Context, request mousa.QueryRequest) (mousa.QueryResult, error) {
 	return store.query(ctx, request)
 }

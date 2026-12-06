@@ -216,6 +216,14 @@ func putLexicalRow(ctx context.Context, conn *sql.Conn, scope lexicalScope, segm
 		if err != nil {
 			return wrap(CodeIntegrity, "index lexical relation", err)
 		}
+		var storedID []byte
+		var storedScope int64
+		if err := conn.QueryRowContext(ctx, `SELECT segment_id, scope_id FROM segment_lexical_rows WHERE rowid = ?`, rowID).Scan(&storedID, &storedScope); err != nil {
+			return lexicalIntegrityError(ctx, "read back lexical relation", err)
+		}
+		if !equalBytes(storedID, segment.ID[:]) || storedScope != scope.id {
+			return integrity("read back lexical relation", "stored row disagrees with canonical segment or ancestry")
+		}
 		if _, err := conn.ExecContext(ctx, `INSERT INTO segment_lexical_fts(rowid, text, content_sha256) VALUES(?, ?, ?)`, rowID, string(text), segment.ContentSHA256[:]); err != nil {
 			return classify("index lexical content", err)
 		}
