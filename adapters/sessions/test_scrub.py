@@ -162,6 +162,31 @@ class ScrubTests(unittest.TestCase):
         self.assert_kept("curl -sS https://example.test")
         self.assert_kept("token id is a field name in this API")
 
+    def test_guarded_passes_preserve_exact_mixed_output(self):
+        text = "\n".join((
+            "punctuation: commas, semicolons; brackets [] {}",
+            "Authorızatıon: Bearer abcdefghijklmnop",
+            "https://user:urlsecret@example.test/path",
+            "curl -sS\t-u user:pass https://example.test",
+            "lowerpass=abcdefgh12345678",
+            "ASIAABCDEFGHIJKLMNOP",
+            "ghu_a1B2c3D4e5F6g7H8i9J0k1L2",
+            "ordinary prose without secrets",
+        ))
+        expected = "\n".join((
+            "punctuation: commas, semicolons; brackets [] {}",
+            "Authorızatıon: [REDACTED:authorization]",
+            "https://user:[REDACTED:url-password]@example.test/path",
+            "curl -sS\t-u [REDACTED:curl-user] https://example.test",
+            "lowerpass=[REDACTED:assign]",
+            "[REDACTED:aws-access-key]",
+            "[REDACTED:github-token]",
+            "ordinary prose without secrets",
+        ))
+        out, count = scrub(text)
+        self.assertEqual(expected, out)
+        self.assertEqual(6, count)
+
     def test_filter_cli(self):
         secret = "sk-" + "z9Y8x7W6v5U4t3S2r1Q0"
         proc = subprocess.run(
