@@ -86,7 +86,8 @@ mousa -store memory.sqlite changes --activity --since 0
 
 Continue with the returned `next_index`. Follow `more` until you reach
 the end of the page sequence, or pass `--plain` to print every page as
-`seq time agent kind id why` lines. Activity includes attributed item changes,
+`seq time agent kind id why` lines. A served store answers
+`changes --activity --plain` too, at `GET /v1/changes?since=SEQ`. Activity includes attributed item changes,
 notes, moves and withdrawals. The cursor is a global log sequence. Its
 historical values can have gaps after migration.
 

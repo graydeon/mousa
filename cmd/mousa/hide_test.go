@@ -84,6 +84,13 @@ func TestHideAndStats(t *testing.T) {
 	if code != 0 || !strings.Contains(served, "hidden/keep") {
 		t.Fatalf("served hide: %d %s %s", code, served, stderr)
 	}
+	code, served, stderr = runEndpoint(t, d.url, token, "", "changes", "--activity", "--plain", "--since", "0")
+	if code != 0 || !strings.Contains(served, " keeper moved keep>hidden/keep served hide\n") || !strings.Contains(served, " moved old/stale>hidden/old/stale stale juniper\n") {
+		t.Fatalf("served changes: %d %q %s", code, served, stderr)
+	}
+	if code, _, _ := runEndpoint(t, d.url, token, "", "changes", "--since", "0"); code == 0 {
+		t.Fatal("served changes without --activity --plain succeeded")
+	}
 	code, served, stderr = runEndpoint(t, d.url, token, "", "stats")
 	if code != 0 || !strings.Contains(served, " hidden notes "+kept["id"].(string)+" hidden/keep\n") || strings.Count(served, "\n") != 4 {
 		t.Fatalf("served stats: %d %q %s", code, served, stderr)

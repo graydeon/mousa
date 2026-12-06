@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -13,7 +15,7 @@ import (
 	"github.com/graydeon/mousa/internal/sqlite"
 )
 
-func changesCommand(ctx context.Context, path string, args []string) error {
+func changesCommand(ctx context.Context, path string, client *nativeClient, args []string) error {
 	flags := newCommandFlags("changes")
 	sinceArg := flags.String("since", "", "last log index already seen (required)")
 	source := flags.String("source", "", "external source ID")
@@ -26,6 +28,23 @@ func changesCommand(ctx context.Context, path string, args []string) error {
 	since, err := strconv.ParseUint(*sinceArg, 10, 53)
 	if err != nil || flags.NArg() != 0 || (*source != "" && *collection != "") || (*activity && (*source != "" || *collection != "")) {
 		return usageError{"changes requires --since SEQ and optional --activity, --source ID or --collection NAME"}
+	}
+	if client != nil {
+		if !*activity || !*plain {
+			return usageError{"a served store supports changes --activity --plain --since SEQ"}
+		}
+		result, err := client.get(ctx, "/v1/changes?since="+strconv.FormatUint(since, 10))
+		if err != nil {
+			return err
+		}
+		var reply struct{ Lines []string }
+		if err := json.Unmarshal(result, &reply); err != nil {
+			return err
+		}
+		for _, line := range reply.Lines {
+			fmt.Println(line)
+		}
+		return nil
 	}
 	scope := mousa.Scope{Collection: *collection}
 	if *source != "" {
@@ -53,9 +72,17 @@ func changesCommand(ctx context.Context, path string, args []string) error {
 		}
 		return emit(page)
 	}
-	// One line per change: seq unix-seconds agent kind id why, where why is
-	// the rest of the line. A move prints one line per item, id old>new.
 	out := bufio.NewWriter(os.Stdout)
+	if err := writeChanges(since, read, out); err != nil {
+		return err
+	}
+	return out.Flush()
+}
+
+// writeChanges prints every page after since, one line per change: seq
+// unix-seconds agent kind id why, where why is the rest of the line. A move
+// prints one line per item, id old>new.
+func writeChanges(since uint64, read func(uint64) (sqlite.ChangePage, error), out io.Writer) error {
 	for {
 		page, err := read(since)
 		if err != nil {
@@ -77,7 +104,7 @@ func changesCommand(ctx context.Context, path string, args []string) error {
 			}
 		}
 		if !page.More {
-			return out.Flush()
+			return nil
 		}
 		since = page.NextIndex
 	}

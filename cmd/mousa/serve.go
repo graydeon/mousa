@@ -167,6 +167,7 @@ func (s *nativeService) routes() http.Handler {
 	mux.HandleFunc("POST /v1/moves", serveOperation(s, true, nativeMaxSmallBody, s.handleMove))
 	mux.HandleFunc("GET /v1/items", s.directoryItems)
 	mux.HandleFunc("GET /v1/stats", s.stats)
+	mux.HandleFunc("GET /v1/changes", s.changes)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if !loopbackHost(r.Host) {
@@ -412,6 +413,28 @@ func (s *nativeService) directoryItems(w http.ResponseWriter, r *http.Request) {
 	}{SourceID: source.ID, Items: items}, nil)
 }
 
+// changes returns the write activity after ?since=SEQ as plain lines.
+func (s *nativeService) changes(w http.ResponseWriter, r *http.Request) {
+	if _, failure := s.authenticate(r); failure != nil {
+		_ = s.writeReply(w, failure.status, nil, &nativeFailure{code: failure.code})
+		return
+	}
+	since, err := strconv.ParseUint(r.URL.Query().Get("since"), 10, 53)
+	if err != nil {
+		_ = s.writeReply(w, http.StatusBadRequest, nil, &nativeFailure{code: "invalid_request"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), nativeHandlerBound)
+	defer cancel()
+	var lines strings.Builder
+	read := func(since uint64) (sqlite.ChangePage, error) { return s.store.Activity(ctx, since) }
+	if err := writeChanges(since, read, &lines); err != nil {
+		_ = s.writeReply(w, http.StatusInternalServerError, nil, &nativeFailure{code: "internal"})
+		return
+	}
+	writeLines(s, w, lines.String())
+}
+
 // stats returns the stats lines of the served store to any agent.
 func (s *nativeService) stats(w http.ResponseWriter, r *http.Request) {
 	if _, failure := s.authenticate(r); failure != nil {
@@ -425,11 +448,15 @@ func (s *nativeService) stats(w http.ResponseWriter, r *http.Request) {
 		_ = s.writeReply(w, http.StatusInternalServerError, nil, &nativeFailure{code: "internal"})
 		return
 	}
+	writeLines(s, w, lines.String())
+}
+
+func writeLines(s *nativeService, w http.ResponseWriter, text string) {
 	reply := struct {
 		Lines []string `json:"lines"`
 	}{[]string{}}
-	if lines.Len() != 0 {
-		reply.Lines = strings.Split(strings.TrimSuffix(lines.String(), "\n"), "\n")
+	if text != "" {
+		reply.Lines = strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	}
 	_ = s.writeReply(w, http.StatusOK, reply, nil)
 }
