@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestWithdrawalIsOnlySourceHide(t *testing.T) {
 	run, _ := setup(t)
@@ -28,4 +31,12 @@ func TestWithdrawalIsOnlySourceHide(t *testing.T) {
 		t.Fatalf("withdrawal deleted or changed stored source: %v", status)
 	}
 	run.run(false, "verify")
+}
+
+func TestSyncRejectsAllow(t *testing.T) {
+	run, _ := setup(t)
+	stderrText, _ := run.runInput(record("entry", "test item")+"\n", true, "sync", "--source", "archive", "--allow")
+	if !strings.Contains(stderrText, "flag provided but not defined: -allow") {
+		t.Fatalf("sync --allow diagnostic: %q", stderrText)
+	}
 }

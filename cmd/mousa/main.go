@@ -24,6 +24,7 @@ import (
 
 const (
 	localNamespace   = "mousa-local"
+	accessActor      = localNamespace + ".cli"
 	adapterID        = "mousa-local"
 	adapterVersion   = "1"
 	itemPrefix       = "item/"
@@ -173,10 +174,6 @@ commands:
                             relocate one note, one document item, or every
                             item under a path prefix; --prefix and its --to
                             both end in /
-  access <dir> allow|deny     record an access event for every caller of the source (JSON)
-  access --source <id> allow|deny
-                            a source with no access event is denied to every caller;
-                            --create first registers an explicit JSONL source
   access --source <id> --history on|off
                             opt a source in or out of retaining retiring
                             segment text; grants no access
@@ -198,13 +195,7 @@ commands:
                             run against a served store named by -endpoint,
                             MOUSA_ENDPOINT or the client configuration
   agent add NAME --config FILE [--token-file PATH]
-                            mint a credential; no grants unless requested
-                            --operator permits metadata-only monitor reads
-  agent grant|revoke NAME   change grants without restarting serve
-                            all three forms take --all, --source ID,
-                            --read TARGET and --write TARGET
-                                    targets: source:ID, collection:NAME, path:SOURCE:PREFIX or all
-  agent show NAME           show granted targets and effective read and write sets
+                            create a credential for the shared store
 
 operation reasons:
   --why TEXT                 record a reason when releasing text or writing a change;
@@ -226,7 +217,6 @@ query options (before positional arguments):
 sync options (before positional arguments):
   --segment-policy fixed-v1|passage-v1
                             ingestion boundaries; default fixed-v1, repeat on resync
-  --allow                   after syncing, record allow if the source has no access event
 
 directory sync options (before the root argument):
   --preview                 list selection without opening or changing the store
@@ -270,12 +260,11 @@ func directActivity(why string) sqlite.Activity {
 
 // syncCommand selects the input form: a directory root, or an explicit
 // external source ID with JSONL item records on stdin. Served sync uses the
-// same two forms; --allow stays offline because grants are operator facts.
+// same two forms.
 func syncCommand(ctx context.Context, storePath string, client *nativeClient, args []string) error {
 	flags := newCommandFlags("sync")
 	sourceID := flags.String("source", "", "external source ID; reads JSONL item records from stdin instead of a directory")
 	segmentPolicy := flags.String("segment-policy", mousa.TextSegmentFixedV1, "ingestion segmentation: fixed-v1 or passage-v1")
-	allow := flags.Bool("allow", false, "after syncing, record allow if the source has no access event")
 	options := directoryFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return usageError{err.Error()}
@@ -286,16 +275,13 @@ func syncCommand(ctx context.Context, storePath string, client *nativeClient, ar
 	rest := flags.Args()
 	switch {
 	case client != nil:
-		if *allow {
-			return usageError{"--allow cannot be used with -endpoint; grant sources with offline access commands"}
-		}
 		if *sourceID != "" {
 			if len(rest) != 0 {
 				return usageError{"sync takes one directory argument, or --source <external-id> with JSONL records on stdin"}
 			}
 			directoryOption := false
 			flags.Visit(func(option *flag.Flag) {
-				if option.Name != "source" && option.Name != "segment-policy" && option.Name != "allow" && option.Name != "why" {
+				if option.Name != "source" && option.Name != "segment-policy" && option.Name != "why" {
 					directoryOption = true
 				}
 			})
@@ -309,22 +295,22 @@ func syncCommand(ctx context.Context, storePath string, client *nativeClient, ar
 		}
 		if options.Preview {
 			// Preview returns before the store is opened, so it never contacts the service.
-			return runSyncDirectory(ctx, "", rest[0], *options, *segmentPolicy, false, "")
+			return runSyncDirectory(ctx, "", rest[0], *options, *segmentPolicy, "")
 		}
 		return runSyncDirectoryEndpoint(ctx, client, rest[0], *options, *segmentPolicy, commandWhy(flags))
 	case *sourceID == "" && len(rest) == 1:
-		return runSyncDirectory(ctx, storePath, rest[0], *options, *segmentPolicy, *allow, commandWhy(flags))
+		return runSyncDirectory(ctx, storePath, rest[0], *options, *segmentPolicy, commandWhy(flags))
 	case *sourceID != "" && len(rest) == 0:
 		directoryOption := false
 		flags.Visit(func(option *flag.Flag) {
-			if option.Name != "source" && option.Name != "segment-policy" && option.Name != "allow" && option.Name != "why" {
+			if option.Name != "source" && option.Name != "segment-policy" && option.Name != "why" {
 				directoryOption = true
 			}
 		})
 		if directoryOption {
 			return usageError{"directory selection flags cannot be used with --source"}
 		}
-		return runSyncJSONL(ctx, storePath, *sourceID, os.Stdin, *segmentPolicy, *allow, commandWhy(flags))
+		return runSyncJSONL(ctx, storePath, *sourceID, os.Stdin, *segmentPolicy, commandWhy(flags))
 	default:
 		return usageError{"sync takes one directory argument, or --source <external-id> with JSONL records on stdin"}
 	}
@@ -590,8 +576,6 @@ type syncResult struct {
 	TotalItems    int             `json:"total_items"`
 	StoreBytes    int64           `json:"store_bytes"`
 	ElapsedSecs   float64         `json:"elapsed_seconds"`
-	Access        string          `json:"access,omitempty"`
-	AccessEventID string          `json:"access_event_id,omitempty"`
 }
 
 // record files one applied item under the action that was taken.
@@ -643,10 +627,7 @@ func sourceStatus(ctx context.Context, store *sqlite.Store, source mousa.Source,
 
 // runSyncDirectory applies the complete selected set. Scope exclusions deactivate
 // old items just like removal; selection errors leave the store untouched.
-func runSyncDirectory(ctx context.Context, storePath, root string, options directoryOptions, segmentPolicy string, allow bool, why string) error {
-	if options.Preview && allow {
-		return usageError{"--allow cannot be used with --preview"}
-	}
+func runSyncDirectory(ctx context.Context, storePath, root string, options directoryOptions, segmentPolicy string, why string) error {
 	started := time.Now()
 	source, absolute, err := directorySource(root)
 	if err != nil {
@@ -716,20 +697,6 @@ func runSyncDirectory(ctx context.Context, storePath, root string, options direc
 		return err
 	}
 	result.TotalItems = len(selection.Items)
-	if allow && len(selection.Items) == 0 {
-		if _, err := store.GetSource(ctx, source.ID); sqlite.IsCode(err, sqlite.CodeNotFound) {
-			if err := store.PutSource(ctx, source); err != nil {
-				return err
-			}
-		} else if err != nil {
-			return err
-		}
-	}
-	if allow {
-		if err := allowAfterSync(ctx, store, source.ID, &result); err != nil {
-			return err
-		}
-	}
 	result.StoreBytes = store.MainFileBytes()
 	result.ElapsedSecs = time.Since(started).Seconds()
 	return emit(result)

@@ -47,21 +47,6 @@ func historyCommand(ctx context.Context, storePath, sourceID, setting string, po
 	}{label, setting, id, changed})
 }
 
-// accessActor is the actor this CLI records on the access events it appends.
-const accessActor = localNamespace + ".cli"
-
-// allowAfterSync records allow for a source that sync has just written if it has no access
-// event, and reports the current access either way; sync --allow uses it.
-func allowAfterSync(ctx context.Context, store *sqlite.Store, sourceID mousa.SourceID, result *syncResult) error {
-	event, _, err := store.AllowSourceIfUnset(ctx, sourceID, accessActor)
-	if err != nil {
-		return err
-	}
-	result.Access = string(event.Access)
-	result.AccessEventID = event.ID.String()
-	return nil
-}
-
 func withdrawCommand(ctx context.Context, storePath string, args []string) error {
 	flags := newCommandFlags("withdraw")
 	sourceID := flags.String("source", "", "external source ID instead of a directory root")
