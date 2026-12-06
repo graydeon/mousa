@@ -219,10 +219,7 @@ func putLexicalRow(ctx context.Context, conn *sql.Conn, scope lexicalScope, segm
 		if _, err := conn.ExecContext(ctx, `INSERT INTO segment_lexical_fts(rowid, text, content_sha256) VALUES(?, ?, ?)`, rowID, string(text), segment.ContentSHA256[:]); err != nil {
 			return classify("index lexical content", err)
 		}
-		if _, err := conn.ExecContext(ctx, `INSERT INTO `+scope.table()+`(rowid, text) VALUES(?, ?)`, rowID, string(text)); err != nil {
-			return classify("index scoped lexical content", err)
-		}
-		return verifyScopedLexicalRow(ctx, conn, scope, rowID, segment, text)
+		return nil
 	}
 	if err != nil {
 		return classify("load lexical relation", err)
@@ -241,7 +238,7 @@ func putLexicalRow(ctx context.Context, conn *sql.Conn, scope lexicalScope, segm
 	if storedText != string(text) || !equalBytes(storedDigest, segment.ContentSHA256[:]) {
 		return wrap(CodeConflict, "index lexical content", errors.New("stored lexical row disagrees with canonical Segment"))
 	}
-	return verifyScopedLexicalRow(ctx, conn, scope, rowID, segment, text)
+	return nil
 }
 
 func verifyLexicalRecords(ctx context.Context, q queryer) error {

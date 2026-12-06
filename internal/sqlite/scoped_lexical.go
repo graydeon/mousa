@@ -68,15 +68,7 @@ func ensureLexicalScope(ctx context.Context, conn *sql.Conn, sources []mousa.Sou
 	if err != nil {
 		return lexicalScope{}, classify("register lexical scope", err)
 	}
-	scope, err = decodeLexicalScope(id, raw)
-	if err != nil {
-		return lexicalScope{}, err
-	}
-	_, err = conn.ExecContext(ctx, `CREATE VIRTUAL TABLE `+scope.table()+` USING fts5(text, tokenize='`+lexicalTokenizer+`')`)
-	if err != nil {
-		return lexicalScope{}, classify("create lexical scope index", err)
-	}
-	return scope, nil
+	return decodeLexicalScope(id, raw)
 }
 
 // A nil filter is used only by verify. In queries the indexed first member
