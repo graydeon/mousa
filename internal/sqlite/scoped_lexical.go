@@ -262,6 +262,55 @@ func verifyScopedLexicalRow(ctx context.Context, q queryer, scope lexicalScope, 
 	return nil
 }
 
+func verifyLexicalScopes(ctx context.Context, db *sql.DB) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return classify("verify lexical scopes", err)
+	}
+	defer conn.Close()
+	scopes, err := lexicalScopes(ctx, conn, nil)
+	if err != nil {
+		return err
+	}
+	for _, scope := range scopes {
+		for _, id := range scope.sources {
+			if _, err := getSource(ctx, conn, id); err != nil {
+				return lexicalStructuralError("verify lexical scope source", err)
+			}
+		}
+		if err := verifyLexicalScopeAncestry(ctx, conn, scope); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyLexicalScopeAncestry(ctx context.Context, q queryer, scope lexicalScope) error {
+	rows, err := q.QueryContext(ctx, `SELECT DISTINCT s.representation_id FROM segment_lexical_rows r JOIN segments s ON s.id = r.segment_id WHERE r.scope_id = ?`, scope.id)
+	if err != nil {
+		return lexicalIntegrityError(ctx, "verify lexical scope members", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return lexicalIntegrityError(ctx, "verify lexical scope member", err)
+		}
+		if len(raw) != len(mousa.RepresentationID{}) {
+			return integrity("verify lexical scope member", "invalid representation ID")
+		}
+		visited := 0
+		paths, err := lexicalRepresentationPaths(ctx, q, mousa.RepresentationID(raw), nil, make(map[mousa.RepresentationID]struct{}), &visited)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(scope.sources, evidenceSourceIDs(paths)) {
+			return integrity("verify lexical scope member", "scope source IDs disagree with canonical ancestry")
+		}
+	}
+	return classify("finish lexical scope verification", rows.Err())
+}
+
 func verifyScopedLexical(ctx context.Context, db *sql.DB, scopes []lexicalScope, readOnly bool) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
