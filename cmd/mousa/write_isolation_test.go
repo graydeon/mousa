@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -38,32 +37,39 @@ func TestServedSharedNotesAttribution(t *testing.T) {
 		{first, "Herons nest beside the pond."},
 		{second, "Herons feed in the marsh."},
 	} {
-		postAudit(t, "write note", noteURL, write.token,
-			nativeNote{Scope: nativeScope{Source: "notes"}, Text: write.text}, http.StatusOK)
+		body := fmt.Sprintf(`{"scope":{"source":"notes"},"text":%q}`, write.text)
+		status, _, data := postNative(t, noteURL, write.token, []byte(body))
+		if status != http.StatusOK {
+			t.Fatalf("write note status = %d: %s", status, data)
+		}
 	}
-	denied, _ := postAudit(t, "read-only note write", noteURL, reader,
-		nativeNote{Scope: nativeScope{Source: "notes"}, Text: "Herons gather at dusk."}, http.StatusForbidden)
-	detail := requestDetailByID(t, daemon.url, first, denied, http.StatusOK)
-	if detail.Admission.Principal != "reader" || detail.Outcome.State != "denied" ||
-		detail.Outcome.ErrorCode != "source_denied" || detail.Outcome.Evidence.NoteID != "" {
-		t.Fatalf("read-only write audit = %+v", detail.requestEntry)
+	status, _, data := postNative(t, noteURL, reader, []byte(`{"scope":{"source":"notes"},"text":"Herons gather at dusk."}`))
+	if status != http.StatusForbidden {
+		t.Fatalf("read-only write status = %d, want forbidden: %s", status, data)
+	}
+	if _, code := envelopeError(t, data); code != "source_denied" {
+		t.Fatalf("read-only write error = %q, want source_denied: %s", code, data)
 	}
 
-	queryID, body := postAudit(t, "query collection", daemon.url+"/v1/query", reader,
-		nativeQuery{Scope: nativeScope{Collection: "field-notes"}, Text: "herons", BudgetBytes: 4096}, http.StatusOK)
-	var result nativeQueryResult
-	if err := json.Unmarshal(auditResult(t, body), &result); err != nil {
-		t.Fatal(err)
+	status, _, data = postNative(t, daemon.url+"/v1/query", reader,
+		[]byte(`{"scope":{"collection":"field-notes"},"text":"herons","budget_bytes":4096}`))
+	if status != http.StatusOK {
+		t.Fatalf("query collection status = %d: %s", status, data)
 	}
-	if result.Trail.Request.RequestID != queryID || len(result.Passages) != len(authors) {
-		t.Fatalf("query did not release the two expected notes under its own trail: %+v", result)
+	result := envelopeResult(t, data)
+	passages := hits(result)
+	if len(passages) != len(authors) {
+		t.Fatalf("query did not release the two expected notes: %+v", result)
 	}
-	for _, passage := range result.Passages {
-		want := authors[passage.Text]
-		if want == "" || passage.Note == nil || passage.Note.Author != want {
-			t.Fatalf("passage %q does not carry its expected author %q: %+v", passage.Text, want, passage.Note)
+	for _, raw := range passages {
+		passage := raw.(map[string]any)
+		text, _ := passage["text"].(string)
+		want := authors[text]
+		note, _ := passage["note"].(map[string]any)
+		if want == "" || note["author"] != want {
+			t.Fatalf("passage %q does not carry its expected author %q: %+v", text, want, passage)
 		}
-		delete(authors, passage.Text)
+		delete(authors, text)
 	}
 
 	daemon.stop(t)

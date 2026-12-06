@@ -173,10 +173,7 @@ func TestMoveAudit(t *testing.T) {
 			`{"id":"x1","text":"team alpha entry","path":"team/a"}`+"\n"+
 			`{"id":"x2","text":"team beta entry","path":"team/b"}`+"\n", false,
 		"sync", "--source", "docs", "--allow")
-	_, trailHolder := run.run(false, "query", "--full", "--source", "docs", "alpha")
-	trailID, _ := trailHolder["trail"].(map[string]any)
-	trail, _ := trailID["id"].(string)
-	_, note := run.run(false, "remember", "--source", "notes", "--from", trail, "movable cited note")
+	_, note := run.run(false, "remember", "--source", "notes", "movable cited note")
 	noteID := noteIDOf(t, note)
 
 	// Offline moves: note by ID, item by ID, prefix with slash boundaries.
@@ -218,8 +215,7 @@ func TestMoveAudit(t *testing.T) {
 		t.Fatalf("same-path move = %v", moved)
 	}
 
-	// Prior trails still resolve and recall sees the current path.
-	run.run(false, "trail", trail)
+	// Recall sees the current path.
 	if path, _ := pathOfQuery(t, run, "docs", "alpha document"); path != "shelf/one" {
 		t.Fatalf("recalled path = %q, want shelf/one", path)
 	}
@@ -488,7 +484,6 @@ func TestServedPathsAndMoves(t *testing.T) {
 	if status != http.StatusOK || lenOf(moved, "moved") != 1 {
 		t.Fatalf("writer move = %d %v", status, envelope)
 	}
-	moveID := envelope["request_id"].(string)
 	status, envelope = postJSON(t, endpoint+"/v1/moves", writeOnlyToken,
 		[]byte(`{"source":"docs","item":"docs/a","to":"shelf/b"}`))
 	if status != http.StatusOK || lenOf(envelopeResultJSON(t, envelope), "moved") != 1 {
@@ -576,34 +571,5 @@ func TestServedPathsAndMoves(t *testing.T) {
 	if status != http.StatusOK || lenOf(envelopeResultJSON(t, envelope), "moved") != 0 {
 		t.Fatalf("no-op move = %d %v", status, envelope)
 	}
-	noopID := envelope["request_id"].(string)
-	status, body := getDetail(t, endpoint+"/v1/requests/"+noopID, writerToken)
-	if status != http.StatusOK || !strings.Contains(string(body), `"state":"no_op"`) {
-		t.Fatalf("no-op detail = %d %s", status, body)
-	}
-
-	// The committed move's detail carries the verified record identity, and
-	// the closed monitor keeps old/new path text out of it.
-	status, body = getDetail(t, endpoint+"/v1/requests/"+moveID, writerToken)
-	if status != http.StatusOK || !strings.Contains(string(body), `"kind":"path_move"`) {
-		t.Fatalf("move detail = %d %s", status, body)
-	}
-	if strings.Contains(string(body), `"moves"`) || strings.Contains(string(body), `"old_path"`) ||
-		strings.Contains(string(body), `"content"`) {
-		t.Fatalf("closed monitor committed move discloses paths: %s", body)
-	}
-
-	// An open monitor shows old/new path text inside content only. A serve
-	// owns its store, so the closed daemon must stop before the open one.
-	daemon.stop(t)
-	open := startDaemonFlags(t, run.store, configPath, "--open-monitor")
-	status, body = getDetail(t, open.url+"/v1/requests/"+moveID, "")
-	if status != http.StatusOK {
-		t.Fatalf("open monitor detail = %d %s", status, body)
-	}
-	if !strings.Contains(string(body), `"old_path":"team/a"`) || !strings.Contains(string(body), `"new_path":"shelf/a"`) {
-		t.Fatalf("open monitor moves = %s", body)
-	}
-	open.stop(t)
 	run.run(false, "verify")
 }

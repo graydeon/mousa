@@ -34,7 +34,11 @@ func TestSourceAccessAllowDenyAndWithdrawal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return result.Trail.Sources[0], result.Passages
+		decision, err := currentSourceDecision(ctx, store.db, sourceID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decision, result.Passages
 	}
 	requireReasons := func(decision mousa.SourceDecision, outcome string, access mousa.SourceAccess, reasons ...string) {
 		t.Helper()
@@ -207,8 +211,12 @@ func (f *accessOrderFixture) requireRefused(t *testing.T) {
 		t.Fatalf("refused query released %#v", result)
 	}
 	other, err := f.query(t, f.other)
-	if err != nil || other.Trail.Sources[0].Access != mousa.SourceAccessAllow {
-		t.Fatalf("other source query = %v, %v, want the allow access setting", other, err)
+	if err != nil {
+		t.Fatalf("other source query = %v, %v", other, err)
+	}
+	decision, err := currentSourceDecision(t.Context(), f.store.db, f.other)
+	if err != nil || decision.Access != mousa.SourceAccessAllow {
+		t.Fatalf("other source decision = %+v, %v, want the allow access setting", decision, err)
 	}
 }
 

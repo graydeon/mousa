@@ -2,7 +2,6 @@ package main
 
 import (
 	"compress/gzip"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,224 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
-
-func TestTrailPrincipal(t *testing.T) {
-	run, root := setup(t)
-	run.run(false, "access", "--create", "--source", "docs", "allow")
-	run.runInput(`{"id":"in","path":"guide/in","text":"walrus inside"}`+"\n"+
-		`{"id":"out","path":"guides/out","text":"walrus outside"}`+"\n", false, "sync", "--source", "docs")
-	run.run(false, "collection", "create", "sample")
-	run.run(false, "collection", "add", "--source", "docs", "sample")
-	config := filepath.Join(root, "principals.json")
-	args := []string{"--read", "path:docs:manual/", "--read", "path:docs:guide/", "--write", "path:docs:guide/"}
-	reader := addTestAgent(t, run, config, "reader", args...)
-	run.run(false, "agent", "grant", "reader", "--write", "path:docs:guide/")
-	peer := addTestAgent(t, run, config, "peer", args...)
-	member := addTestAgent(t, run, config, "member", "--read", "collection:sample")
-	empty := addTestAgent(t, run, config, "empty")
-	d := startDaemon(t, run.store, config)
-	query := func(token string) map[string]any {
-		t.Helper()
-		status, envelope := postJSON(t, d.url+"/v1/query", token, []byte(`{"scope":{"collection":"sample"},"text":"walrus"}`))
-		if status != http.StatusOK && status != http.StatusForbidden {
-			t.Fatalf("query: HTTP %d: %v", status, envelope)
-		}
-		return envelopeResultJSON(t, envelope)
-	}
-	first, same := query(reader), query(peer)
-	firstTrail := first["trail"].(map[string]any)
-	firstID := firstTrail["id"].(string)
-	memberID := query(member)["trail"].(map[string]any)["id"].(string)
-	emptyTrail := query(empty)["trail"].(map[string]any)
-	for path, want := range map[string]int{"guide/new": http.StatusOK, "guides/new": http.StatusForbidden, "manual/new": http.StatusForbidden} {
-		body := fmt.Appendf(nil, `{"source":"docs","record":{"id":%q,"path":%q,"text":"new entry"}}`, path, path)
-		status, reply := postJSON(t, d.url+"/v1/documents", reader, body)
-		if status != want {
-			t.Fatalf("write at %s: HTTP %d, want %d: %v", path, status, want, reply)
-		}
-	}
-	d.stop(t)
-
-	_, stored := run.run(false, "trail", firstID)
-	source := stored["sources"].([]any)[0].(map[string]any)["source_id"].(string)
-	db := openRawStore(t, run.store)
-	var grantSeq int
-	if err := db.QueryRow(`SELECT max(l.seq) FROM log l JOIN grant_events g ON g.id = l.record_id WHERE l.kind = 'grant' AND g.principal = 'reader'`).Scan(&grantSeq); err != nil {
-		t.Fatal(err)
-	}
-	t.Run("principal and digest", func(t *testing.T) {
-		want := fmt.Sprintf(`{"grant_seq":%d,"id":"reader","sources":{"%s":["guide/","manual/"]}}`, grantSeq, source)
-		got, err := json.Marshal(stored["principal"])
-		if err != nil || string(got) != want {
-			t.Fatalf("principal = %s, want %s: %v", got, want, err)
-		}
-		if _, ok := firstTrail["principal"]; ok {
-			t.Fatal("served caller view exposed a global log position")
-		}
-		if firstTrail["result_sha256"] != same["trail"].(map[string]any)["result_sha256"] {
-			t.Fatal("principal changed the result digest")
-		}
-		_, emptyStored := run.run(false, "trail", emptyTrail["id"].(string))
-		got, _ = json.Marshal(emptyStored["principal"])
-		if string(got) != `{"grant_seq":0,"id":"empty","sources":{}}` {
-			t.Fatalf("no-grant principal: %s", got)
-		}
-		run.run(false, "verify", "--trail", firstID)
-	})
-	t.Run("show agrees with enforcement", func(t *testing.T) {
-		_, show := run.run(false, "agent", "show", "reader")
-		got, _ := json.Marshal(show)
-		want := fmt.Sprintf(`{"grant_seq":%d,"id":"reader","read":{"sources":{"%s":["guide/","manual/"]},"targets":["path:docs:guide/","path:docs:manual/"]},"write":{"sources":{"%s":["guide/"]},"targets":["path:docs:guide/"]}}`, grantSeq, source, source)
-		if string(got) != want {
-			t.Fatalf("agent show = %s, want %s", got, want)
-		}
-		passages := first["passages"].([]any)
-		if len(passages) != 1 || passages[0].(map[string]any)["path"] != "guide/in" {
-			t.Fatalf("read did not enforce the shown set: %v", passages)
-		}
-	})
-	t.Run("history", func(t *testing.T) {
-		run.run(false, "move", "--source", "docs", "--item", "in", "--to", "other/in")
-		run.run(false, "verify", "--trail", firstID)
-		run.run(false, "agent", "revoke", "reader", "--read", "path:docs:guide/")
-		run.run(false, "verify", "--trail", firstID)
-		run.run(false, "collection", "remove", "--source", "docs", "sample")
-		run.run(false, "verify", "--trail", firstID, "--trail", memberID)
-		run.run(false, "verify")
-	})
-	t.Run("direct query", func(t *testing.T) {
-		_, result := run.run(false, "query", "--full", "--source", "docs", "walrus")
-		trail := result["trail"].(map[string]any)
-		if _, ok := trail["principal"]; ok {
-			t.Fatal("direct query recorded a principal")
-		}
-		run.run(false, "verify", "--trail", trail["id"].(string))
-	})
-	for _, tc := range []struct{ name, field, change, reason string }{
-		{"prefixes", "sources", fmt.Sprintf(`{"%s":["other/"]}`, source), "principal source grants"},
-		{"grant sequence", "grant_seq", "0", "principal grant_seq"},
-		{"allowed source", "sources", `{}`, "source decision disagrees"},
-		{"released path", "sources", fmt.Sprintf(`{"%s":["manual/","other/"]}`, source), "released passage is outside"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			originalStore := run.store
-			run := run
-			run.t, run.store = t, filepath.Join(t.TempDir(), "tampered.sqlite")
-			rawExec(t, originalStore, fmt.Sprintf("VACUUM INTO '%s'", run.store))
-			// Keep the leaf, projections and outcome consistent so only the grant proof can reject the edit.
-			var original []byte
-			if err := db.QueryRow(`SELECT record_json FROM trails WHERE lower(hex(id)) = ?`, firstID).Scan(&original); err != nil {
-				t.Fatal(err)
-			}
-			var trail map[string]json.RawMessage
-			var principal map[string]json.RawMessage
-			if err := json.Unmarshal(original, &trail); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(trail["principal"], &principal); err != nil {
-				t.Fatal(err)
-			}
-			principal[tc.field] = json.RawMessage(tc.change)
-			trail["principal"], _ = json.Marshal(principal)
-			delete(trail, "id")
-			body, _ := json.Marshal(trail)
-			id := fmt.Sprintf("%x", sha256.Sum256(body))
-			trail["id"] = json.RawMessage(fmt.Sprintf("%q", id))
-			forged, _ := json.Marshal(trail)
-			leaf := sha256.Sum256(append([]byte{0}, forged...))
-			var outcome, outcomeID []byte
-			if err := db.QueryRow(`SELECT id, record_json FROM request_outcomes
-				WHERE json_extract(CAST(record_json AS TEXT), '$.evidence.trail_id') = ?`, firstID).Scan(&outcomeID, &outcome); err != nil {
-				t.Fatal(err)
-			}
-			outcome = []byte(strings.Replace(string(outcome), firstID, id, 1))
-			outcomeLeaf := sha256.Sum256(append([]byte{0}, outcome...))
-			if tc.name == "allowed source" || tc.name == "released path" {
-				// Keep the grant history and claim consistent, but remove access to the released source or path.
-				rows, err := db.Query(`SELECT id, record_json FROM grant_events WHERE principal = 'reader'
-					AND direction = 'read' AND json_extract(CAST(record_json AS TEXT), '$.state') = 'on'`)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer rows.Close()
-				for rows.Next() {
-					var grantID, grant []byte
-					if err := rows.Scan(&grantID, &grant); err != nil {
-						t.Fatal(err)
-					}
-					old, new := "path:docs:guide/", "path:docs:other/"
-					if tc.name == "allowed source" {
-						old, new = `"state":"on"`, `"state":"off"`
-					}
-					grant = []byte(strings.Replace(string(grant), old, new, 1))
-					newID, newLeaf := sha256.Sum256(grant), sha256.Sum256(append([]byte{0}, grant...))
-					rawExec(t, run.store, fmt.Sprintf(`
-						UPDATE grant_events SET id = x'%[1]x', record_json = x'%[2]x' WHERE id = x'%[3]x';
-						UPDATE log SET record_id = x'%[1]x', leaf_hash = x'%[4]x' WHERE kind = 'grant' AND record_id = x'%[3]x';`,
-						newID, grant, grantID, newLeaf))
-				}
-				if err := rows.Err(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			rawExec(t, run.store, fmt.Sprintf(`
-				INSERT INTO trails(id, requested_at_usec, record_json)
-					SELECT x'%[1]s', requested_at_usec, x'%[2]x' FROM trails WHERE id = x'%[3]s';
-				UPDATE trail_sources SET trail_id = x'%[1]s' WHERE trail_id = x'%[3]s';
-				UPDATE trail_segments SET trail_id = x'%[1]s' WHERE trail_id = x'%[3]s';
-				UPDATE log SET record_id = x'%[1]s', leaf_hash = x'%[4]x' WHERE kind = 'trail' AND record_id = x'%[3]s';
-				UPDATE request_outcomes SET record_json = x'%[5]x' WHERE id = x'%[6]x';
-				UPDATE log SET leaf_hash = x'%[7]x' WHERE kind = 'request_outcome' AND record_id = x'%[6]x';
-				DELETE FROM trails WHERE id = x'%[3]s';`, id, forged, firstID, leaf, outcome, outcomeID, outcomeLeaf))
-			for _, args := range [][]string{{"verify", "--trail", id}, {"verify"}} {
-				if stderr, _ := run.run(true, args...); !strings.Contains(stderr, tc.reason) {
-					t.Fatalf("verification failed for the wrong reason: %s", stderr)
-				}
-			}
-		})
-	}
-	t.Run("deleted grant row", func(t *testing.T) {
-		rawExec(t, run.store, `DELETE FROM grant_events WHERE id = (
-			SELECT g.id FROM grant_events g JOIN log l ON l.kind = 'grant' AND l.record_id = g.id
-			WHERE g.principal = 'reader' AND g.direction = 'write' ORDER BY l.seq LIMIT 1)`)
-		for _, args := range [][]string{{"verify"}, {"verify", "--trail", firstID}} {
-			if stderr, _ := run.run(true, args...); !strings.Contains(stderr, "grant") {
-				t.Fatalf("verification failed for the wrong reason: %s", stderr)
-			}
-		}
-	})
-}
-
-func TestTrailPrincipalAllUsesLoggedSourceExistence(t *testing.T) {
-	run, root := setup(t)
-	run.run(false, "access", "--create", "--source", "empty", "allow")
-	// Reproduce the state between registering a source and logging its first
-	// access event. Nothing in the log can yet prove when it was registered.
-	rawExec(t, run.store, `DELETE FROM log WHERE kind = 'access_event'; DELETE FROM access_events;`)
-	config := filepath.Join(root, "principals.json")
-	token := addTestAgent(t, run, config, "reader", "--read", "all")
-	d := startDaemon(t, run.store, config)
-	code, out, stderr := runEndpoint(t, d.url, token, "", "query", "--full", "--source", "empty", "walrus")
-	if code != 0 || !strings.Contains(out, `"outcome": "deny"`) {
-		t.Fatalf("unlogged source should still return the usual denied trail: %d %s %s", code, out, stderr)
-	}
-	d.stop(t)
-	var result struct {
-		Trail struct{ ID string }
-	}
-	if err := json.Unmarshal([]byte(out), &result); err != nil {
-		t.Fatal(err)
-	}
-	run.run(false, "access", "--source", "empty", "allow")
-	_, trail := run.run(false, "trail", result.Trail.ID)
-	if sources := trail["principal"].(map[string]any)["sources"].(map[string]any); len(sources) != 0 {
-		t.Fatalf("all granted a source without evidence at as_of: %v", sources)
-	}
-	run.run(false, "verify", "--trail", result.Trail.ID)
-	run.run(false, "verify")
-}
 
 func addTestAgent(t *testing.T, run testRun, config, name string, grants ...string) string {
 	t.Helper()
@@ -272,39 +54,19 @@ func TestLoggedGrants(t *testing.T) {
 	t.Run("partial collection", func(t *testing.T) {
 		out := call(t, scoped, "", false, "query", "--full", "--collection", "sample", "walruses")
 		var full struct {
-			Trail struct {
-				ID         string `json:"id"`
-				NotGranted int    `json:"not_granted"`
-			} `json:"trail"`
+			NotGranted int `json:"not_granted"`
 		}
 		if err := json.Unmarshal([]byte(out), &full); err != nil {
 			t.Fatal(err)
 		}
-		for deadline := time.Now().Add(5 * time.Second); ; {
-			code, _, stderr := run.runExit("trail", full.Trail.ID)
-			if code == 0 {
-				break
-			}
-			if time.Now().After(deadline) || !strings.Contains(stderr, "busy") {
-				t.Fatalf("read stored trail: %d %s", code, stderr)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		var stored string
-		db := openRawStore(t, run.store)
-		if err := db.QueryRow(`SELECT CAST(record_json AS TEXT) FROM trails WHERE lower(hex(id)) = ?`, full.Trail.ID).Scan(&stored); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(stored, `"not_granted"`) || full.Trail.NotGranted != 1 ||
-			!strings.Contains(out, "public annex") || strings.Contains(out, "private annex") {
+		if full.NotGranted != 1 || !strings.Contains(out, "public annex") || strings.Contains(out, "private annex") {
 			t.Fatalf("unexpected partial collection result: %s", out)
 		}
-		var deniedID string
-		if err := db.QueryRow(`SELECT json_extract(value, '$.source_id')
-			FROM json_each(?, '$.sources') WHERE json_extract(value, '$.reasons[0]') = 'not_granted'`, stored).Scan(&deniedID); err != nil {
+		privateSource, err := streamSource("private")
+		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(out, deniedID) {
+		if strings.Contains(out, privateSource.ID.String()) {
 			t.Fatal("caller saw the ungranted source ID")
 		}
 		compact := call(t, scoped, "", false, "query", "--collection", "sample", "walruses")
@@ -447,19 +209,8 @@ func TestPathGrants(t *testing.T) {
 			t.Fatalf("refused move changed state: %v", got)
 		}
 	})
-	t.Run("historical read", func(t *testing.T) {
-		id := query(t, full, "docs", "walrus outside", 1)["trail"].(map[string]any)["id"].(string)
+	t.Run("move into granted path", func(t *testing.T) {
 		post(t, full, "moves", `{"source":"docs","item":"out","to":"projects/a/out"}`, http.StatusOK)
-		for _, tc := range []struct {
-			token string
-			want  int
-		}{{full, http.StatusOK}, {scoped, http.StatusNotFound}} {
-			getNative(t, d.url+"/v1/recheck/"+id, tc.token, tc.want, "historical path")
-		}
-		post(t, scoped, "notes", fmt.Sprintf(`{"scope":{"source":"memory"},"text":"cite outside","path":"projects/a/cite","citations":[{"trail_id":%q}]}`, id), http.StatusForbidden)
-		newID := query(t, scoped, "docs", "walrus outside", 1)["trail"].(map[string]any)["id"].(string)
-		getNative(t, d.url+"/v1/recheck/"+newID, scoped, http.StatusOK, "allowed historical path")
-		post(t, scoped, "notes", fmt.Sprintf(`{"scope":{"source":"memory"},"text":"cite inside","path":"projects/a/cite","citations":[{"trail_id":%q}]}`, newID), http.StatusOK)
 	})
 	t.Run("exact grant and revoke", func(t *testing.T) {
 		post(t, full, "documents", `{"source":"docs","record":{"id":"neighbor","path":"projects/a/outside","text":"walrus nearby"}}`, http.StatusOK)

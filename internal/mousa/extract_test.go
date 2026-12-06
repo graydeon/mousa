@@ -62,68 +62,23 @@ func TestExtractV1LiteralAccents(t *testing.T) {
 	}
 }
 
-func TestTrailReplaysExtractV1(t *testing.T) {
-	_, two, _, _ := trailVectors()
-	budget := two.Request.Budget.Limit
-	pick := func(i int, limit uint64) ([]ByteRange, error) {
-		return []ByteRange{{Start: 10, End: 10 + limit/2}}, nil
-	}
-	notWhole := func(int) (bool, error) { return false, nil }
-	packing, err := ApplyExtractV1(two.Candidates, budget, nil, notWhole, pick)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if packing.Policy != PackingExtractV1 {
-		t.Fatalf("policy = %q", packing.Policy)
-	}
-	extracted := -1
-	for i, c := range two.Candidates {
-		if c.Packed == "extract" {
-			extracted = i
-			if len(c.Extracts) != 1 || c.Cost != c.Extracts[0].Range.End-c.Extracts[0].Range.Start ||
-				c.Extracts[0].Range.Start != c.Range.Start+10 {
-				t.Fatalf("extract candidate = %+v", c)
-			}
-			two.Candidates[i].Extracts[0].SHA256 = vectorDigest("e1")
-		} else if c.Packed == "full" && c.Cost > budget/4 {
-			t.Fatalf("full candidate larger than the share: %+v", c)
-		}
-	}
-	if extracted < 0 {
-		t.Fatalf("no candidate extracted: %+v", two.Candidates)
-	}
-	two.Packing = &packing
-	if _, err := NewTrail(two); err != nil {
-		t.Fatalf("extract-v1 trail rejected: %v", err)
-	}
-	forged := two
-	forged.Candidates = append([]Candidate(nil), two.Candidates...)
-	forged.Candidates[extracted].Extracts = []TrailExtract{{Range: ByteRange{Start: forged.Candidates[extracted].Range.Start, End: forged.Candidates[extracted].Range.End}, SHA256: vectorDigest("e1")}}
-	if _, err := NewTrail(forged); err == nil {
-		t.Fatal("extract over the share was accepted")
-	}
-	first := two
-	first.Packing = &Packing{Policy: PackingFirstFitV1, Used: packing.Used}
-	if _, err := NewTrail(first); err == nil {
-		t.Fatal("first-fit trail with extracts was accepted")
-	}
-}
-
 func TestExtractV1KeepsWholeItems(t *testing.T) {
-	_, two, _, _ := trailVectors()
-	budget := two.Request.Budget.Limit
-	c := two.Candidates[0]
-	if size := c.Range.End - c.Range.Start; size <= budget/4 || size > budget {
-		t.Fatalf("vector size %d does not exercise the share", size)
+	budget := uint64(1024)
+	candidates := []Candidate{{
+		ContentSHA256: digestByte("c1"), Range: ByteRange{End: 700}, Rank: 1,
+		RepresentationID: RepresentationID(digestByte("d1")), SegmentID: SegmentID(digestByte("51")),
+	}}
+	if size := candidates[0].Range.End - candidates[0].Range.Start; size <= budget/4 || size > budget {
+		t.Fatalf("fixture size %d does not exercise the share", size)
 	}
 	pick := func(int, uint64) ([]ByteRange, error) { return []ByteRange{{Start: 0, End: 1}}, nil }
 	for _, whole := range []bool{true, false} {
-		candidates := append([]Candidate(nil), two.Candidates...)
-		if _, err := ApplyExtractV1(candidates, budget, nil, func(i int) (bool, error) { return whole && i == 0, nil }, pick); err != nil {
+		rows := slices.Clone(candidates)
+		if _, err := ApplyExtractV1(rows, budget, nil, func(int) (bool, error) { return whole, nil }, pick); err != nil {
 			t.Fatal(err)
 		}
-		if want := map[bool]string{true: "full", false: "extract"}[whole]; candidates[0].Packed != want {
-			t.Fatalf("whole=%v packed %q, want %q", whole, candidates[0].Packed, want)
+		if want := map[bool]string{true: "full", false: "extract"}[whole]; rows[0].Packed != want {
+			t.Fatalf("whole=%v packed %q, want %q", whole, rows[0].Packed, want)
 		}
 	}
 }

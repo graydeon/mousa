@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,17 +13,6 @@ import (
 	"github.com/graydeon/mousa/internal/sqlite"
 )
 
-func compactTrailID(t *testing.T, raw string) string {
-	t.Helper()
-	var reply struct {
-		Trail string `json:"trail"`
-	}
-	if err := json.Unmarshal([]byte(raw), &reply); err != nil || reply.Trail == "" {
-		t.Fatalf("compact query output does not start from a trail string: %v\n%s", err, raw)
-	}
-	return reply.Trail
-}
-
 func noteFixtureDate(t *testing.T, note map[string]any) string {
 	t.Helper()
 	usec, ok := note["created_at_usec"].(float64)
@@ -34,64 +22,108 @@ func noteFixtureDate(t *testing.T, note map[string]any) string {
 	return time.UnixMicro(int64(usec)).Local().Format(time.DateOnly)
 }
 
-func exactCompactLine(t *testing.T, raw, expected string) string {
+func requireNoTrail(t *testing.T, report map[string]any) {
 	t.Helper()
-	trail := compactTrailID(t, raw)
-	expected = fmt.Sprintf(expected, trail)
-	if raw != expected {
-		t.Fatalf("compact query output mismatch:\n got: %q\nwant: %q", raw, expected)
+	if _, present := report["trail"]; present {
+		t.Fatalf("query returned a trail: %v", report)
 	}
-	return trail
+}
+
+func requireCompactNote(t *testing.T, report map[string]any, sourceID, path, date, noteID, text string, superseded bool) map[string]any {
+	t.Helper()
+	requireNoTrail(t, report)
+	passages := hits(report)
+	if len(passages) != 1 {
+		t.Fatalf("passages = %v, want one", passages)
+	}
+	hit := passages[0].(map[string]any)
+	if hit["item"] == "" || hit["source_id"] != sourceID || hit["path"] != path || hit["date"] != date ||
+		hit["kind"] != "note" || hit["author"] != "mousa-local.cli" || hit["note"] != noteID || hit["text"] != text {
+		t.Fatalf("compact note passage = %v", hit)
+	}
+	if got := hit["superseded"] == true; got != superseded {
+		t.Fatalf("compact note superseded = %v, want %t: %v", hit["superseded"], superseded, hit)
+	}
+	return hit
 }
 
 func TestCompactQueryLocal(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "doc.md", "Cedar trail reference.")
 	run.run(false, "sync", "--allow", root)
-	seedRaw, _ := run.run(false, "query", root, "cedar")
-	docTrail := compactTrailID(t, seedRaw)
 	run.run(false, "access", "--source", "notes", "--create", "allow")
-	_, original := run.run(false, "remember", "--source", "notes", "--path", "notes/cedar", "--from", docTrail, "Cedar note original.")
+	_, original := run.run(false, "remember", "--source", "notes", "--path", "notes/cedar", "Cedar note original.")
 	oldID := noteIDOf(t, original)
 	oldDate := noteFixtureDate(t, original)
 
-	// Retiring the cited document segment makes the original note stale.
 	writeFile(t, root, "doc.md", "Cedar trail replacement.")
 	run.run(false, "sync", root)
 	_, updated := run.run(false, "remember", "--source", "notes", "--path", "notes/cedar", "--supersedes", oldID, "Cedar note updated.")
 	updatedID := noteIDOf(t, updated)
 	updatedDate := noteFixtureDate(t, updated)
+	notesSource, err := streamSource("notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	notesID := notesSource.ID.String()
 
-	raw, _ := run.run(false, "query", "--source", "notes", "--include-superseded", "original")
-	trail := exactCompactLine(t, raw, `{"trail":"%s","passages":[{"path":"notes/cedar","date":"`+oldDate+`","kind":"note","author":"mousa-local.cli","note":"`+oldID+`","text":"Cedar note original.","stale":true,"superseded":true}]}`+"\n")
-	run.run(false, "trail", trail)
+	_, report := run.run(false, "query", "--source", "notes", "--include-superseded", "original")
+	requireCompactNote(t, report, notesID, "notes/cedar", oldDate, oldID, "Cedar note original.", true)
 
-	raw, _ = run.run(false, "query", "--source", "notes", "updated")
-	exactCompactLine(t, raw, `{"trail":"%s","passages":[{"path":"notes/cedar","date":"`+updatedDate+`","kind":"note","author":"mousa-local.cli","note":"`+updatedID+`","text":"Cedar note updated."}]}`+"\n")
+	_, report = run.run(false, "query", "--source", "notes", "updated")
+	requireCompactNote(t, report, notesID, "notes/cedar", updatedDate, updatedID, "Cedar note updated.", false)
 
 	_, documentFull := run.run(false, "query", "--full", root, "replacement")
 	documentDate := time.UnixMicro(documentActivation(t, documentFull)).Local().Format(time.DateOnly)
-	raw, _ = run.run(false, "query", root, "replacement")
-	exactCompactLine(t, raw, `{"trail":"%s","passages":[{"path":"doc.md","date":"`+documentDate+`","kind":"document","text":"Cedar trail replacement."}]}`+"\n")
+	_, report = run.run(false, "query", root, "replacement")
+	requireNoTrail(t, report)
+	passages := hits(report)
+	if len(passages) != 1 {
+		t.Fatalf("document passages = %v, want one", passages)
+	}
+	hit := passages[0].(map[string]any)
+	directory, _, err := directorySource(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hit["item"] != "doc.md" || hit["source_id"] != directory.ID.String() || hit["path"] != "doc.md" ||
+		hit["date"] != documentDate || hit["kind"] != "document" || hit["text"] != "Cedar trail replacement." {
+		t.Fatalf("compact document passage = %v", hit)
+	}
 
 	run.run(false, "access", "--source", "notes", "deny")
-	raw, _ = run.run(false, "query", "--source", "notes", "updated")
-	exactCompactLine(t, raw, `{"trail":"%s","passages":[],"access":"deny"}`+"\n")
+	_, report = run.run(false, "query", "--source", "notes", "updated")
+	requireNoTrail(t, report)
+	if len(hits(report)) != 0 || report["access"] != "deny" {
+		t.Fatalf("denied compact report = %v", report)
+	}
 	run.run(false, "access", "--source", "notes", "allow")
 
-	raw, _ = run.run(false, "query", "--source", "notes", "--source", "absent", "no-such-term")
-	exactCompactLine(t, raw, `{"trail":"%s","passages":[]}`+"\n")
+	_, report = run.run(false, "query", "--source", "notes", "--source", "absent", "no-such-term")
+	requireNoTrail(t, report)
+	if len(hits(report)) != 0 {
+		t.Fatalf("unmatched compact report = %v", report)
+	}
 
 	// Two allowed sources share BM25 statistics; a term in neither is named.
 	run.run(false, "access", "--source", "more", "--create", "allow")
 	_, fir := run.run(false, "remember", "--source", "more", "--path", "notes/fir", "Fir note.")
-	raw, _ = run.run(false, "query", "--source", "notes", "--source", "more", "fir zeppelin")
-	trail = exactCompactLine(t, raw, `{"trail":"%s","no_match":["zeppelin"],"passages":[{"path":"notes/fir","date":"`+noteFixtureDate(t, fir)+`","kind":"note","author":"mousa-local.cli","note":"`+noteIDOf(t, fir)+`","text":"Fir note."}]}`+"\n")
-	run.run(false, "verify", "--trail", trail)
+	_, report = run.run(false, "query", "--source", "notes", "--source", "more", "fir zeppelin")
+	moreSource, err := streamSource("more")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireCompactNote(t, report, moreSource.ID.String(), "notes/fir", noteFixtureDate(t, fir), noteIDOf(t, fir), "Fir note.", false)
+	if got := report["no_match"]; len(got.([]any)) != 1 || got.([]any)[0] != "zeppelin" {
+		t.Fatalf("no_match = %v, want zeppelin", got)
+	}
 
 	run.run(false, "collection", "create", "empty")
-	raw, _ = run.run(false, "query", "--collection", "empty", "no-such-term")
-	exactCompactLine(t, raw, `{"trail":"%s","passages":[]}`+"\n")
+	_, report = run.run(false, "query", "--collection", "empty", "no-such-term")
+	requireNoTrail(t, report)
+	if len(hits(report)) != 0 {
+		t.Fatalf("empty collection report = %v", report)
+	}
 }
 
 func TestCompactQueryMarksExtracts(t *testing.T) {
@@ -118,7 +150,7 @@ func TestFullQueryLocal(t *testing.T) {
 	const text = "Full output fixture evidence."
 	jsonlSync(t, run, external, record(item, text)+"\n")
 	full, reply := run.run(false, "query", "--full", "--source", external, "fixture")
-	trailRaw, _ := run.run(false, "trail", trailIDOf(reply))
+	requireNoTrail(t, reply)
 
 	source, err := streamSource(external)
 	if err != nil {
@@ -134,15 +166,11 @@ func TestFullQueryLocal(t *testing.T) {
 		Texts:  []string{"fixture"},
 		Mode:   mousa.QueryLexical,
 		Budget: mousa.Budget{Unit: mousa.BudgetBytes, Limit: 8192},
-		Caller: accessActor,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectedBytes, err := json.MarshalIndent(struct {
-		Trail    json.RawMessage `json:"trail"`
-		Passages []mousa.Passage `json:"passages"`
-	}{Trail: json.RawMessage(strings.TrimSpace(trailRaw)), Passages: expected.Passages}, "", "  ")
+	expectedBytes, err := json.MarshalIndent(expected, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +185,7 @@ func endpointFixtureID(char string) string {
 
 func endpointQueryResultFixture() string {
 	id := endpointFixtureID
-	return `{"trail":{"future_trail_field":"kept","abstention":{"missing":["cedar"],"policy":"zero-df-v1"},"candidates":[{"content_sha256":"` + id("6") + `","cost":20,"extracts":[{"range":{"end":20,"start":0},"sha256":"` + id("6") + `"}],"packed":"full","range":{"end":20,"start":0},"rank":1,"representation_id":"` + id("7") + `","scores":[{"bm25":{"frequencies":[1],"length":4},"branch":0,"level":"block","rank":1,"value_bits":"0000000000000000"}],"segment_id":"` + id("8") + `","source_ids":["` + id("3") + `"]}],"id":"` + id("1") + `","packing":{"policy":"first-fit-v1","used":20},"request":{"budget":{"limit":8192,"unit":"bytes"},"caller":"writer","include_superseded":true,"limit":100,"mode":"lexical","purpose":"fixture","request_id":"AAAAAAAAAAAAAAAAAAAAAAAAAA","requested_at_usec":1700000000000000,"scope":{"kind":"source","sources":["` + id("3") + `"]},"texts":["cedar"]},"result_sha256":"` + id("2") + `","retrieval":{"branches":[{"kind":"lexical","proposed":1,"scoring":"bm25-shared-v1","term_policy":"original","terms":["cedar"],"text":0}]},"schema":"mousa.trail.v1","sources":[{"access":"allow","access_event_id":"` + id("4") + `","head":{"leaf_sha256":"` + id("5") + `"},"outcome":"allow","reasons":["allow"],"source_id":"` + id("3") + `"}],"store_id":"store-fixture","supersession":[{"note_id":"` + id("a") + `","segment_id":"` + id("8") + `","superseded_by":["` + id("b") + `"]}]},"passages":[{"source_id":"` + id("3") + `","item":"cedar-note","segment_id":"` + id("8") + `","representation_id":"` + id("7") + `","representation_sha256":"` + id("9") + `","segment_policy":"note-v1","rank":1,"range":{"end":20,"start":0},"extract":false,"content_sha256":"` + id("6") + `","text":"Cedar \u003c\u0026\u003e note text.","path":"notes/cedar","note":{"id":"` + id("a") + `","author":"writer","created_at_usec":1700006400000000,"derived_from":[{"segment_ids":["` + id("d") + `"],"trail_id":"` + id("c") + `"}],"origin":"derived","stale":[{"trail_id":"` + id("c") + `","segment_id":"` + id("d") + `","reason":"segment_retired"}],"superseded_by":["` + id("b") + `"]}}],"future_result_field":"kept"}`
+	return `{"passages":[{"source_id":"` + id("3") + `","item":"cedar-note","segment_id":"` + id("8") + `","representation_id":"` + id("7") + `","representation_sha256":"` + id("9") + `","segment_policy":"note-v1","rank":1,"range":{"end":20,"start":0},"extract":false,"content_sha256":"` + id("6") + `","text":"Cedar \u003c\u0026\u003e note text.","path":"notes/cedar","note":{"id":"` + id("a") + `","author":"writer","created_at_usec":1700006400000000,"origin":"local","superseded_by":["` + id("b") + `"]}}],"future_result_field":"kept"}`
 }
 
 func indentedFixture(t *testing.T, compact string) string {
@@ -179,7 +207,7 @@ func TestCompactAndFullQueryEndpoint(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"request_id":"AAAAAAAAAAAAAAAAAAAAAAAAAA","result":` + result + `}`))
+		_, _ = w.Write([]byte(`{"result":` + result + `}`))
 	}))
 	defer server.Close()
 
@@ -195,7 +223,7 @@ func TestCompactAndFullQueryEndpoint(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("endpoint compact query failed: %d %s", code, stderr)
 	}
-	want := `{"trail":"` + endpointFixtureID("1") + `","no_match":["cedar"],"passages":[{"path":"notes/cedar","date":"2023-11-14","kind":"note","author":"writer","note":"` + endpointFixtureID("a") + `","text":"Cedar <&> note text.","stale":true,"superseded":true}]}` + "\n"
+	want := `{"passages":[{"item":"cedar-note","source_id":"` + endpointFixtureID("3") + `","path":"notes/cedar","date":"2023-11-14","kind":"note","author":"writer","note":"` + endpointFixtureID("a") + `","text":"Cedar <&> note text.","superseded":true}]}` + "\n"
 	if compact != want {
 		t.Fatalf("endpoint compact query mismatch:\n got: %q\nwant: %q", compact, want)
 	}

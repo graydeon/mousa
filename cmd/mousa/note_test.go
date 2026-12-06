@@ -24,7 +24,8 @@ func noteHitMeta(t *testing.T, hit map[string]any) map[string]any {
 
 func staleReasons(meta map[string]any) []string {
 	reasons := []string{}
-	for _, raw := range meta["stale"].([]any) {
+	entries, _ := meta["stale"].([]any)
+	for _, raw := range entries {
 		reasons = append(reasons, raw.(map[string]any)["reason"].(string))
 	}
 	return reasons
@@ -41,23 +42,6 @@ func noteHitByID(t *testing.T, report map[string]any, id string) map[string]any 
 		}
 	}
 	t.Fatalf("note %s missing from evidence: %v", id, report)
-	return nil
-}
-
-// staleEntry returns the stale flag matching reason, failing when the reason
-// is absent and requiring the named IDs so a wrong-citation flag cannot pass.
-func staleEntry(t *testing.T, meta map[string]any, reason, trailID string) map[string]any {
-	t.Helper()
-	for _, raw := range meta["stale"].([]any) {
-		entry := raw.(map[string]any)
-		if entry["reason"] == reason {
-			if entry["trail_id"] != trailID {
-				t.Fatalf("stale %s names trail %v, want %s: %v", reason, entry["trail_id"], trailID, meta)
-			}
-			return entry
-		}
-	}
-	t.Fatalf("stale reason %s missing: %v", reason, meta)
 	return nil
 }
 
@@ -102,15 +86,12 @@ func memoryCounts(t *testing.T, path string) map[string]int {
 func TestMemoryCLI(t *testing.T) {
 	run, root := setup(t)
 
-	// A: document evidence trail a note can cite.
 	writeFile(t, root, "doc.md", "The harbor inspection is on Friday.\n")
 	run.run(false, "sync", "--allow", root)
 	_, query := run.run(false, "query", "--full", root, "harbor inspection")
 	if lenOf(query, "passages") != 1 {
 		t.Fatalf("document query returned no evidence: %v", query)
 	}
-	trailID := trailIDOf(query)
-	segmentID := query["passages"].([]any)[0].(map[string]any)["segment_id"].(string)
 	noteSource, err := streamSource("memory")
 	if err != nil {
 		t.Fatal(err)
@@ -127,56 +108,24 @@ func TestMemoryCLI(t *testing.T) {
 	if unsourced["schema"] != "mousa.note.v1" || unsourced["author"] != "mousa-local.cli" || unsourced["source_id"] != noteSource.ID.String() {
 		t.Fatalf("wrong note identity fields: %v", unsourced)
 	}
-	if lineage, ok := unsourced["derived_from"].([]any); !ok || len(lineage) != 0 {
-		t.Fatalf("unsourced note must carry an empty lineage: %v", unsourced)
+	if lineage, present := unsourced["derived_from"].([]any); present && len(lineage) != 0 {
+		t.Fatalf("unsourced note must carry no lineage: %v", unsourced)
 	}
 	decodedID, err := hex.DecodeString(unsourcedID)
 	if err != nil || len(decodedID) != 32 {
 		t.Fatalf("note id is not a 32-byte hex digest: %v", unsourced)
 	}
 
-	// Derived note: --from TRAIL cites every selected segment.
-	_, derived := run.run(false, "remember", "--source", "memory", "--from", trailID, "Harbor report reviewed.")
-	citations := derived["derived_from"].([]any)
-	if len(citations) != 1 || citations[0].(map[string]any)["trail_id"] != trailID {
-		t.Fatalf("derived lineage missing cited trail: %v", derived)
-	}
-	citedSegments := citations[0].(map[string]any)["segment_ids"].([]any)
-	if len(citedSegments) != 1 || citedSegments[0] != segmentID {
-		t.Fatalf("default citation should cover the selected segment: %v", derived)
-	}
-
-	// First writer wins: the same text without citations returns the stored
-	// note unchanged instead of a conflict or an update.
+	// First writer wins: retrying the same text returns the stored note
+	// unchanged instead of a conflict or an update.
+	_, reviewed := run.run(false, "remember", "--source", "memory", "Harbor report reviewed.")
 	_, again := run.run(false, "remember", "--source", "memory", "Harbor report reviewed.")
-	if !reflect.DeepEqual(again, derived) {
-		t.Fatalf("retry without lineage rewrote the note: %v vs %v", again, derived)
+	if !reflect.DeepEqual(again, reviewed) {
+		t.Fatalf("retry rewrote the note: %v vs %v", again, reviewed)
 	}
+	_, explicit := run.run(false, "remember", "--source", "memory", "Inspection confirmed.")
 
-	// Explicit selection can repeat one segment across distinct trails; each
-	// citation is a (trail, segment) pair and both trails must survive.
-	_, secondQuery := run.run(false, "query", "--full", root, "harbor inspection")
-	trail2ID := trailIDOf(secondQuery)
-	if trail2ID == trailID {
-		t.Fatalf("second query did not produce a distinct trail: %v", secondQuery)
-	}
-	_, explicit := run.run(false, "remember", "--source", "memory",
-		"--from", trailID+":"+segmentID, "--from", trail2ID+":"+segmentID, "Inspection confirmed.")
-	explicitCitations := explicit["derived_from"].([]any)
-	explicitTrails := map[string]bool{}
-	for _, raw := range explicitCitations {
-		citation := raw.(map[string]any)
-		explicitTrails[citation["trail_id"].(string)] = true
-		if got := citation["segment_ids"].([]any); len(got) != 1 || got[0] != segmentID {
-			t.Fatalf("explicit citation lost the segment: %v", explicit)
-		}
-	}
-	if len(explicitCitations) != 2 || !explicitTrails[trailID] || !explicitTrails[trail2ID] {
-		t.Fatalf("explicit note did not retain both cited trails: %v", explicit)
-	}
-
-	// B: raw bytes survive, including BOM and CRLF. The note was authored by a
-	// separate CLI query/remember invocation, not by document sync.
+	// Raw bytes survive, including BOM and CRLF.
 	const raw = "\ufeffReviewed harbor plan\r\nSecond line.\r\n"
 	_, rawNote := run.runInput(raw, false, "remember", "--source", "memory")
 	recall := querySource(t, run, "memory", "harbor")
@@ -210,48 +159,15 @@ func TestMemoryCLI(t *testing.T) {
 	if meta["author"] != "mousa-local.cli" || meta["created_at_usec"].(float64) <= 0 || len(staleReasons(meta)) != 0 {
 		t.Fatalf("fresh note metadata wrong: %v", meta)
 	}
-	derivedHit := querySource(t, run, "memory", "reviewed")
-	derivedMeta := noteHitMeta(t, noteHitByID(t, derivedHit, derived["id"].(string)))
-	if derivedMeta["origin"] != "derived" || len(derivedMeta["derived_from"].([]any)) != 1 {
-		t.Fatalf("derived note metadata wrong: %v", derivedMeta)
+	reviewedHit := querySource(t, run, "memory", "reviewed")
+	reviewedMeta := noteHitMeta(t, noteHitByID(t, reviewedHit, reviewed["id"].(string)))
+	lineage, _ := reviewedMeta["derived_from"].([]any)
+	if reviewedMeta["origin"] != "unsourced" || len(lineage) != 0 {
+		t.Fatalf("schema-12 note metadata invented lineage: %v", reviewedMeta)
 	}
-	if derivedMeta["author"] != "mousa-local.cli" || derivedMeta["created_at_usec"] != derived["created_at_usec"] {
-		t.Fatalf("derived note identity changed on recall: %v vs %v", derivedMeta, derived)
+	if reviewedMeta["author"] != "mousa-local.cli" || reviewedMeta["created_at_usec"] != reviewed["created_at_usec"] {
+		t.Fatalf("note identity changed on recall: %v vs %v", reviewedMeta, reviewed)
 	}
-
-	// Deny the cited source: recall still releases the note but flags it.
-	run.run(false, "access", root, "deny")
-	afterDeny := querySource(t, run, "memory", "harbor report")
-	deniedMeta := noteHitMeta(t, noteHitByID(t, afterDeny, derived["id"].(string)))
-	staleEntry(t, deniedMeta, "source_denied", trailID)
-	run.run(false, "access", root, "allow")
-	restoredHit := noteHitByID(t, querySource(t, run, "memory", "harbor report"), derived["id"].(string))
-	restoredMeta := noteHitMeta(t, restoredHit)
-	if len(staleReasons(restoredMeta)) != 0 {
-		t.Fatalf("re-allow did not clear staleness: %v", restoredMeta)
-	}
-	if restoredHit["text"] != "Harbor report reviewed." || restoredMeta["author"] != "mousa-local.cli" || restoredMeta["created_at_usec"] != derived["created_at_usec"] {
-		t.Fatalf("re-allow changed the recalled note: %v vs %v", restoredMeta, derived)
-	}
-
-	// Resyncing the cited document retires its segment.
-	writeFile(t, root, "doc.md", "The ferret census finished Tuesday.\n")
-	run.run(false, "sync", root)
-	retiredHit := noteHitByID(t, querySource(t, run, "memory", "harbor report"), derived["id"].(string))
-	retiredMeta := noteHitMeta(t, retiredHit)
-	if got := staleEntry(t, retiredMeta, "segment_retired", trailID)["segment_id"]; got != segmentID {
-		t.Fatalf("retired flag names the wrong segment: %v", retiredMeta)
-	}
-
-	// C: withdrawing the cited source keeps the same note and text but
-	// reports the withdrawal reason.
-	run.run(false, "withdraw", root)
-	withdrawnHit := noteHitByID(t, querySource(t, run, "memory", "harbor report"), derived["id"].(string))
-	if withdrawnHit["text"] != "Harbor report reviewed." {
-		t.Fatalf("withdrawal changed released note text: %v", withdrawnHit)
-	}
-	withdrawnMeta := noteHitMeta(t, withdrawnHit)
-	staleEntry(t, withdrawnMeta, "source_withdrawn", trailID)
 
 	// Denying the memory source itself releases nothing.
 	run.run(false, "access", "--source", "memory", "deny")
@@ -276,7 +192,7 @@ func TestMemoryCLI(t *testing.T) {
 	expectedText := map[string]string{
 		unsourcedID:             first,
 		rawNote["id"].(string):  raw,
-		derived["id"].(string):  "Harbor report reviewed.",
+		reviewed["id"].(string): "Harbor report reviewed.",
 		explicit["id"].(string): "Inspection confirmed.",
 	}
 	db := openRawStore(t, run.store)
@@ -311,12 +227,7 @@ func TestMemoryCLI(t *testing.T) {
 }
 
 func TestMemoryRememberRejects(t *testing.T) {
-	run, root := setup(t)
-	writeFile(t, root, "doc.md", "The harbor inspection is on Friday.\n")
-	writeFile(t, root, "second.md", "Harbor budgets shrink annually.\n")
-	run.run(false, "sync", "--allow", root)
-	_, query := run.run(false, "query", "--full", root, "harbor")
-	trailID := trailIDOf(query)
+	run, _ := setup(t)
 	run.run(false, "access", "--source", "memory", "--create", "allow")
 	before := memoryCounts(t, run.store)
 	reject := func(label string, args ...string) {
@@ -336,62 +247,13 @@ func TestMemoryRememberRejects(t *testing.T) {
 		}
 	}
 
-	// Unknown trail.
-	reject("unknown trail", "--source", "memory", "--from", strings.Repeat("a", 64), "Ghost lineage.")
-
-	// Denied historical trail: issue a query while denied, then restore access.
-	run.run(false, "access", root, "deny")
-	_, deniedQuery := run.run(false, "query", "--full", root, "harbor")
-	deniedTrail := trailIDOf(deniedQuery)
-	run.run(false, "access", root, "allow")
-	reject("denied historical trail", "--source", "memory", "--from", deniedTrail, "Denied history.")
-
-	// Trail that allowed then: the cited source is denied now.
-	run.run(false, "access", root, "deny")
-	reject("currently denied cited source", "--source", "memory", "--from", trailID, "Currently denied.")
-	run.run(false, "access", root, "allow")
-
-	// Cited source withdrawn.
-	const streamDoc = "pipeline/docs2"
-	jsonlSync(t, run, streamDoc, record("d2", "Harbor ledgers reconcile cleanly."))
-	streamQuery := querySource(t, run, streamDoc, "harbor ledgers")
-	streamTrail := trailIDOf(streamQuery)
-	run.run(false, "withdraw", "--source", streamDoc)
-	reject("withdrawn cited source", "--source", "memory", "--from", streamTrail, "Withdrawn lineage.")
-
-	// A candidate the trail omitted (budget) cannot be cited.
-	_, omittedQuery := run.run(false, "query", "--full", "--budget-bytes", "1", root, "harbor")
-	omittedTrail := trailIDOf(omittedQuery)
-	_, inspection := run.run(false, "trail", omittedTrail)
-	var omittedSegment string
-	for _, candidate := range inspection["candidates"].([]any) {
-		row := candidate.(map[string]any)
-		if row["packed"] == "none" {
-			omittedSegment = row["segment_id"].(string)
-		}
-	}
-	if omittedSegment == "" {
-		t.Fatalf("budget-omitted trail has no omitted candidate: %v", inspection)
-	}
-	reject("unselected segment", "--source", "memory", "--from", omittedTrail+":"+omittedSegment, "Unselected evidence.")
-
-	// A second source's trail cannot cite the first source's segments.
-	selected := query["passages"].([]any)[0].(map[string]any)["segment_id"].(string)
-	jsonlSync(t, run, "pipeline/docs3", record("d3", "Harbor cranes idle."))
-	other := querySource(t, run, "pipeline/docs3", "harbor cranes")
-	reject("cross-source segment", "--source", "memory", "--from", trailIDOf(other)+":"+selected, "Cross-source segment.")
-
-	// Malformed citations.
-	reject("empty segment list", "--source", "memory", "--from", trailID+":", "Empty segment list.")
-	reject("bad trail id", "--source", "memory", "--from", "not-hex", "Bad trail id.")
-	reject("bad segment id", "--source", "memory", "--from", trailID+":xyz", "Bad segment id.")
-	reject("dup segment", "--source", "memory", "--from", trailID+":"+selected+","+selected, "Dup segment.")
-	reject("dup trail", "--source", "memory", "--from", trailID, "--from", trailID, "Dup trail.")
+	// Schema 12 has no runtime item-citation projection; citation writes are rejected atomically.
+	reject("citation write", "--source", "memory", "--from", strings.Repeat("a", 64), "Ghost lineage.")
 
 	// Idempotent retry: the stored note wins; one leaf per note.
 	const remembered = "Harbor inspections are Fridays."
-	_, first := run.run(false, "remember", "--source", "memory", "--from", trailID, remembered)
-	_, second := run.run(false, "remember", "--source", "memory", "--from", trailID, remembered)
+	_, first := run.run(false, "remember", "--source", "memory", remembered)
+	_, second := run.run(false, "remember", "--source", "memory", remembered)
 	if first["id"] != second["id"] || first["created_at_usec"] != second["created_at_usec"] {
 		t.Fatalf("retry created a second note: %v vs %v", first, second)
 	}
@@ -404,18 +266,13 @@ func TestMemoryRememberRejects(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM notes`).Scan(&notes); err != nil || notes != 1 {
 		t.Fatalf("retry wrote %d notes, want 1: %v", notes, err)
 	}
-	// First writer wins: the same text with different submitted lineage
-	// returns the stored note, not a conflict and not an update.
-	_, retry := run.run(false, "remember", "--source", "memory", remembered)
-	if !reflect.DeepEqual(retry, first) {
-		t.Fatalf("first note did not win: %v vs %v", retry, first)
-	}
 	afterRetry := memoryCounts(t, run.store)
 	if afterRetry["notes"] != before["notes"]+1 || afterRetry["note_leaves"] != before["note_leaves"]+1 {
 		t.Fatalf("accepted write or retry touched extra rows: %v vs %v", before, afterRetry)
 	}
 
 	// Document sources refuse notes, including inactive document items.
+	jsonlSync(t, run, "pipeline/docs3", record("d3", "Harbor cranes idle."))
 	reject("document source", "--source", "pipeline/docs3", "Not a memory source.")
 	run.runInput(`{"id":"d3","deleted":true}`+"\n", false, "sync", "--source", "pipeline/docs3")
 	reject("inactive document source", "--source", "pipeline/docs3", "Inactive document source.")
@@ -452,8 +309,6 @@ func TestMemoryIntegrityTamper(t *testing.T) {
 		statement string
 	}{
 		{"canonical record bytes", `UPDATE notes SET record_json = X'00'`},
-		{"citation lookup row deleted", `DELETE FROM note_citations`},
-		{"citation lookup row falsified", `UPDATE note_citations SET citation_ordinal = citation_ordinal + 9`},
 		{"log leaf hash", `UPDATE log SET leaf_hash = randomblob(32) WHERE kind = 'note'`},
 		{"log leaf source", `UPDATE log SET source_id = (SELECT id FROM sources WHERE id != log.source_id LIMIT 1) WHERE kind = 'note'`},
 	}
@@ -462,9 +317,8 @@ func TestMemoryIntegrityTamper(t *testing.T) {
 			run, root := setup(t)
 			writeFile(t, root, "doc.md", "Harbor seals bask at noon.\n")
 			run.run(false, "sync", "--allow", root)
-			_, query := run.run(false, "query", "--full", root, "harbor seals")
 			run.run(false, "access", "--source", "memory", "--create", "allow")
-			run.run(false, "remember", "--source", "memory", "--from", trailIDOf(query), "Seals at noon.")
+			run.run(false, "remember", "--source", "memory", "Seals at noon.")
 
 			// A second connection tampers; the very next read must fail,
 			// not serve the altered bytes.
@@ -482,10 +336,8 @@ func TestCLINotesImportRoundTrip(t *testing.T) {
 	run, root := setup(t)
 	writeFile(t, root, "doc.md", "The harbor audit is Thursday.\n")
 	run.run(false, "sync", "--allow", root)
-	_, query := run.run(false, "query", "--full", root, "harbor audit")
-	trailID := trailIDOf(query)
 	run.run(false, "access", "--source", "memory", "--create", "allow")
-	_, note := run.run(false, "remember", "--source", "memory", "--from", trailID, "Harbor audit scheduled.")
+	_, note := run.run(false, "remember", "--source", "memory", "Harbor audit scheduled.")
 	code, exported, stderr := run.runExitInput("", "notes", "export", "--source", "memory")
 	if code != 0 || exported == "" {
 		t.Fatalf("notes export failed: %s", stderr)
@@ -514,13 +366,11 @@ func TestCLINotesImportRoundTrip(t *testing.T) {
 		t.Fatalf("re-export differs: %q vs %q (%s)", reexported, exported, stderr)
 	}
 
-	// The imported note cites trails the second store never recorded.
 	recall := querySource(t, other, "memory", "harbor audit")
 	meta := noteHitMeta(t, noteHitByID(t, recall, note["id"].(string)))
 	if meta["author"] != "mousa-local.cli" || meta["created_at_usec"] != note["created_at_usec"] {
 		t.Fatalf("imported note identity differs: %v vs %v", meta, note)
 	}
-	staleEntry(t, meta, "citation_unverifiable", trailID)
 
 	// A tampered digest and a foreign source both fail without writing rows.
 	bad := strings.Replace(exported, "Harbor audit scheduled.", "Tampered harbor audit.", 1)

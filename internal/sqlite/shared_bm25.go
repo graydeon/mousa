@@ -366,38 +366,3 @@ func phraseFrequency(positions map[string]map[int]bool, phrase []string) uint64 
 // sharedBM25Changed reports whether the statistics recorded on a shared-fusion
 // trail still match the currently eligible shards. A historically allowed
 // source that is denied now reports changed without reading its data again.
-func sharedBM25Changed(ctx context.Context, q queryer, trail mousa.Trail) (bool, error) {
-	var allowed []mousa.SourceID
-	for _, source := range trail.Sources {
-		if source.Outcome != "allow" {
-			continue
-		}
-		decision, err := currentSourceDecision(ctx, q, source.SourceID)
-		if err != nil {
-			return false, err
-		}
-		if decision.Outcome != "allow" {
-			return true, nil
-		}
-		allowed = append(allowed, source.SourceID)
-	}
-	scopes, err := lexicalScopes(ctx, q, allowed)
-	if err != nil {
-		return false, err
-	}
-	for _, branch := range trail.Retrieval.Branches {
-		quoted := make([]string, 0, len(branch.Terms))
-		for _, term := range branch.Terms {
-			quoted = append(quoted, mousa.QuoteLexicalTerm(term))
-		}
-		stats, err := readBM25Stats(ctx, q, scopes, quoted)
-		if err != nil {
-			return false, err
-		}
-		if stats.Documents != branch.SharedBM25.Documents || stats.Tokens != branch.SharedBM25.Tokens ||
-			!slices.Equal(stats.Frequencies, branch.SharedBM25.Frequencies) {
-			return true, nil
-		}
-	}
-	return false, nil
-}

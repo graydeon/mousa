@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -96,7 +95,7 @@ func TestReadLogDirectQueryWhy(t *testing.T) {
 	}
 }
 
-func readLogDaemon(t *testing.T, run testRun, openMonitor bool) (string, string, string) {
+func readLogDaemon(t *testing.T, run testRun) (string, string, string) {
 	t.Helper()
 	writerToken := "writer-token"
 	readerToken := "reader-token"
@@ -109,12 +108,7 @@ func readLogDaemon(t *testing.T, run testRun, openMonitor bool) (string, string,
 		t.Fatal(err)
 	}
 	seedTestGrants(t, run.store, configPath)
-	var daemon *daemonHandle
-	if openMonitor {
-		daemon = startDaemonFlags(t, run.store, configPath, "--open-monitor")
-	} else {
-		daemon = startDaemon(t, run.store, configPath)
-	}
+	daemon := startDaemon(t, run.store, configPath)
 	return daemon.url, writerToken, readerToken
 }
 
@@ -122,7 +116,7 @@ func TestReadLogServedQueryPrincipalOnceAndEmptyReads(t *testing.T) {
 	run, _ := setup(t)
 	jsonlSync(t, run, "docs", record("a.md", "Walruses read the northern shore.")+"\n")
 	t.Setenv("MOUSA_HARNESS", "harness-must-not-win")
-	endpoint, writerToken, readerToken := readLogDaemon(t, run, false)
+	endpoint, writerToken, readerToken := readLogDaemon(t, run)
 
 	code, _, stderr := runEndpoint(t, endpoint, writerToken, "", "query", "--full", "--source", "docs", "--why", "served reason", "walruses")
 	if code != 0 {
@@ -167,124 +161,16 @@ func TestReadLogServedQueryPrincipalOnceAndEmptyReads(t *testing.T) {
 	}
 }
 
-func TestWhyReadRecheckNotesAndMetadata(t *testing.T) {
+func TestWhyReadNotesExport(t *testing.T) {
 	run, _ := setup(t)
-	t.Setenv("MOUSA_HARNESS", "direct-harness")
-	jsonlSync(t, run, "docs", record("doc", "Cedar recheck evidence.")+"\n")
-	_, queried := run.run(false, "query", "--full", "--source", "docs", "--why", "initial", "cedar")
-	trailID := trailIDOf(queried)
-	before := len(readLogRows(t, run.store))
-
-	run.run(false, "recheck", "--trail", trailID, "--text", "--why", "check text")
-	rows := readLogRows(t, run.store)
-	if len(rows) != before+1 || rows[len(rows)-1][1] != "direct-harness" || rows[len(rows)-1][2] != "doc" || rows[len(rows)-1][3] != "check-text" {
-		t.Fatalf("direct recheck rows = %v, want one direct%%2Dharness/doc/check-text row", rows[before:])
-	}
-
-	before = len(rows)
-	run.run(false, "trail", trailID)
-	run.run(false, "recheck", "--trail", trailID, "--why", "metadata only")
-	if got := len(readLogRows(t, run.store)); got != before {
-		t.Fatalf("metadata-only reads wrote rows: before %d after %d", before, got)
-	}
-
 	run.run(false, "access", "--source", "memory", "--create", "allow")
 	_, note := run.run(false, "remember", "--source", "memory", "Remembered cedar fact.")
+	before := len(readLogRows(t, run.store))
 	run.run(false, "notes", "export", "--source", "memory", "--why", "export notes")
-	rows = readLogRows(t, run.store)
+	rows := readLogRows(t, run.store)
 	item, _ := note["item_id"].(string)
 	if len(rows) != before+1 || rows[len(rows)-1][2] != item || rows[len(rows)-1][3] != "export-notes" {
 		t.Fatalf("notes export rows = %v, want one row for item %q", rows[before:], item)
-	}
-}
-
-func TestWhyReadRecheckKeptAndNotKept(t *testing.T) {
-	run, _ := setup(t)
-	jsonlSync(t, run, "kept", record("doc", "old cedar text")+"\n")
-	run.run(false, "access", "--source", "kept", "--history", "on")
-	_, queried := run.run(false, "query", "--full", "--source", "kept", "cedar")
-	trailID := trailIDOf(queried)
-	jsonlSync(t, run, "kept", record("doc", "new cedar text")+"\n")
-	before := len(readLogRows(t, run.store))
-	_, rechecked := run.run(false, "recheck", "--trail", trailID, "--text", "--why", "kept read")
-	rows := readLogRows(t, run.store)
-	released, _ := rechecked["released"].([]any)
-	if len(released) != 1 || released[0].(map[string]any)["status"] != "kept" {
-		t.Fatalf("kept recheck released = %v", rechecked["released"])
-	}
-	if len(rows) != before+1 || rows[len(rows)-1][2] != "doc" || rows[len(rows)-1][3] != "kept-read" {
-		t.Fatalf("kept recheck rows = %v, want one doc/kept-read row", rows[before:])
-	}
-
-	jsonlSync(t, run, "plain", record("doc", "old plain text")+"\n")
-	_, plainQuery := run.run(false, "query", "--full", "--source", "plain", "plain")
-	plainTrail := trailIDOf(plainQuery)
-	jsonlSync(t, run, "plain", record("doc", "new plain text")+"\n")
-	before = len(readLogRows(t, run.store))
-	_, notKept := run.run(false, "recheck", "--trail", plainTrail, "--text", "--why", "gone read")
-	released, _ = notKept["released"].([]any)
-	if len(released) != 1 || released[0].(map[string]any)["status"] != "not_kept" {
-		t.Fatalf("not-kept recheck released = %v", notKept["released"])
-	}
-	if got := len(readLogRows(t, run.store)); got != before {
-		t.Fatalf("not-kept recheck wrote rows: before %d after %d", before, got)
-	}
-}
-
-func TestWhyReadServedRecheckAndOpenMonitor(t *testing.T) {
-	run, _ := setup(t)
-	jsonlSync(t, run, "docs", record("doc", "Cedar monitor evidence.")+"\n")
-	t.Setenv("MOUSA_HARNESS", "harness-must-not-win")
-	endpoint, writerToken, _ := readLogDaemon(t, run, true)
-
-	status, headers, body := postNative(t, endpoint+"/v1/query", writerToken, []byte(`{"scope":{"source":"docs"},"text":"cedar","why":"monitor seed"}`))
-	if status != http.StatusOK {
-		t.Fatalf("monitor seed query = %d: %s", status, body)
-	}
-	result := envelopeResult(t, body)
-	trail, _ := result["trail"].(map[string]any)
-	trailID, _ := trail["id"].(string)
-	requestID := headers.Get("X-Mousa-Request-ID")
-	if trailID == "" || requestID == "" {
-		t.Fatalf("query result lacks trail or request header: %s %v", body, headers)
-	}
-	before := len(readLogRows(t, run.store))
-
-	code, _, stderr := runEndpoint(t, endpoint, writerToken, "", "recheck", "--trail", trailID, "--text", "--why", "served check")
-	if code != 0 {
-		t.Fatalf("served recheck failed: %d %s", code, stderr)
-	}
-	rows := readLogRows(t, run.store)
-	if len(rows) != before+1 || rows[len(rows)-1][1] != "writer" || rows[len(rows)-1][2] != "doc" || rows[len(rows)-1][3] != "served-check" {
-		t.Fatalf("served recheck rows = %v, want writer/doc/served-check", rows[before:])
-	}
-
-	before = len(rows)
-	getNative(t, endpoint+"/v1/requests/"+requestID+"?why=inspect%20read", "", http.StatusOK, "open request content")
-	rows = readLogRows(t, run.store)
-	if len(rows) != before+1 || rows[len(rows)-1][1] != "-" || rows[len(rows)-1][2] != "doc" || rows[len(rows)-1][3] != "inspect-read" {
-		t.Fatalf("unauthenticated open-monitor rows = %v, want -/doc/inspect-read", rows[before:])
-	}
-	getNative(t, endpoint+"/v1/requests/"+requestID+"?why=operator%20read", writerToken, http.StatusOK, "authenticated request content")
-	rows = readLogRows(t, run.store)
-	if len(rows) != before+2 || rows[len(rows)-1][1] != "writer" || rows[len(rows)-1][3] != "operator-read" {
-		t.Fatalf("authenticated open-monitor rows = %v, want writer/operator-read", rows[before:])
-	}
-
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodHead, endpoint+"/v1/requests/"+requestID+"?why=head", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("HEAD request detail = %d", response.StatusCode)
-	}
-	if got := len(readLogRows(t, run.store)); got != before+2 {
-		t.Fatalf("HEAD request content wrote rows: before %d after %d", before+2, got)
 	}
 }
 

@@ -2,7 +2,6 @@ package main
 
 import (
 	"database/sql"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -15,30 +14,15 @@ func TestAccessEventsDefaultDenyAndSyncAllow(t *testing.T) {
 	const source = "access/stream"
 	run.runInput(record("doc", "Walrus access findings.")+"\n", false, "sync", "--source", source)
 
-	requireDecision := func(report map[string]any, outcome, event string, reasons ...string) {
+	requireAccess := func(report map[string]any, denied bool) {
 		t.Helper()
-		decision := sourceDecision(t, report)
-		if decision["outcome"] != outcome {
-			t.Fatalf("decision outcome = %v, want %s: %v", decision["outcome"], outcome, report)
-		}
-		var got []string
-		for _, reason := range decision["reasons"].([]any) {
-			got = append(got, reason.(string))
-		}
-		if !reflect.DeepEqual(got, reasons) {
-			t.Fatalf("decision reasons = %v, want %v", got, reasons)
-		}
-		if event == "default" {
-			if decision["access"] != "default" || decision["access_event_id"] != nil {
-				t.Fatalf("default-denied source cited an access event: %v", decision)
-			}
-		} else if decision["access_event_id"] != event {
-			t.Fatalf("access_event_id = %v, want %s", decision["access_event_id"], event)
+		if got := report["access"] == "deny"; got != denied {
+			t.Fatalf("query access = %v, want denied %t: %v", report["access"], denied, report)
 		}
 	}
 
 	denied := querySource(t, run, source, "walrus")
-	requireDecision(denied, "deny", "default", "access_default")
+	requireAccess(denied, true)
 	if len(hits(denied)) != 0 {
 		t.Fatalf("default-denied source released evidence: %v", denied)
 	}
@@ -61,7 +45,7 @@ func TestAccessEventsDefaultDenyAndSyncAllow(t *testing.T) {
 		t.Fatalf("access_event_id = %v, want 64 lowercase hex", allow["access_event_id"])
 	}
 	allowed := querySource(t, run, source, "walrus")
-	requireDecision(allowed, "allow", allow["access_event_id"].(string), "allow")
+	requireAccess(allowed, false)
 	if len(hits(allowed)) == 0 {
 		t.Fatalf("allowed source returned no evidence: %v", allowed)
 	}
@@ -75,7 +59,7 @@ func TestAccessEventsDefaultDenyAndSyncAllow(t *testing.T) {
 		t.Fatalf("deny repeat appended %v, want %v", repeat["access_event_id"], deny["access_event_id"])
 	}
 	redenied := querySource(t, run, source, "walrus")
-	requireDecision(redenied, "deny", deny["access_event_id"].(string), "access_denied")
+	requireAccess(redenied, true)
 	if len(hits(redenied)) != 0 {
 		t.Fatalf("denied source released evidence: %v", redenied)
 	}
@@ -115,9 +99,7 @@ func TestSyncAllowKeepsExplicitDeny(t *testing.T) {
 		t.Fatalf("resync --allow = %v, want deny citing %v", resync, deny["access_event_id"])
 	}
 	denied := querySource(t, run, source, "walrus")
-	decision := sourceDecision(t, denied)
-	reasons, _ := decision["reasons"].([]any)
-	if decision["outcome"] != "deny" || len(reasons) != 1 || reasons[0] != "access_denied" || len(hits(denied)) != 0 {
+	if denied["access"] != "deny" || len(hits(denied)) != 0 {
 		t.Fatalf("resync --allow reversed deny: %v", denied)
 	}
 	db, err := sql.Open("sqlite", run.store)
@@ -160,8 +142,7 @@ func TestAccessSyncAllowAndPreviewUsageError(t *testing.T) {
 		t.Fatalf("sync --allow = %v", synced)
 	}
 	_, allowed := run.run(false, "query", "--full", root, "cedar")
-	decision := sourceDecision(t, allowed)
-	if decision["outcome"] != "allow" || decision["access_event_id"] != synced["access_event_id"] || len(hits(allowed)) == 0 {
+	if allowed["access"] == "deny" || len(hits(allowed)) == 0 {
 		t.Fatalf("sync --allow source not retrievable: %v", allowed)
 	}
 	out, _ := run.run(true, "sync", "--preview", "--allow", root)

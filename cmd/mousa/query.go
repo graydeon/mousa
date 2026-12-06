@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -32,7 +31,7 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 	limit := flags.Int("limit", 0, fmt.Sprintf("lexical candidate limit 1 to %d; zero uses the default %d", mousa.MaxQueryCandidates, mousa.MaxQueryCandidates))
 	mode := flags.String("mode", string(mousa.QueryLexical), "query mode: lexical")
 	includeSuperseded := flags.Bool("include-superseded", false, "pack superseded passages instead of omitting them")
-	full := flags.Bool("full", false, "show the full trail and passage metadata")
+	full := flags.Bool("full", false, "show passage metadata")
 	positional, err := parseQueryFlags(flags, args)
 	why := commandWhy(flags)
 	if err != nil {
@@ -76,7 +75,7 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 		}
 		scope.Source = source.ID
 	}
-	store, err := sqlite.Open(ctx, storePath)
+	store, err := sqlite.OpenReadOnly(ctx, storePath)
 	if err != nil {
 		return err
 	}
@@ -87,7 +86,6 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 		Mode:              mousa.QueryMode(*mode),
 		Budget:            mousa.Budget{Unit: mousa.BudgetBytes, Limit: *budget},
 		Limit:             *limit,
-		Caller:            accessActor,
 		IncludeSuperseded: *includeSuperseded,
 	})
 	if err != nil {
@@ -97,8 +95,7 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 	if *full {
 		return emit(result)
 	}
-	state, _ := mousa.RequestTrailState(result.Trail)
-	return emitCompactQuery(result.Trail.ID, result.Trail.Abstention, result.Passages, state == mousa.RequestStateDenied, 0)
+	return emitCompactQuery(result)
 }
 
 // parseQueryFlags separates positionals so flag.FlagSet can parse every option
@@ -161,51 +158,46 @@ func runEndpointQuery(ctx context.Context, client *nativeClient, externalSources
 	if full {
 		return emitRawResult(result)
 	}
-	var reply nativeQueryResult
+	var reply mousa.QueryResult
 	if err := json.Unmarshal(result, &reply); err != nil {
 		return fmt.Errorf("decode endpoint query result: %w", err)
 	}
-	denied := len(reply.Trail.Sources)+reply.Trail.NotGranted != 0 && !slices.ContainsFunc(reply.Trail.Sources, func(source mousa.CallerSource) bool {
-		return source.Outcome != "deny"
-	})
-	return emitCompactQuery(reply.Trail.ID, reply.Trail.Abstention, reply.Passages, denied, reply.Trail.NotGranted)
+	return emitCompactQuery(reply)
 }
 
 type compactPassage struct {
-	Path       string `json:"path"`
-	Date       string `json:"date,omitempty"`
-	Kind       string `json:"kind"`
-	Author     string `json:"author,omitempty"`
-	Note       string `json:"note,omitempty"`
-	Text       string `json:"text"`
-	Extract    bool   `json:"extract,omitzero"`
-	Stale      bool   `json:"stale,omitzero"`
-	Superseded bool   `json:"superseded,omitzero"`
+	Item       string         `json:"item"`
+	SourceID   mousa.SourceID `json:"source_id"`
+	Path       string         `json:"path"`
+	Date       string         `json:"date,omitempty"`
+	Kind       string         `json:"kind"`
+	Author     string         `json:"author,omitempty"`
+	Note       string         `json:"note,omitempty"`
+	Text       string         `json:"text"`
+	Extract    bool           `json:"extract,omitzero"`
+	Superseded bool           `json:"superseded,omitzero"`
+	Citations  []string       `json:"citations,omitempty"`
 }
 
-func emitCompactQuery(id mousa.SourceTrailID, abstention *mousa.Abstention, passages []mousa.Passage, denied bool, notGranted int) error {
+func emitCompactQuery(result mousa.QueryResult) error {
 	reply := struct {
-		Trail      mousa.SourceTrailID `json:"trail"`
-		NoMatch    []string            `json:"no_match,omitempty"`
-		Passages   []compactPassage    `json:"passages"`
-		Access     mousa.SourceAccess  `json:"access,omitempty"`
-		NotGranted int                 `json:"not_granted,omitzero"`
-	}{Trail: id, Passages: make([]compactPassage, 0, len(passages)), NotGranted: notGranted}
-	if abstention != nil {
-		reply.NoMatch = abstention.Missing
-	}
-	if denied {
-		reply.Access = mousa.SourceAccessDeny
-	}
-	for _, passage := range passages {
-		compact := compactPassage{Path: passage.Path, Text: passage.Text, Kind: "item", Extract: passage.Extract}
+		NoMatch    []string           `json:"no_match,omitempty"`
+		Passages   []compactPassage   `json:"passages"`
+		Access     mousa.SourceAccess `json:"access,omitempty"`
+		NotGranted int                `json:"not_granted,omitzero"`
+	}{NoMatch: result.NoMatch, Passages: make([]compactPassage, 0, len(result.Passages)), Access: result.Access, NotGranted: result.NotGranted}
+	for _, passage := range result.Passages {
+		compact := compactPassage{
+			Path: passage.Path, Text: passage.Text, Kind: "item", Extract: passage.Extract,
+			Item: passage.Item, SourceID: passage.SourceID,
+		}
 		switch {
 		case passage.Note != nil:
 			note := passage.Note
 			compact.Kind, compact.Author, compact.Note = "note", note.Author, note.ID.String()
 			compact.Date = time.UnixMicro(note.CreatedAtUsec).Local().Format(time.DateOnly)
-			compact.Stale = len(note.Stale) != 0
 			compact.Superseded = len(note.SupersededBy) != 0
+			compact.Citations = note.Citations
 		case passage.SegmentPolicy == mousa.TextSegmentFixedV1 || passage.SegmentPolicy == mousa.TextSegmentPassageV1:
 			compact.Kind = "document"
 			if passage.ActivatedAtUsec != 0 {
