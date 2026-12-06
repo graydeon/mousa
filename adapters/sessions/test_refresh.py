@@ -84,6 +84,18 @@ class TestRefresh(unittest.TestCase):
             versions[path] = (info.st_ino, info.st_mtime_ns)
         return versions
 
+    @staticmethod
+    def reader_summaries(result):
+        summaries = []
+        for line in result.stderr.splitlines():
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(value, dict) and "files" in value:
+                summaries.append(value)
+        return summaries
+
     def seed_default_tree(self, *extra):
         self.write_claude_file(self.default_claude_file)
         next_second()
@@ -208,6 +220,51 @@ class TestRefresh(unittest.TestCase):
         self.assertIn("Edited prose.", markdown)
         self.assertIn(" id-claude\n", markdown)
         self.assertIn(" id-new\n", markdown)
+
+    def test_changed_claude_file_is_read_selectively_until_structure_changes(self):
+        first = self.default_claude_file
+        second = self.root / "home/.claude/projects/project2/other.jsonl"
+        self.write_claude_file(first, "id-first", "First prose.")
+        self.write_claude_file(second, "id-second", "Second prose.")
+        next_second()
+        result = self.refresh(default_claude=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first_markdown = self.claude_markdown
+        second_markdown = self.tree / "claude-code/2026-01/project2/other.md"
+        self.assertIn("First prose.", first_markdown.read_text())
+        self.assertIn("Second prose.", second_markdown.read_text())
+
+        next_second()
+        before = first.stat()
+        with first.open("w", encoding="utf-8") as session:
+            session.write(self.claude_line("id-first", "First prose."))
+            session.write(self.claude_line("id-first-edit", "Edited selective prose."))
+        os.utime(first, ns=(before.st_atime_ns, before.st_mtime_ns))
+        second_version = (second_markdown.stat().st_ino, second_markdown.stat().st_mtime_ns)
+        result = self.refresh(default_claude=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summaries = self.reader_summaries(result)
+        self.assertTrue(any(summary["files"] == 1 for summary in summaries), result.stderr)
+        self.assertIn("Edited selective prose.", first_markdown.read_text())
+        self.assertEqual((second_markdown.stat().st_ino, second_markdown.stat().st_mtime_ns), second_version)
+        self.assertIn("Second prose.", second_markdown.read_text())
+
+        second_markdown.unlink()
+        result = self.refresh(default_claude=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summaries = self.reader_summaries(result)
+        self.assertTrue(any(summary["files"] == 2 for summary in summaries), result.stderr)
+        self.assertIn("Second prose.", second_markdown.read_text())
+
+        next_second()
+        renamed = second.parent.parent / "renamed2"
+        second.parent.rename(renamed)
+        result = self.refresh(default_claude=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summaries = self.reader_summaries(result)
+        self.assertTrue(any(summary["files"] == 2 for summary in summaries), result.stderr)
+        renamed_markdown = self.tree / "claude-code/2026-01/renamed2/other.md"
+        self.assertIn("Second prose.", renamed_markdown.read_text())
 
     def test_no_prose_growth_scans_once_without_touching_markdown(self):
         self.seed_default_tree()

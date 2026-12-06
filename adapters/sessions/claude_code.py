@@ -127,18 +127,29 @@ def records(path, rel, tool_calls, counts):
                 yield record_line(text, ORIGIN_SYSTEM, origin_id, origin_id, time, author, counts)
 
 
-def all_records(root, tool_calls, counts, *, limit=None):
+def all_records(root, tool_calls, counts, *, limit=None, changed_since_ns=None):
     files = newest(session_files(root), limit, lambda pair: os.stat(pair[0]).st_mtime_ns)
     for path, rel in files:
+        if changed_since_ns is not None:
+            info = os.stat(path)
+            if max(info.st_mtime_ns, info.st_ctime_ns) < changed_since_ns:
+                continue
         counts["files"] += 1
         yield from records(path, rel, tool_calls, counts)
 
 
 def main(argv):
+    changed_since_ns = None
+    if len(argv) == 3 and argv[1] == "--changed-since-ns":
+        try:
+            changed_since_ns = int(argv[2])
+        except ValueError:
+            sys.exit("usage: claude_code.py ROOT [--tool-calls]")
+        argv = argv[:1]
     if len(argv) not in (1, 2) or (len(argv) == 2 and argv[1] != "--tool-calls"):
         sys.exit("usage: claude_code.py ROOT [--tool-calls]")
     counts = new_counts()
-    write_lines(all_records(argv[0], len(argv) == 2, counts), counts)
+    write_lines(all_records(argv[0], len(argv) == 2, counts, changed_since_ns=changed_since_ns), counts)
 
 
 if __name__ == "__main__":

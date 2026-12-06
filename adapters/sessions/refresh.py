@@ -60,11 +60,15 @@ def subtree(path):
             yield folder / name
 
 
+def reader_paths(script):
+    for name in ("refresh.py", script, "session_files.py", "common.py", "scrub.py"):
+        yield HERE / name
+
+
 def source_paths(harness, source, root, script):
     yield source  # Check the default root link too, if one is in use.
     yield root
-    for name in ("refresh.py", script, "session_files.py", "common.py", "scrub.py"):
-        yield HERE / name
+    yield from reader_paths(script)
     for pattern in WATCH[harness]:
         yield from root.glob(pattern)
     for pattern in WALK.get(harness, ()):
@@ -94,19 +98,45 @@ def can_seal(harness, source, resolved):
     return harness != "codex" or shutil.which("zstd") is not None
 
 
-def unchanged(harness, source, root, script, output, started):
+def valid_cutoff(output, started):
     try:
         info = output.lstat()
         cutoff = info.st_mtime_ns
         if not (stat.S_ISDIR(info.st_mode) and 0 < cutoff < info.st_ctime_ns <= started
                 and cutoff % SECOND == 0):
-            return False
-        if any(changed(path, cutoff) for path in source_paths(harness, source, root, script)):
-            return False
+            return None
         # The seal's ctime is when the writer finished. A later output edit also needs a scan.
-        return not any(changed(path, info.st_ctime_ns + 1) for path in subtree(output) if path != output)
+        if any(changed(path, info.st_ctime_ns + 1) for path in subtree(output) if path != output):
+            return None
+        return cutoff
+    except (OSError, RuntimeError):
+        return None
+
+
+def unchanged(harness, source, root, script, cutoff):
+    if cutoff is None:
+        return False
+    try:
+        return not any(changed(path, cutoff) for path in source_paths(harness, source, root, script))
     except (OSError, RuntimeError):
         return False
+
+
+def claude_partial_cutoff(source, root, script, cutoff):
+    if cutoff is None:
+        return None
+    try:
+        for path in source_paths("claude-code", source, root, script):
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                return None
+            if stat.S_ISDIR(info.st_mode) and max(info.st_mtime_ns, info.st_ctime_ns) >= cutoff:
+                return None
+        if any(changed(path, cutoff) for path in reader_paths(script)):
+            return None
+        return cutoff
+    except (OSError, RuntimeError):
+        return None
 
 
 def mark(output, when):
@@ -156,7 +186,8 @@ def main(argv):
             output = tree / harness
             started = time.time_ns()
             sealable = not override and can_seal(harness, source, resolved)
-            if sealable and not args.force and unchanged(harness, source, resolved, script, output, started):
+            cutoff = valid_cutoff(output, started) if sealable and not args.force else None
+            if unchanged(harness, source, resolved, script, cutoff):
                 print(f"{harness}: skipped, unchanged", file=sys.stderr)
                 continue
             mark(output, 0)  # Do not leave a valid seal after an interrupted or failed scan.
@@ -165,6 +196,10 @@ def main(argv):
             if harness in ("devin", "grok-build", "pi", "gemini-cli"):
                 command.append("--root")
             command.append(root)
+            if harness == "claude-code":
+                partial = claude_partial_cutoff(source, resolved, script, cutoff)
+                if partial is not None:
+                    command += ["--changed-since-ns", str(partial)]
             writer_command = [sys.executable, str(HERE / "session_files.py")]
             if raw_suffix is not None:
                 writer_command += ["--raw", f"{harness}={root}{raw_suffix}"]

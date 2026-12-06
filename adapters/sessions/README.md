@@ -42,7 +42,7 @@ Run with `--help` to see the defaults and root overrides, such as `--claude-code
 
 A missing source is skipped. If a reader or writer fails, the remaining harnesses still run and the command exits nonzero at the end. Keep the private output tree separate from source folders. A rerun rewrites only files whose content changed.
 
-Refresh skips an unchanged harness as a unit. It uses the harness output folder's modification time and checks the reader's source files and directories. If any input changes, the whole harness is read, so sessions spread across files stay complete. Hermes treats its databases, write-ahead logs and older JSON as one input. Markdown file times change only when their bytes change. Use `--force` to rescan all sources. Root overrides always rescan; use one tree per default root set. Aliased source ancestors and a missing Codex decoder disable skipping.
+Refresh skips an unchanged harness as a unit. It uses the harness output folder's modification time and checks the reader's source files and directories. If any input changes, the whole harness is read, so sessions spread across files stay complete. As a narrow exception, Claude Code reads only files changed since a valid seal when its one-file-per-Markdown mapping is structurally safe; directory, link, output, override or code changes fall back to a full read. Hermes treats its databases, write-ahead logs and older JSON as one input. Markdown file times change only when their bytes change. Use `--force` to rescan all sources. Root overrides always rescan; use one tree per default root set. Aliased source ancestors and a missing Codex decoder disable skipping.
 
 ## Check readers
 
