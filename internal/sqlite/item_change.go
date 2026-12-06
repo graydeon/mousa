@@ -57,7 +57,8 @@ func appendItemChange(ctx context.Context, conn *sql.Conn, source mousa.SourceID
 		return wrap(CodeIntegrity, "read back item change", err)
 	}
 	if current != nil {
-		result, err := conn.ExecContext(ctx, `UPDATE local_items SET activation_seq = ? WHERE source_id = ? AND item_id = ?`, change.Seq, source[:], item)
+		result, err := conn.ExecContext(ctx, `UPDATE local_items SET activation_seq = ?, activated_at_usec = ?
+			WHERE source_id = ? AND item_id = ?`, change.Seq, change.ActivatedAtUsec, source[:], item)
 		if err != nil {
 			return classify("project item activation", err)
 		}
