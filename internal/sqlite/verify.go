@@ -13,18 +13,10 @@ import (
 )
 
 const logCountsSQL = `
-	SELECT 'access_event', count(*) FROM access_events
-	UNION ALL SELECT 'grant', count(*) FROM grant_events
-	UNION ALL SELECT 'collection_member', count(*) FROM collection_member_events
-	UNION ALL SELECT 'ingest_receipt', count(*) FROM ingest_receipts
-	UNION ALL SELECT 'item_change', count(*) FROM item_changes
+	SELECT 'item_change', count(*) FROM item_changes
 	UNION ALL SELECT 'note', count(*) FROM notes
 	UNION ALL SELECT 'path_move', count(*) FROM path_moves
-	UNION ALL SELECT 'request_admission', count(*) FROM request_admissions
-	UNION ALL SELECT 'request_outcome', count(*) FROM request_outcomes
-	UNION ALL SELECT 'source_history', count(*) FROM source_history_events
-	UNION ALL SELECT 'source_withdrawal', count(*) FROM source_withdrawals
-	UNION ALL SELECT 'trail', count(*) FROM trails`
+	UNION ALL SELECT 'source_withdrawal', count(*) FROM source_withdrawals`
 
 const storeCountsSQL = logCountsSQL + `
 	UNION ALL SELECT 'artifact', count(*) FROM artifacts

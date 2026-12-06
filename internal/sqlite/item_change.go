@@ -132,6 +132,7 @@ type localItemKey struct {
 type localItemHead struct {
 	representation mousa.RepresentationID
 	activationSeq  uint64
+	activatedAt    int64
 	active         bool
 }
 
@@ -143,11 +144,10 @@ func applyVerifiedItemChange(heads map[localItemKey]localItemHead, change mousa.
 		return integrity("verify item change", "previous representation disagrees with log history")
 	}
 	head.activationSeq = 0
-	if change.ActivatedAtUsec != 0 {
-		head.activationSeq = change.Seq
-	}
+	head.activatedAt = change.ActivatedAtUsec
 	head.active = change.Current != nil
 	if head.active {
+		head.activationSeq = change.Seq
 		head.representation = *change.Current
 	}
 	heads[key] = head
@@ -155,7 +155,8 @@ func applyVerifiedItemChange(heads map[localItemKey]localItemHead, change mousa.
 }
 
 func verifyItemChangeHeads(ctx context.Context, q queryer, heads map[localItemKey]localItemHead) error {
-	rows, err := q.QueryContext(ctx, `SELECT source_id, item_id, representation_id, active, coalesce(activation_seq, 0) FROM local_items`)
+	rows, err := q.QueryContext(ctx, `SELECT source_id, item_id, representation_id, active,
+		coalesce(activation_seq, 0), coalesce(activated_at_usec, 0) FROM local_items`)
 	if err != nil {
 		return classify("scan item change heads", err)
 	}
@@ -165,15 +166,29 @@ func verifyItemChangeHeads(ctx context.Context, q queryer, heads map[localItemKe
 		var item string
 		var active bool
 		var activationSeq uint64
-		if err := rows.Scan(&source, &item, &representation, &active, &activationSeq); err != nil {
+		var activatedAt int64
+		if err := rows.Scan(&source, &item, &representation, &active, &activationSeq, &activatedAt); err != nil {
 			return classify("scan item change head", err)
 		}
 		if len(source) != len(mousa.SourceID{}) || len(representation) != len(mousa.RepresentationID{}) {
 			return integrity("verify item change heads", "invalid item identity projection")
 		}
 		key := localItemKey{mousa.SourceID(source), item}
-		want := localItemHead{representation: mousa.RepresentationID(representation), activationSeq: activationSeq, active: active}
-		if head, exists := heads[key]; !exists || head != want {
+		head, exists := heads[key]
+		if head.active && head.activatedAt == 0 {
+			// Version 1 encoded no clock. Only migration could assign one, from
+			// the legacy outcome, and a genuinely unknown date stays unset.
+			switch {
+			case activationSeq == 0:
+				head.activationSeq = 0
+			case activatedAt > 0:
+				head.activatedAt = activatedAt
+			default:
+				return integrity("verify item change heads", "dated legacy activation is missing its clock")
+			}
+		}
+		want := localItemHead{representation: mousa.RepresentationID(representation), activationSeq: activationSeq, activatedAt: activatedAt, active: active}
+		if !exists || head != want {
 			return integrity("verify item change heads", "local item disagrees with log history")
 		}
 		delete(heads, key)

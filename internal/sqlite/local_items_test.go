@@ -39,19 +39,33 @@ func TestItemChangeProjectsActivationDate(t *testing.T) {
 		t.Fatal(err)
 	}
 	var date sql.NullInt64
-	var recorded int64
 	var seq uint64
-	if err := db.QueryRowContext(ctx, `SELECT d.activation_seq, d.activated_at_usec,
-		json_extract(CAST(c.record_json AS TEXT), '$.activated_at_usec')
+	var record []byte
+	if err := db.QueryRowContext(ctx, `SELECT d.activation_seq, d.activated_at_usec, c.record_json
 		FROM local_items d JOIN log l ON l.seq = d.activation_seq
-		JOIN item_changes c ON c.id = l.record_id`).Scan(&seq, &date, &recorded); err != nil {
+		JOIN item_changes c ON c.id = l.record_id`).Scan(&seq, &date, &record); err != nil {
 		t.Fatal(err)
 	}
+	change, err := mousa.DecodeItemChange(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := change.ActivatedAtUsec
 	if !date.Valid || date.Int64 != recorded || recorded <= 0 {
 		t.Fatalf("projected date = %v, want recorded date %d", date, recorded)
 	}
 	if got, err := readItemActivationTime(ctx, db, seq, source, "doc", repr); got != recorded || err != nil {
 		t.Fatalf("read activation date = %d, %v; want %d", got, err, recorded)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE local_items SET activated_at_usec = activated_at_usec + 1`); err != nil {
+		t.Fatal(err)
+	}
+	heads := map[localItemKey]localItemHead{}
+	if err := applyVerifiedItemChange(heads, change); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyItemChangeHeads(ctx, db, heads); !IsCode(err, CodeIntegrity) {
+		t.Fatalf("verify tampered activation date = %v, want integrity error", err)
 	}
 }
 

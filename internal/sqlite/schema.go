@@ -199,7 +199,7 @@ func verifyStore(ctx context.Context, db *sql.DB, requireWAL bool, readOnly bool
 	if err := verifyCanonicalRecords(ctx, db); err != nil {
 		return TrailVerificationLimits{}, err
 	}
-	if err := verifyIngestRecords(ctx, db); err != nil {
+	if err := verifySourceLifecycles(ctx, db); err != nil {
 		return TrailVerificationLimits{}, err
 	}
 	histories := pathHistories{}
@@ -233,6 +233,25 @@ func verifyStore(ctx context.Context, db *sql.DB, requireWAL bool, readOnly bool
 		return TrailVerificationLimits{}, err
 	}
 	return limits, nil
+}
+
+func verifySourceLifecycles(ctx context.Context, db *sql.DB) error {
+	const op = "verify source lifecycles"
+	var invalid bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM source_ingest_state st
+		JOIN source_withdrawals w ON w.id = st.current_withdrawal_id
+		WHERE st.source_id <> w.source_id
+		UNION ALL
+		SELECT 1 FROM source_withdrawals w
+		WHERE NOT EXISTS (SELECT 1 FROM source_ingest_state st WHERE st.source_id = w.source_id)
+	)`).Scan(&invalid); err != nil {
+		return startupError(op, err)
+	}
+	if invalid {
+		return integrity(op, "withdrawal disagrees with source state")
+	}
+	return nil
 }
 
 func schemaObjects(ctx context.Context, db *sql.DB) ([]string, error) {
