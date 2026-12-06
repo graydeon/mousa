@@ -40,4 +40,4 @@ Under `~/.local/share/mousa/streams/` (private, created mode 0700):
 - `runs.log`: one line per run: `<time> <name> ok|fail <since> <until> <text lines> <raw bytes> <seconds>`.
 - `CATALOG`: one line per stream: name, every, last window end, day files, text bytes, last status and time.
 
-A failed command or filter writes nothing and does not move the cursor, so the next run retries the same window. Do not copy what a monitoring system already keeps: make it an `ask` stream and keep only the answers you asked for.
+A failed command or filter writes nothing and does not move the cursor, so the next run retries the same window. A run killed after writing but before saving its cursor repeats that one window next time: a duplicate, never a gap. Do not copy what a monitoring system already keeps: make it an `ask` stream and keep only the answers you asked for.
