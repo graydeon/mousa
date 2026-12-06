@@ -79,6 +79,30 @@ func legacyActivationTime(change mousa.ItemChange, admission mousa.RequestAdmiss
 	return 0
 }
 
+// readLegacyActivationOutcome reads the paired outcome that schema-9 item
+// activations use as their clock, verifying both outcome and admission.
+func readLegacyActivationOutcome(ctx context.Context, q queryer, seq uint64) (mousa.RequestAdmission, mousa.RequestOutcome, error) {
+	var id, source, leaf, record []byte
+	err := q.QueryRowContext(ctx, `SELECT l.record_id, l.source_id, l.leaf_hash, o.record_json
+		FROM log l LEFT JOIN request_outcomes o ON l.record_id = o.id
+		WHERE l.seq = ? AND l.kind = 'request_outcome'`, seq).Scan(&id, &source, &leaf, &record)
+	if err != nil {
+		return mousa.RequestAdmission{}, mousa.RequestOutcome{}, readError("read legacy item activation outcome", err)
+	}
+	if err := checkLeaf(mousa.LogKindRequestOutcome, source, leaf, record, nil); err != nil {
+		return mousa.RequestAdmission{}, mousa.RequestOutcome{}, integrity("read request outcome", err.Error())
+	}
+	outcome, err := mousa.DecodeRequestOutcome(record)
+	if err != nil {
+		return mousa.RequestAdmission{}, mousa.RequestOutcome{}, wrap(CodeIntegrity, "decode request outcome", err)
+	}
+	if outcome.Seq != seq || !bytes.Equal(id, requestRecordID(outcome.RequestID)) {
+		return mousa.RequestAdmission{}, mousa.RequestOutcome{}, integrity("read request outcome", "record disagrees with its leaf or request")
+	}
+	admission, err := checkRequestOutcomeAdmission(ctx, q, outcome)
+	return admission, outcome, err
+}
+
 // readItemActivationTime verifies the activation leaf named by the projection
 // and returns its clock. Schema-9 records carry no clock, so their only valid
 // source is the paired served document outcome that proves activation.
@@ -107,22 +131,14 @@ func readItemActivationTime(ctx context.Context, q queryer, seq uint64, source m
 	if change.Schema != mousa.ItemChangeSchemaV1 {
 		return change.ActivatedAtUsec, nil
 	}
-	var outcomeRecordID, outcomeSource, outcomeLeaf, outcomeRecord []byte
-	err = q.QueryRowContext(ctx, `SELECT l.record_id, l.source_id, l.leaf_hash, o.record_json
-		FROM log l LEFT JOIN request_outcomes o ON l.record_id = o.id
-		WHERE l.seq = ? AND l.kind = 'request_outcome'`, seq+1).
-		Scan(&outcomeRecordID, &outcomeSource, &outcomeLeaf, &outcomeRecord)
-	if errors.Is(err, sql.ErrNoRows) {
+	admission, outcome, err := readLegacyActivationOutcome(ctx, q, seq+1)
+	if IsCode(err, CodeNotFound) {
 		return 0, integrity("read item activation", "legacy activation outcome leaf is missing")
 	}
 	if err != nil {
-		return 0, classify("read legacy item activation", err)
-	}
-	entry, err := requestEntry(ctx, q, seq+1, outcomeRecordID, outcomeSource, outcomeLeaf, outcomeRecord)
-	if err != nil {
 		return 0, err
 	}
-	activated := legacyActivationTime(change, entry.Admission, entry.Outcome)
+	activated := legacyActivationTime(change, admission, outcome)
 	if activated == 0 {
 		return 0, integrity("read item activation", "legacy item change lacks activation proof")
 	}

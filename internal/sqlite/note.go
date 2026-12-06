@@ -6,32 +6,66 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
-
-type NoteStale = mousa.NoteStale
-type NoteEvidence = mousa.NoteEvidence
 
 // ExportedNote is the exact canonical note record plus its exact stored text
 // and current path. A note exported before paths existed carries no path
 // field; importing one treats the path as "unsorted".
 type ExportedNote struct {
 	mousa.Note
-	Text string `json:"text"`
-	Path string `json:"path,omitempty"`
+	Text      string   `json:"text"`
+	Path      string   `json:"path,omitempty"`
+	Citations []string `json:"citations,omitempty"`
 }
 
-const (
-	noteStaleSourceWithdrawn = "source_withdrawn"
-	noteStaleSourceDenied    = "source_denied"
-	noteStaleSegmentRetired  = "segment_retired"
-	noteCitationUnverifiable = "citation_unverifiable"
-)
+type RememberedNote struct {
+	ID            mousa.SHA256   `json:"id"`
+	Schema        string         `json:"schema"`
+	ItemID        string         `json:"item_id"`
+	SourceID      mousa.SourceID `json:"source_id"`
+	Author        string         `json:"author"`
+	ContentSHA256 mousa.SHA256   `json:"content_sha256"`
+	CreatedAtUsec int64          `json:"created_at_usec"`
+	Supersedes    []mousa.SHA256 `json:"supersedes,omitempty"`
+	Citations     []string       `json:"citations,omitempty"`
+	OriginSystem  string         `json:"origin_system,omitempty"`
+	OriginID      string         `json:"origin_id,omitempty"`
+}
+
+func rememberedNote(note mousa.Note, citations []string) RememberedNote {
+	return RememberedNote{ID: note.ID, Schema: note.Schema, ItemID: note.ItemID, SourceID: note.SourceID, Author: note.Author, ContentSHA256: note.ContentSHA256, CreatedAtUsec: note.CreatedAtUsec, Supersedes: note.Supersedes, Citations: citations, OriginSystem: note.OriginSystem, OriginID: note.OriginID}
+}
+
+func normalizedItemCitations(citations []string) ([]string, error) {
+	if len(citations) > 128 {
+		return nil, wrap(CodeInvalidRecord, "note citations", errors.New("too many citations"))
+	}
+	for _, item := range citations {
+		if item == "" || len(item) > 4096 || !utf8.ValidString(item) || strings.IndexByte(item, 0) >= 0 {
+			return nil, wrap(CodeInvalidRecord, "note citations", errors.New("invalid item ID"))
+		}
+	}
+	sorted := slices.Clone(citations)
+	slices.Sort(sorted)
+	return slices.Compact(sorted), nil
+}
+
+// Schema 13 projects plain item IDs. Schema 12 keeps legacy citations in canonical backup bytes only.
+func noteItemCitations(context.Context, queryer, mousa.SHA256) ([]string, error) { return nil, nil }
+
+func writeNoteItemCitations(_ context.Context, _ *sql.Conn, _ mousa.SHA256, citations []string) error {
+	if len(citations) != 0 {
+		return wrap(CodeInvalidRecord, "write note citations", errors.New("item citations require schema 13"))
+	}
+	return nil
+}
 
 // RequireDocumentSource refuses document writes on a source that holds notes.
 // An absent or empty source is still a document source. Inside a document
@@ -63,8 +97,7 @@ func sourceHasNotes(ctx context.Context, q queryRower, id mousa.SourceID) (bool,
 }
 
 // getNote reads one note's verified canonical record and exact text. It
-// verifies the record bytes against the id, the ordered citation projection,
-// the note-owned item and representation, the single indexed segment, the
+// verifies the record bytes against the id, the note-owned item and representation, the single indexed segment, the
 // indexed text digest, and the log leaf.
 func getNote(ctx context.Context, q queryer, sourceID mousa.SourceID, itemID string) (mousa.Note, string, error) {
 	var rawID, record []byte
@@ -121,39 +154,6 @@ func getNote(ctx context.Context, q queryer, sourceID mousa.SourceID, itemID str
 	}
 	if i != len(note.Supersedes) {
 		return mousa.Note{}, "", integrity("get note supersessions", "lookup rows disagree with the canonical record")
-	}
-	rows, err := q.QueryContext(ctx, `SELECT citation_ordinal, segment_ordinal, trail_id, segment_id
-		FROM note_citations WHERE note_id = ? ORDER BY citation_ordinal, segment_ordinal`, note.ID[:])
-	if err != nil {
-		return mousa.Note{}, "", classify("get note citations", err)
-	}
-	defer rows.Close()
-	citationOrdinal, segmentOrdinal := 0, 0
-	for rows.Next() {
-		var co, so int
-		var rawTrail, rawSegment []byte
-		if err := rows.Scan(&co, &so, &rawTrail, &rawSegment); err != nil {
-			return mousa.Note{}, "", classify("scan note citations", err)
-		}
-		if co != citationOrdinal || so != segmentOrdinal || citationOrdinal >= len(note.DerivedFrom) || segmentOrdinal >= len(note.DerivedFrom[co].SegmentIDs) {
-			return mousa.Note{}, "", integrity("get note citations", "lookup rows disagree with the canonical lineage")
-		}
-		citation := note.DerivedFrom[co]
-		if !bytes.Equal(rawTrail, citation.TrailID[:]) || !bytes.Equal(rawSegment, citation.SegmentIDs[so][:]) {
-			return mousa.Note{}, "", integrity("get note citations", "lookup rows disagree with the canonical lineage")
-		}
-		if segmentOrdinal+1 < len(citation.SegmentIDs) {
-			segmentOrdinal++
-		} else {
-			citationOrdinal++
-			segmentOrdinal = 0
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return mousa.Note{}, "", classify("scan note citations", err)
-	}
-	if citationOrdinal != len(note.DerivedFrom) {
-		return mousa.Note{}, "", integrity("get note citations", "lookup rows are missing cited segments")
 	}
 	item, err := getLocalItem(ctx, q, sourceID, itemID)
 	if err != nil {
@@ -227,119 +227,34 @@ func verifyNoteRows(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// resolveNoteCitations verifies submitted lineage inside the write transaction
-// and expands an omitted segment list to the trail's selected segments, in
-// trail order. Every cited trail must have allowed retrieval and its source
-// must currently allow access and not be withdrawn.
-func resolveNoteCitations(ctx context.Context, conn *sql.Conn, citations []mousa.NoteCitation, grants grantSet) ([]mousa.NoteCitation, error) {
-	if len(citations) == 0 {
-		return []mousa.NoteCitation{}, nil
-	}
-	resolved := make([]mousa.NoteCitation, 0, len(citations))
-	trails := make(map[mousa.SourceTrailID]bool, len(citations))
-	histories := pathHistories{}
-	for _, citation := range citations {
-		// Citations are (trail, segment) pairs: a segment may repeat across
-		// distinct trails, but never inside one citation.
-		segments := make(map[mousa.SegmentID]bool)
-		if citation.TrailID == (mousa.SourceTrailID{}) {
-			return nil, wrap(CodeInvalidRecord, "remember note", errors.New("citation trail_id must not be zero"))
-		}
-		if trails[citation.TrailID] {
-			return nil, wrap(CodeInvalidRecord, "remember note", errors.New("citation repeats a trail"))
-		}
-		trails[citation.TrailID] = true
-		trail, err := readCitedTrail(ctx, conn, citation, grants, histories)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkTrailReferences(ctx, conn, trail); err != nil {
-			return nil, err
-		}
-		var selected []mousa.SegmentID
-		selectedSet := make(map[mousa.SegmentID]bool)
-		for _, candidate := range trail.Candidates {
-			if candidate.Packed != "none" {
-				selected = append(selected, candidate.SegmentID)
-				selectedSet[candidate.SegmentID] = true
-			}
-		}
-		wanted := citation.SegmentIDs
-		switch {
-		case len(wanted) == 0:
-			if len(selected) == 0 {
-				return nil, wrap(CodeInvalidRecord, "remember note", errors.New("cited trail selected no segments"))
-			}
-			wanted = selected
-		default:
-			for _, segment := range wanted {
-				if segment == (mousa.SegmentID{}) {
-					return nil, wrap(CodeInvalidRecord, "remember note", errors.New("citation segment id must not be zero"))
-				}
-				if !selectedSet[segment] {
-					return nil, wrap(CodeInvalidRecord, "remember note", fmt.Errorf("cited segment %s was not selected by its trail", segment))
-				}
-			}
-		}
-		for _, segment := range wanted {
-			if segments[segment] {
-				return nil, wrap(CodeInvalidRecord, "remember note", errors.New("citation repeats a segment"))
-			}
-			segments[segment] = true
-		}
-		resolved = append(resolved, mousa.NoteCitation{TrailID: citation.TrailID, SegmentIDs: wanted})
-	}
-	return resolved, nil
-}
-
-func readCitedTrail(ctx context.Context, q queryer, citation mousa.NoteCitation, grants grantSet, histories pathHistories) (mousa.Trail, error) {
-	trail, _, err := readTrailRecord(ctx, q, citation.TrailID)
-	if err != nil {
-		return mousa.Trail{}, err
-	}
-	return trail, checkCitationAccess(ctx, q, trail, grants, citation.SegmentIDs, histories)
-}
-
-func checkCitationAccess(ctx context.Context, q queryer, trail mousa.Trail, grants grantSet, selected []mousa.SegmentID, histories pathHistories) error {
-	if err := checkTrailAccess(ctx, q, trail, grants); err != nil {
-		return err
-	}
-	return checkTrailPaths(ctx, q, trail, grants, selected, histories)
-}
-
 // Remember writes one durable note in a single transaction: the note's item,
 // canonical ancestry and indexes are applied through the caller's writer, then
 // the canonical record, its citation lookup rows, and its log leaf are written
 // and read back before commit. An identical retry returns the stored note.
 // supersedes names same-source notes this write replaces; the caller order is
 // canonicalized, and a retry must repeat the same set.
-func (store *Store) Remember(ctx context.Context, sourceID mousa.SourceID, author string, text []byte, citations []mousa.NoteCitation, supersedes []mousa.SHA256, permittedSources map[mousa.SourceID]bool, apply func(*Store, string, int64) error) (mousa.Note, error) {
-	note, _, err := store.remember(ctx, sourceID, author, text, citations, supersedes, fullSourceGrants(permittedSources), nil, apply, nil)
-	return note, err
+func (store *Store) Remember(ctx context.Context, sourceID mousa.SourceID, author string, text []byte, citations []string, supersedes []mousa.SHA256, apply func(*Store, string, int64) error) (RememberedNote, error) {
+	return store.remember(ctx, sourceID, author, text, citations, supersedes, nil, apply, false)
 }
 
-// RememberAdmitted writes a note under a served request admission: the
-// authenticated principal authors the note, a denied destination maps to
-// access denied, and the request outcome commits with the note itself in the
-// same transaction. An identical existing note records a no-op that links the
-// original record while its author stays untouched; the returned flag reports
-// whether the note was created by this request.
-func (store *Store) RememberAdmitted(ctx context.Context, sourceID mousa.SourceID, text []byte, citations []mousa.NoteCitation, supersedes []mousa.SHA256, path *string, admission mousa.RequestAdmission, apply func(*Store, string, int64) error) (mousa.Note, bool, error) {
-	return store.remember(ctx, sourceID, admission.Principal, text, citations, supersedes, nil, path, apply, &admission)
+func (store *Store) RememberForPrincipal(ctx context.Context, sourceID mousa.SourceID, principal string, text []byte, citations []string, supersedes []mousa.SHA256, path *string, apply func(*Store, string, int64) error) (RememberedNote, error) {
+	return store.remember(ctx, sourceID, principal, text, citations, supersedes, path, apply, true)
 }
 
-func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, author string, text []byte, citations []mousa.NoteCitation, supersedes []mousa.SHA256, read grantSet, path *string, apply func(*Store, string, int64) error, admission *mousa.RequestAdmission) (mousa.Note, bool, error) {
+func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, author string, text []byte, citations []string, supersedes []mousa.SHA256, path *string, apply func(*Store, string, int64) error, served bool) (RememberedNote, error) {
 	if err := store.requireWritable("remember note"); err != nil {
-		return mousa.Note{}, false, err
+		return RememberedNote{}, err
 	}
-	var result mousa.Note
-	created := false
-	err := store.writeImmediate(ctx, "remember note", func(conn *sql.Conn) error {
+	citations, err := normalizedItemCitations(citations)
+	if err != nil {
+		return RememberedNote{}, err
+	}
+	var result RememberedNote
+	err = store.writeImmediate(ctx, "remember note", func(conn *sql.Conn) error {
 		var write grantSet
-		if admission != nil {
-			finishAccess := store.StartStage(mousa.StageAccess)
-			grants, accessErr := writableSourceGrants(ctx, conn, admission.Principal, sourceID)
-			read, write = grants.Read, grants.Write
+		if served {
+			grants, accessErr := writableSourceGrants(ctx, conn, author, sourceID)
+			write = grants.Write
 			destination := mousa.DefaultNotePath
 			if path != nil {
 				destination = *path
@@ -353,23 +268,10 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 			if accessErr == nil {
 				accessErr = requireNoteItems(ctx, conn, sourceID)
 			}
-			finishAccess(accessErr)
 			if accessErr != nil {
 				return accessErr
 			}
 		} else if err := requireNoteDestination(ctx, conn, sourceID); err != nil {
-			return err
-		}
-		var finishCitations func(error)
-		if len(citations) == 0 {
-			store.ObserveMarker(mousa.StageCitations, mousa.StagePhaseSkip, 0)
-			finishCitations = func(error) {}
-		} else {
-			finishCitations = store.StartStage(mousa.StageCitations)
-		}
-		resolved, err := resolveNoteCitations(ctx, conn, citations, read)
-		finishCitations(err)
-		if err != nil {
 			return err
 		}
 		contentDigest := mousa.SHA256(sha256.Sum256(text))
@@ -378,49 +280,31 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 		// uniqueness and the target bound are enforced by the record itself.
 		targets := slices.Clone(supersedes)
 		slices.SortFunc(targets, func(a, b mousa.SHA256) int { return bytes.Compare(a[:], b[:]) })
-		finishNote := store.StartStage(mousa.StageNote)
 		existing, _, err := getNote(ctx, conn, sourceID, itemID)
 		switch {
 		case err == nil:
 			if err := checkNoteWritePaths(ctx, conn, write, sourceID, existing.ID, existing.Supersedes); err != nil {
-				finishNote(err)
 				return err
 			}
 			// A replay that omits the flag keeps the stored edges; only an
 			// explicitly different set conflicts.
 			if len(targets) != 0 && !slices.Equal(existing.Supersedes, targets) {
-				err := wrap(CodeConflict, "remember note", errors.New("record exists with a different supersedes list"))
-				finishNote(err)
+				return wrap(CodeConflict, "remember note", errors.New("record exists with a different supersedes list"))
+			}
+			stored, err := noteItemCitations(ctx, conn, existing.ID)
+			if err != nil {
 				return err
 			}
-			if admission != nil {
-				// A replay returns the original canonical note; deny it
-				// when any originally cited trail lies outside the
-				// caller's read grants so the reply cannot reveal
-				// lineage the caller cannot resolve. The denial carries
-				// no note record or identifiers.
-				histories := pathHistories{}
-				for _, citation := range existing.DerivedFrom {
-					if _, err := readCitedTrail(ctx, conn, citation, read, histories); err != nil {
-						finishNote(err)
-						return err
-					}
-				}
-				if err := finishRequest(ctx, conn, *admission, mousa.RequestStateNoOp, "", mousa.RequestEvidence{NoteID: &existing.ID}); err != nil {
-					finishNote(err)
-					return err
-				}
+			if len(citations) != 0 && !slices.Equal(stored, citations) {
+				return wrap(CodeConflict, "remember note", errors.New("record exists with different citations"))
 			}
-			result = existing
-			finishNote(nil)
+			result = rememberedNote(existing, stored)
 			return nil
 		case IsCode(err, CodeNotFound):
 		default:
-			finishNote(err)
 			return err
 		}
 		if err := checkNoteWritePaths(ctx, conn, write, sourceID, mousa.SHA256{}, targets); err != nil {
-			finishNote(err)
 			return err
 		}
 		// Every replacement target must already exist as a note of this
@@ -428,42 +312,28 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 		for _, target := range targets {
 			var exists bool
 			if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notes WHERE source_id = ? AND id = ?)`, sourceID[:], target[:]).Scan(&exists); err != nil {
-				finishNote(err)
 				return classify("check supersession target", err)
 			}
 			if !exists {
-				err := wrap(CodeInvalidRecord, "remember note", errors.New("superseded note does not exist"))
-				finishNote(err)
-				return err
+				return wrap(CodeInvalidRecord, "remember note", errors.New("superseded note does not exist"))
 			}
 		}
-		note, err := mousa.NewNote(sourceID, author, contentDigest, time.Now().UnixMicro(), resolved, targets)
+		note, err := mousa.NewNote(sourceID, author, contentDigest, time.Now().UnixMicro(), nil, targets)
 		if err != nil {
-			err = wrap(CodeInvalidRecord, "remember note", err)
-			finishNote(err)
-			return err
+			return wrap(CodeInvalidRecord, "remember note", err)
 		}
-		if err := store.writeNote(ctx, conn, note, func(scoped *Store) error {
+		if err := store.writeNote(ctx, conn, note, citations, func(scoped *Store) error {
 			return apply(scoped, note.ItemID, note.CreatedAtUsec)
 		}); err != nil {
-			finishNote(err)
 			return err
 		}
-		if admission != nil {
-			if err := finishRequest(ctx, conn, *admission, mousa.RequestStateCommitted, "", mousa.RequestEvidence{NoteID: &note.ID}); err != nil {
-				finishNote(err)
-				return err
-			}
-		}
-		result = note
-		created = true
-		finishNote(nil)
+		result = rememberedNote(note, citations)
 		return nil
 	})
 	if err != nil {
-		return mousa.Note{}, false, err
+		return RememberedNote{}, err
 	}
-	return result, created, nil
+	return result, nil
 }
 
 func checkNoteWritePaths(ctx context.Context, q queryer, grants grantSet, source mousa.SourceID, existing mousa.SHA256, targets []mousa.SHA256) error {
@@ -527,7 +397,7 @@ func requireNoteItems(ctx context.Context, q queryer, sourceID mousa.SourceID) e
 	return nil
 }
 
-func (store *Store) writeNote(ctx context.Context, conn *sql.Conn, note mousa.Note, apply func(*Store) error) error {
+func (store *Store) writeNote(ctx context.Context, conn *sql.Conn, note mousa.Note, citations []string, apply func(*Store) error) error {
 	data, err := mousa.EncodeNote(note)
 	if err != nil {
 		return wrap(CodeInvalidRecord, "write note", err)
@@ -548,6 +418,9 @@ func (store *Store) writeNote(ctx context.Context, conn *sql.Conn, note mousa.No
 			return wrap(CodeConflict, "write note", err)
 		}
 		return classify("write note", err)
+	}
+	if err := writeNoteItemCitations(ctx, conn, note.ID, citations); err != nil {
+		return err
 	}
 	for ci, citation := range note.DerivedFrom {
 		for si, segment := range citation.SegmentIDs {
@@ -622,6 +495,10 @@ func (store *Store) ImportNotes(ctx context.Context, sourceID mousa.SourceID, no
 			if digest := mousa.SHA256(sha256.Sum256([]byte(exported.Text))); digest != note.ContentSHA256 {
 				return wrap(CodeInvalidRecord, "import notes", errors.New("text digest disagrees with note"))
 			}
+			normalizedCitations, err := normalizedItemCitations(exported.Citations)
+			if err != nil {
+				return err
+			}
 			for _, target := range note.Supersedes {
 				if j, ok := batch[target]; ok {
 					if err := visit(j); err != nil {
@@ -632,7 +509,11 @@ func (store *Store) ImportNotes(ctx context.Context, sourceID mousa.SourceID, no
 			existing, text, err := getNote(ctx, conn, sourceID, note.ItemID)
 			switch {
 			case err == nil:
-				if !reflect.DeepEqual(existing, note) || text != exported.Text {
+				existingCitations, citationErr := noteItemCitations(ctx, conn, existing.ID)
+				if citationErr != nil {
+					return citationErr
+				}
+				if !reflect.DeepEqual(existing, note) || text != exported.Text || !slices.Equal(existingCitations, normalizedCitations) {
 					return wrap(CodeConflict, "import notes", errors.New("note item already has a different record"))
 				}
 				state[i] = 2
@@ -649,7 +530,7 @@ func (store *Store) ImportNotes(ctx context.Context, sourceID mousa.SourceID, no
 					return wrap(CodeInvalidRecord, "import notes", errors.New("superseded note does not exist"))
 				}
 			}
-			if err := store.writeNote(ctx, conn, note, func(scoped *Store) error {
+			if err := store.writeNote(ctx, conn, note, normalizedCitations, func(scoped *Store) error {
 				return apply(scoped, exported)
 			}); err != nil {
 				return err
@@ -671,123 +552,22 @@ func (store *Store) ImportNotes(ctx context.Context, sourceID mousa.SourceID, no
 	return created, nil
 }
 
-// noteStaleness evaluates every citation's current source and segment state.
-// The note stays immutable; the reasons describe what changed underneath it.
-func noteStaleness(ctx context.Context, q queryer, note mousa.Note) ([]NoteStale, error) {
-	_, stale, err := noteLineage(ctx, q, note, nil)
-	return stale, err
-}
-
-// noteLineage evaluates every citation against the caller's reach. A nil
-// grants map exposes the full durable lineage for offline reads. A
-// served caller sees only what its own read grants could resolve: a missing
-// or unauthorized cited trail drops the citation and its stale details
-// together, so the response never names lineage the caller could not reach.
-func noteLineage(ctx context.Context, q queryer, note mousa.Note, grants grantSet) ([]mousa.NoteCitation, []NoteStale, error) {
-	citations := note.DerivedFrom
-	stale := []NoteStale{}
-	histories := pathHistories{}
-	if grants != nil {
-		citations = []mousa.NoteCitation{}
-	}
-	for _, citation := range note.DerivedFrom {
-		trail, _, err := readTrailRecord(ctx, q, citation.TrailID)
-		if IsCode(err, CodeNotFound) {
-			if grants == nil {
-				stale = append(stale, NoteStale{TrailID: citation.TrailID, Reason: noteCitationUnverifiable})
-			}
-			continue
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		if grants != nil {
-			if err := checkCitationAccess(ctx, q, trail, grants, citation.SegmentIDs, histories); err != nil {
-				if IsCode(err, CodeNotFound) {
-					continue
-				}
-				return nil, nil, err
-			}
-		}
-		if err := checkTrailReferences(ctx, q, trail); err != nil {
-			return nil, nil, err
-		}
-		reasons, err := citationStaleness(ctx, q, trail, citation.SegmentIDs)
-		if err != nil {
-			return nil, nil, err
-		}
-		stale = append(stale, reasons...)
-		if grants != nil {
-			citations = append(citations, citation)
-		}
-	}
-	return citations, stale, nil
-}
-
-func citationStaleness(ctx context.Context, q queryer, trail mousa.Trail, segments []mousa.SegmentID) ([]NoteStale, error) {
-	packed := make(map[mousa.SegmentID][]mousa.SourceID)
-	for _, candidate := range trail.Candidates {
-		if candidate.Packed != "none" {
-			packed[candidate.SegmentID] = candidate.SourceIDs
-		}
-	}
-	for _, segment := range segments {
-		if len(packed[segment]) == 0 {
-			return []NoteStale{{TrailID: trail.ID, Reason: noteCitationUnverifiable}}, nil
-		}
-	}
-	stale := []NoteStale{}
-	seen := make(map[mousa.SourceID]bool)
-	withdrawn, denied := false, false
-	for _, segment := range segments {
-		for _, cited := range packed[segment] {
-			if seen[cited] {
-				continue
-			}
-			seen[cited] = true
-			decision, err := currentSourceDecision(ctx, q, cited)
-			if err != nil {
-				return nil, err
-			}
-			withdrawn = withdrawn || decision.WithdrawalID != nil
-			denied = denied || (decision.Outcome != "allow" &&
-				(decision.WithdrawalID == nil || decision.Access != mousa.SourceAccessAllow))
-		}
-		var indexed bool
-		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM segment_lexical_rows WHERE segment_id = ?)`,
-			segment[:]).Scan(&indexed); err != nil {
-			return nil, classify("recheck cited segment", err)
-		}
-		if !indexed {
-			stale = append(stale, NoteStale{TrailID: trail.ID, SegmentID: &segment, Reason: noteStaleSegmentRetired})
-		}
-	}
-	if withdrawn {
-		stale = append(stale, NoteStale{TrailID: trail.ID, Reason: noteStaleSourceWithdrawn})
-	}
-	if denied {
-		stale = append(stale, NoteStale{TrailID: trail.ID, Reason: noteStaleSourceDenied})
-	}
-	return stale, nil
-}
-
-func queryNoteEvidence(ctx context.Context, q queryer, source mousa.SourceID, item string, grants grantSet) (*mousa.NoteEvidence, error) {
+func queryNoteEvidence(ctx context.Context, q queryer, source mousa.SourceID, item string) (*mousa.NoteEvidence, error) {
 	note, _, err := getNote(ctx, q, source, item)
 	if err != nil {
 		return nil, lexicalStructuralError("read note passage", err)
 	}
-	citations, stale, err := noteLineage(ctx, q, note, grants)
+	citations, err := noteItemCitations(ctx, q, note.ID)
 	if err != nil {
 		return nil, err
 	}
 	origin := "unsourced"
-	if len(note.DerivedFrom) > 0 {
+	if len(citations) != 0 {
 		origin = "derived"
 	}
 	return &mousa.NoteEvidence{
 		ID: note.ID, Author: note.Author, CreatedAtUsec: note.CreatedAtUsec,
-		DerivedFrom: citations, Origin: origin, OriginSystem: note.OriginSystem, OriginID: note.OriginID,
-		Stale: stale,
+		Citations: citations, Origin: origin, OriginSystem: note.OriginSystem, OriginID: note.OriginID,
 	}, nil
 }
 
@@ -846,7 +626,11 @@ func (store *Store) ExportNotes(ctx context.Context, sourceID mousa.SourceID) ([
 		if err != nil {
 			return nil, err
 		}
-		exported = append(exported, ExportedNote{Note: note, Text: text, Path: path})
+		citations, err := noteItemCitations(ctx, tx, note.ID)
+		if err != nil {
+			return nil, err
+		}
+		exported = append(exported, ExportedNote{Note: note, Text: text, Path: path, Citations: citations})
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, classify("finish note export", err)

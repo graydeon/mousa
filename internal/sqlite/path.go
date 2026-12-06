@@ -327,54 +327,6 @@ func verifyPathHeads(ctx context.Context, q queryer, histories pathHistories) er
 	return nil
 }
 
-// pathMoveAfter verifies the path-move leaves appended after a sequence and
-// returns the single one covering this source and item, with its identity.
-func pathMoveAfter(ctx context.Context, conn *sql.Conn, after uint64, source mousa.SourceID, itemID string) (mousa.PathMove, mousa.SHA256, error) {
-	rows, err := conn.QueryContext(ctx, logRecordSQL+` WHERE l.kind = 'path_move' AND l.seq > ? ORDER BY l.seq`, after)
-	if err != nil {
-		return mousa.PathMove{}, mousa.SHA256{}, classify("read path move evidence", err)
-	}
-	defer rows.Close()
-	var found *mousa.PathMove
-	var foundID mousa.SHA256
-	for rows.Next() {
-		var seq int64
-		var kind string
-		var recordID, leafSource, leaf, record, recordSource []byte
-		if err := rows.Scan(&seq, &kind, &recordID, &leafSource, &leaf, &record, &recordSource); err != nil {
-			return mousa.PathMove{}, mousa.SHA256{}, classify("read path move evidence", err)
-		}
-		move, err := decodePathMoveLeaf(uint64(seq), kind, recordID, leafSource, leaf, record, recordSource)
-		if err != nil {
-			return mousa.PathMove{}, mousa.SHA256{}, err
-		}
-		if move.SourceID != source {
-			continue
-		}
-		covers := false
-		for _, entry := range move.Records {
-			if entry.ItemID == itemID {
-				covers = true
-			}
-		}
-		if !covers {
-			continue
-		}
-		if found != nil {
-			return mousa.PathMove{}, mousa.SHA256{}, integrity("read path move evidence", "document operation wrote more than one move for its item")
-		}
-		found = &move
-		copy(foundID[:], recordID)
-	}
-	if err := rows.Err(); err != nil {
-		return mousa.PathMove{}, mousa.SHA256{}, classify("read path move evidence", err)
-	}
-	if found == nil {
-		return mousa.PathMove{}, mousa.SHA256{}, integrity("read path move evidence", "document operation produced no path move")
-	}
-	return *found, foundID, nil
-}
-
 // SetDocumentPath moves one existing item to an explicit path inside the
 // caller's write transaction, logging the path_move leaf. The representation
 // and index are untouched; a repeat of the current path is a no-op.
@@ -414,9 +366,8 @@ func moveActor(actor string) string {
 
 // Move relocates one note, one document item, or every item under a path
 // prefix, logging exactly one path_move leaf per operation. An unchanged
-// single destination or an empty prefix result is a no-op with no leaf; a
-// served request still records its admission and outcome.
-func (store *Store) Move(ctx context.Context, sourceID mousa.SourceID, selector mousa.MoveSelector, actor string, admission *mousa.RequestAdmission) ([]mousa.PathMoveEntry, error) {
+// single destination or an empty prefix result is a no-op with no leaf.
+func (store *Store) Move(ctx context.Context, sourceID mousa.SourceID, selector mousa.MoveSelector, actor string, served bool) ([]mousa.PathMoveEntry, error) {
 	if err := store.requireWritable("move"); err != nil {
 		return nil, err
 	}
@@ -442,16 +393,14 @@ func (store *Store) Move(ctx context.Context, sourceID mousa.SourceID, selector 
 	err := store.writeImmediate(ctx, "move", func(conn *sql.Conn) error {
 		// The destination source must allow access and stay live; the check
 		// reruns inside the write transaction on every call.
-		finishAccess := store.StartStage(mousa.StageAccess)
 		var grants sourceGrants
 		var accessErr error
-		if admission != nil {
-			grants, accessErr = writableSourceGrants(ctx, conn, admission.Principal, sourceID)
+		if served {
+			grants, accessErr = writableSourceGrants(ctx, conn, actor, sourceID)
 		}
 		if accessErr == nil {
 			accessErr = requireAllowedSource(ctx, conn, sourceID)
 		}
-		finishAccess(accessErr)
 		if accessErr != nil {
 			return accessErr
 		}
@@ -461,19 +410,10 @@ func (store *Store) Move(ctx context.Context, sourceID mousa.SourceID, selector 
 			return err
 		}
 		if len(entries) == 0 {
-			if admission != nil {
-				return finishRequest(ctx, conn, *admission, mousa.RequestStateNoOp, "", mousa.RequestEvidence{})
-			}
 			return nil
 		}
-		moveID, err := appendPathMove(ctx, conn, sourceID, entries, moveActor(actor), store.activity)
-		if err != nil {
-			return err
-		}
-		if admission != nil {
-			return finishRequest(ctx, conn, *admission, mousa.RequestStateCommitted, "", mousa.RequestEvidence{PathMoveID: &moveID})
-		}
-		return nil
+		_, err = appendPathMove(ctx, conn, sourceID, entries, moveActor(actor), store.activity)
+		return err
 	})
 	if err != nil {
 		return nil, err

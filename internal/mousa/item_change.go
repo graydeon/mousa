@@ -34,7 +34,7 @@ func NewItemChange(source SourceID, item string, seq uint64, previous, current *
 	if err := change.validate(); err != nil {
 		return ItemChange{}, err
 	}
-	data, err := canonicalTrailJSON(change)
+	data, err := canonicalLogJSON(change)
 	if err != nil {
 		return ItemChange{}, err
 	}
@@ -85,7 +85,7 @@ func EncodeItemChange(change ItemChange) ([]byte, error) {
 	}
 	id := change.ID
 	change.ID = SHA256{}
-	data, err := canonicalTrailJSON(change)
+	data, err := canonicalLogJSON(change)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func EncodeItemChange(change ItemChange) ([]byte, error) {
 		return nil, errors.New("item change ID disagrees with record")
 	}
 	change.ID = id
-	return canonicalTrailJSON(change)
+	return canonicalLogJSON(change)
 }
 
 func DecodeItemChange(data []byte) (ItemChange, error) {

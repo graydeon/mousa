@@ -3,16 +3,13 @@ package sqlite
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
@@ -29,245 +26,92 @@ type proposal struct {
 	Match         *mousa.BM25Match
 }
 
-var errQueryHeadMoved = errors.New("query snapshot source head moved")
-
-// Query reads a snapshot and records its trail before releasing passages. A
-// source changing during the gap between read and write forces a fresh read.
 func (store *Store) Query(ctx context.Context, request mousa.QueryRequest) (mousa.QueryResult, error) {
-	return store.query(ctx, request, nil)
+	return store.query(ctx, request, "")
 }
 
-// QueryAdmitted runs a query under a served request admission. The caller and
-// request id come from the admission, never the request body, and the stored
-// trail binds the outcome in the transaction that commits it.
-func (store *Store) QueryAdmitted(ctx context.Context, request mousa.QueryRequest, admission mousa.RequestAdmission) (mousa.QueryResult, error) {
-	request.Caller, request.RequestID = admission.Principal, admission.RequestID
-	return store.query(ctx, request, &admission)
+func (store *Store) QueryForPrincipal(ctx context.Context, request mousa.QueryRequest, principal string) (mousa.QueryResult, error) {
+	if !mousa.ValidPrincipalID(principal) {
+		return mousa.QueryResult{}, wrap(CodeInvalidQuery, "query", errors.New("invalid principal"))
+	}
+	return store.query(ctx, request, principal)
 }
 
-func (store *Store) query(ctx context.Context, request mousa.QueryRequest, admission *mousa.RequestAdmission) (mousa.QueryResult, error) {
-	if err := store.requireWritable("query"); err != nil {
-		return mousa.QueryResult{}, err
+func (store *Store) query(ctx context.Context, request mousa.QueryRequest, principal string) (mousa.QueryResult, error) {
+	request.Scope.Sources = slices.Clone(request.Scope.Sources)
+	slices.SortFunc(request.Scope.Sources, compareSourceIDs)
+	if request.Mode == "" {
+		request.Mode = mousa.QueryLexical
 	}
-	scope := mousa.TrailScope{Kind: "source", Sources: []mousa.SourceID{request.Scope.Source}}
-	if request.Scope.Source == (mousa.SourceID{}) && request.Scope.Sources != nil {
-		scope = mousa.TrailScope{Kind: "list", Sources: slices.Clone(request.Scope.Sources)}
-		slices.SortFunc(scope.Sources, compareSourceIDs)
-	} else if request.Scope.Sources != nil {
-		return mousa.QueryResult{}, wrap(CodeInvalidQuery, "query", errors.New("choose one scope kind"))
+	if request.Budget.Unit == "" {
+		request.Budget.Unit = mousa.BudgetBytes
 	}
-	if request.Scope.Collection != "" {
-		if request.Scope.Source != (mousa.SourceID{}) || request.Scope.Sources != nil {
-			return mousa.QueryResult{}, wrap(CodeInvalidQuery, "query", errors.New("choose one scope kind"))
-		}
-		scope = mousa.TrailScope{Kind: "collection", Name: request.Scope.Collection, Sources: []mousa.SourceID{}}
+	if request.Limit == 0 {
+		request.Limit = mousa.MaxQueryCandidates
 	}
-	req := mousa.TrailRequest{
-		Budget: request.Budget, Caller: request.Caller, Limit: request.Limit, Mode: request.Mode,
-		Purpose: request.Purpose, RequestID: request.RequestID, Scope: scope,
-		RequestedAtUsec: uint64(time.Now().UnixMicro()), Texts: slices.Clone(request.Texts),
-		IncludeSuperseded: request.IncludeSuperseded,
-	}
-	if req.Mode == "" {
-		req.Mode = mousa.QueryLexical
-	}
-	if req.Budget.Unit == "" {
-		req.Budget.Unit = mousa.BudgetBytes
-	}
-	if req.Limit == 0 {
-		req.Limit = mousa.MaxQueryCandidates
-	}
-	if req.RequestID == "" {
-		req.RequestID = rand.Text()
-	}
-	if err := req.Validate(); err != nil {
+	if err := request.Validate(); err != nil {
 		return mousa.QueryResult{}, wrap(CodeInvalidQuery, "query", err)
 	}
-	for attempt := 1; attempt <= 2; attempt++ {
-		result, err := store.queryReadThenWrite(ctx, req, request.PermittedSources, admission)
-		if !errors.Is(err, errQueryHeadMoved) {
-			return result, err
-		}
-		// A moved head retries the whole read; the marker carries the next
-		// attempt number so retries are distinguishable from first runs.
-		store.ObserveMarker(mousa.StageRetrieval, mousa.StagePhaseRetry, attempt+1)
-	}
-	var result mousa.QueryResult
-	err := store.writeImmediate(ctx, "query and append trail", func(conn *sql.Conn) error {
-		var err error
-		result, err = store.querySnapshot(ctx, conn, req, request.PermittedSources, admission)
-		if err != nil {
-			return err
-		}
-		if err := putTrail(ctx, conn, result.Trail); err != nil {
-			return err
-		}
-		return finishTrailOutcome(ctx, conn, admission, result.Trail)
-	})
-	if err != nil {
-		return mousa.QueryResult{}, err
-	}
-	return result, nil
-}
-
-func (store *Store) queryReadThenWrite(ctx context.Context, req mousa.TrailRequest, grants map[mousa.SourceID]bool, admission *mousa.RequestAdmission) (mousa.QueryResult, error) {
-	result, err := store.readQuerySnapshot(ctx, req, grants, admission)
-	if err != nil {
-		return mousa.QueryResult{}, err
-	}
-	if store.staging() {
-		return result, store.stageQuery(ctx, req, result, admission)
-	}
-	err = store.writeImmediate(ctx, "append query trail", func(conn *sql.Conn) error {
-		if err := checkSnapshotCurrent(ctx, conn, req, result); err != nil {
-			return err
-		}
-		if err := putTrail(ctx, conn, result.Trail); err != nil {
-			return err
-		}
-		return finishTrailOutcome(ctx, conn, admission, result.Trail)
-	})
-	if err != nil {
-		return mousa.QueryResult{}, err
-	}
-	return result, nil
-}
-
-// finishTrailOutcome binds a stored query trail to its request outcome in the
-// same write transaction. A scope whose named sources all resolve denied is a
-// denied outcome that keeps the trail; every other stored trail commits.
-func finishTrailOutcome(ctx context.Context, conn *sql.Conn, admission *mousa.RequestAdmission, trail mousa.Trail) error {
-	if admission == nil {
-		return nil
-	}
-	state, code := mousa.RequestTrailState(trail)
-	return finishRequest(ctx, conn, *admission, state, code, mousa.RequestEvidence{TrailID: &trail.ID})
-}
-
-func (store *Store) readQuerySnapshot(ctx context.Context, req mousa.TrailRequest, grants map[mousa.SourceID]bool, admission *mousa.RequestAdmission) (mousa.QueryResult, error) {
-	finishQueue := store.StartStage(mousa.StageQueue)
-	// Snapshots read on the read-only pool, so concurrent queries do not
-	// wait for the single write connection or for each other.
 	tx, err := store.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	finishQueue(err)
 	if err != nil {
 		return mousa.QueryResult{}, classify("begin query snapshot", err)
 	}
 	defer tx.Rollback()
-	result, err := store.querySnapshot(ctx, tx, req, grants, admission)
-	if err != nil {
-		return mousa.QueryResult{}, err
+	grants := fullSourceGrants(request.PermittedSources)
+	if principal != "" {
+		effective, err := currentGrants(ctx, tx, principal)
+		if err != nil {
+			return mousa.QueryResult{}, err
+		}
+		grants = effective.Read
+	}
+	sources := request.Scope.Sources
+	switch {
+	case request.Scope.Collection != "":
+		sources, err = collectionSources(ctx, tx, request.Scope.Collection)
+		if err != nil {
+			return mousa.QueryResult{}, err
+		}
+		if len(sources) > mousa.MaxScopeSources {
+			return mousa.QueryResult{}, wrap(CodeInvalidQuery, "query", errors.New("collection exceeds query source limit"))
+		}
+	case request.Scope.Source != (mousa.SourceID{}):
+		sources = []mousa.SourceID{request.Scope.Source}
+	}
+	if request.Scope.Collection == "" {
+		if err := requireSourceGrants(sources, grants); err != nil {
+			return mousa.QueryResult{}, err
+		}
+	}
+	result := mousa.QueryResult{Passages: []mousa.Passage{}}
+	var allowed []mousa.SourceID
+	allowedSet := make(map[mousa.SourceID]bool, len(sources))
+	for _, id := range sources {
+		if !grants.allowsSource(id) {
+			result.NotGranted++
+			continue
+		}
+		decision, err := currentSourceDecision(ctx, tx, id)
+		if err != nil {
+			return mousa.QueryResult{}, err
+		}
+		if decision.Outcome == "allow" {
+			allowed = append(allowed, id)
+			allowedSet[id] = true
+		}
+	}
+	if len(allowed) == 0 && len(sources) != 0 {
+		result.Access = mousa.SourceAccessDeny
+	}
+	if len(allowed) != 0 {
+		if err := store.retrieve(ctx, tx, request, allowed, allowedSet, grants, &result); err != nil {
+			return mousa.QueryResult{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return mousa.QueryResult{}, classify("finish query snapshot", err)
 	}
 	return result, nil
-}
-
-func (store *Store) querySnapshot(ctx context.Context, q queryer, req mousa.TrailRequest, grants map[mousa.SourceID]bool, admission *mousa.RequestAdmission) (mousa.QueryResult, error) {
-	// The access stage covers scope resolution, grant checks, and each
-	// source's verified access decision — the reads that gate evidence.
-	finishAccess := store.StartStage(mousa.StageAccess)
-	var effective sourceGrants
-	if admission != nil {
-		var err error
-		effective, err = currentGrants(ctx, q, admission.Principal)
-		if err != nil {
-			finishAccess(err)
-			return mousa.QueryResult{}, err
-		}
-	}
-	scopeGrants := effective.Read
-	if admission == nil {
-		scopeGrants = fullSourceGrants(grants)
-	}
-	if req.Scope.Kind == "collection" {
-		sources, err := collectionSources(ctx, q, req.Scope.Name)
-		if err != nil {
-			finishAccess(err)
-			return mousa.QueryResult{}, err
-		}
-		req.Scope.Sources = sources
-	} else if err := requireSourceGrants(req.Scope.Sources, scopeGrants); err != nil {
-		finishAccess(err)
-		return mousa.QueryResult{}, err
-	}
-	trail := mousa.Trail{Request: req, Sources: make([]mousa.SourceDecision, 0, len(req.Scope.Sources))}
-	if err := q.QueryRowContext(ctx, logIndexSQL).Scan(&trail.AsOf); err != nil {
-		finishAccess(err)
-		return mousa.QueryResult{}, classify("query log index", err)
-	}
-	storeID, err := getStoreID(ctx, q)
-	if err != nil {
-		finishAccess(err)
-		return mousa.QueryResult{}, err
-	}
-	trail.StoreID = storeID.String()
-	var allowed []mousa.SourceID
-	allowedSet := make(map[mousa.SourceID]bool, len(req.Scope.Sources))
-	for _, id := range req.Scope.Sources {
-		if !scopeGrants.allowsSource(id) {
-			trail.Sources = append(trail.Sources, mousa.SourceDecision{
-				Outcome: "deny", Reasons: []string{mousa.ReasonNotGranted}, SourceID: id,
-			})
-			continue
-		}
-		decision, err := currentSourceDecision(ctx, q, id)
-		if err != nil {
-			finishAccess(err)
-			return mousa.QueryResult{}, err
-		}
-		if decision.Outcome == "allow" {
-			head, err := sourceHeadAt(ctx, q, id, trail.AsOf)
-			if err != nil {
-				finishAccess(err)
-				return mousa.QueryResult{}, err
-			}
-			decision.Head = &head
-			allowed = append(allowed, id)
-			allowedSet[id] = true
-		}
-		if err := checkTrailSource(ctx, q, trail.AsOf, decision); err != nil {
-			finishAccess(err)
-			return mousa.QueryResult{}, err
-		}
-		trail.Sources = append(trail.Sources, decision)
-	}
-	if admission != nil {
-		audited := effective
-		if slices.Contains(effective.ReadTargets, "all") && slices.ContainsFunc(trail.Sources, func(source mousa.SourceDecision) bool {
-			return !source.NotGranted() && source.AccessEventID == nil
-		}) {
-			// A bare source row can precede its first log leaf. Do not
-			// claim that all covered it historically until the log can prove it.
-			audited, err = grantsAt(ctx, q, admission.Principal, trail.AsOf)
-			if err != nil {
-				finishAccess(err)
-				return mousa.QueryResult{}, err
-			}
-		}
-		trail.Principal = &mousa.TrailPrincipal{
-			ID: admission.Principal, GrantSeq: audited.Seq, Sources: audited.Read.coverage(req.Scope.Sources),
-		}
-	}
-	finishAccess(nil)
-	passages := []mousa.Passage{}
-	if len(allowed) != 0 {
-		passages, err = store.retrieveForTrail(ctx, q, &trail, allowed, allowedSet, effective.Read)
-		if err != nil {
-			return mousa.QueryResult{}, err
-		}
-	} else {
-		// A scope with no allowed source never reaches retrieval.
-		for _, stage := range []mousa.Stage{mousa.StageRetrieval, mousa.StageRank, mousa.StagePack} {
-			store.ObserveMarker(stage, mousa.StagePhaseSkip, 0)
-		}
-	}
-	sealed, err := mousa.NewTrail(trail)
-	if err != nil {
-		return mousa.QueryResult{}, wrap(CodeIntegrity, "seal query trail", err)
-	}
-	return mousa.QueryResult{Trail: sealed, Passages: passages}, nil
 }
 
 func requireSourceGrants(sources []mousa.SourceID, grants grantSet) error {
@@ -317,8 +161,7 @@ type queryCandidate struct {
 	location  passageLocation
 }
 
-func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mousa.Trail, allowed []mousa.SourceID, allowedSet map[mousa.SourceID]bool, noteGrants grantSet) ([]mousa.Passage, error) {
-	req := trail.Request
+func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequest, allowed []mousa.SourceID, allowedSet map[mousa.SourceID]bool, noteGrants grantSet, result *mousa.QueryResult) error {
 	getProposals := store.propose
 	if getProposals == nil {
 		getProposals = func(ctx context.Context, q queryer, quoted []string, sources []mousa.SourceID, limit int) ([]proposal, *mousa.BM25Stats, error) {
@@ -337,12 +180,10 @@ func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mous
 		sources:         make(map[mousa.SourceID]mousa.Source),
 	}
 	candidates := make(map[mousa.SegmentID]*queryCandidate)
-	finishRetrieval := store.StartStage(mousa.StageRetrieval)
 	for i, text := range req.Texts {
 		quoted, err := mousa.PrepareLexicalTerms(text, false)
 		if err != nil {
-			finishRetrieval(err)
-			return nil, wrap(CodeInvalidQuery, "prepare lexical query", err)
+			return wrap(CodeInvalidQuery, "prepare lexical query", err)
 		}
 		branch := mousa.Branch{Kind: "lexical", Scoring: mousa.ScopedBM25, TermPolicy: "original", Text: i}
 		for _, term := range quoted {
@@ -351,8 +192,7 @@ func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mous
 		}
 		proposals, stats, err := getProposals(ctx, q, quoted, allowed, req.Limit)
 		if err != nil {
-			finishRetrieval(err)
-			return nil, err
+			return err
 		}
 		if stats != nil {
 			branch.Scoring = mousa.SharedBM25
@@ -364,31 +204,25 @@ func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mous
 		}
 		branch.Proposed = len(proposals)
 		if len(proposals) > req.Limit {
-			err := integrity("query proposals", "proposer exceeded the candidate limit")
-			finishRetrieval(err)
-			return nil, err
+			return integrity("query proposals", "proposer exceeded the candidate limit")
 		}
 		for _, proposed := range proposals {
 			row, exists := candidates[proposed.SegmentID]
 			if !exists {
+				var err error
 				row, err = reader.checkProposal(ctx, proposed.SegmentID, allowedSet, noteGrants)
 				switch {
 				case IsCode(err, CodeNotFound):
-					branch.DroppedUnknown++
 					continue
 				case err != nil:
-					finishRetrieval(err)
-					return nil, err
+					return err
 				case row == nil:
-					branch.DroppedNotAllowed++
 					continue
 				}
 				candidates[proposed.SegmentID] = row
 			}
 			if proposed.Sources != nil && !slices.Equal(proposed.Sources, row.candidate.SourceIDs) {
-				err := integrity("verify query scope", "proposal shard disagrees with canonical ancestry")
-				finishRetrieval(err)
-				return nil, err
+				return integrity("verify query scope", "proposal shard disagrees with canonical ancestry")
 			}
 			if proposed.ContentSHA256 != row.candidate.ContentSHA256 {
 				row.candidate.Rejected = []string{"content_mismatch"}
@@ -399,22 +233,18 @@ func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mous
 		}
 		retrieval.Branches = append(retrieval.Branches, branch)
 	}
-	finishRetrieval(nil)
 	rows := make([]mousa.Candidate, 0, len(candidates))
 	for _, row := range candidates {
 		rows = append(rows, row.candidate)
 	}
-	finishRank := store.StartStage(mousa.StageRank)
 	err := mousa.RankCandidates(rows, len(req.Texts))
 	if slots := mousa.AllTermsSlots(*retrieval); err == nil && slots != nil {
 		mousa.ApplyAllTermsFirst(rows, slots)
 		retrieval.Tier = mousa.AllTermsFirstV1
 	}
-	finishRank(err)
 	if err != nil {
-		return nil, wrap(CodeIntegrity, "rank candidates", err)
+		return wrap(CodeIntegrity, "rank candidates", err)
 	}
-	finishPack := store.StartStage(mousa.StagePack)
 	// Record snapshot exclusions without changing the ranked candidates.
 	supersession := []mousa.SupersessionEffect{}
 	var marked map[mousa.SegmentID][]mousa.SHA256
@@ -426,13 +256,12 @@ func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mous
 		if len(candidate.Rejected) != 0 {
 			continue
 		}
-		if req.Scope.Kind == "collection" {
+		if req.Scope.Collection != "" {
 			row := candidates[candidate.SegmentID]
 			if row.location.item == "" {
 				location, err := reader.queryPassageLocation(ctx, row)
 				if err != nil {
-					finishPack(err)
-					return nil, err
+					return err
 				}
 				row.location = location
 			}
@@ -443,10 +272,9 @@ func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mous
 		if len(candidate.SourceIDs) != 1 {
 			continue
 		}
-		effect, err := noteSupersessionEffect(ctx, q, candidate.SourceIDs[0], candidate.RepresentationID, candidate.SegmentID, trail.AsOf)
+		effect, err := noteSupersessionEffect(ctx, q, candidate.SourceIDs[0], candidate.RepresentationID, candidate.SegmentID)
 		if err != nil {
-			finishPack(err)
-			return nil, err
+			return err
 		}
 		if effect != nil {
 			supersession = append(supersession, *effect)
@@ -462,53 +290,48 @@ func (store *Store) retrieveForTrail(ctx context.Context, q queryer, trail *mous
 			return bytes.Compare(a.SegmentID[:], b.SegmentID[:])
 		})
 	}
-	trail.Supersession = supersession
 	var packSupersession []mousa.SupersessionEffect
 	if !req.IncludeSuperseded {
 		packSupersession = supersession
 	}
 	weights := mousa.ExtractWeights(retrieval.Branches)
-	packing, err := mousa.ApplyExtractV1(rows, req.Budget.Limit, packSupersession, func(i int) (bool, error) {
+	_, err = mousa.ApplyExtractV1(rows, req.Budget.Limit, packSupersession, func(i int) (bool, error) {
 		return wholeItem(ctx, reader.representation, rows[i])
 	}, func(i int, limit uint64) ([]mousa.ByteRange, error) {
 		return mousa.PickExtracts([]byte(candidates[rows[i].SegmentID].text), weights, limit), nil
 	})
 	if err != nil {
-		finishPack(err)
-		return nil, wrap(CodeIntegrity, "pack candidates", err)
+		return wrap(CodeIntegrity, "pack candidates", err)
 	}
-	trail.Candidates, trail.Packing, trail.Retrieval = rows, &packing, retrieval
-	trail.Abstention = mousa.DecideAbstention(*retrieval)
-	passages := []mousa.Passage{}
-	for i, candidate := range rows {
+	if abstention := mousa.DecideAbstention(*retrieval); abstention != nil {
+		result.NoMatch = abstention.Missing
+	}
+	for _, candidate := range rows {
 		if candidate.Packed == "none" {
 			continue
 		}
 		row := candidates[candidate.SegmentID]
 		passage, err := reader.queryPassage(ctx, row, noteGrants)
 		if err != nil {
-			finishPack(err)
-			return nil, err
+			return err
 		}
 		passage.Rank = candidate.Rank
 		if marked != nil && passage.Note != nil {
 			passage.Note.SupersededBy = marked[candidate.SegmentID]
 		}
 		if candidate.Packed == "full" {
-			passages = append(passages, passage)
+			result.Passages = append(result.Passages, passage)
 			continue
 		}
-		for j, extract := range candidate.Extracts {
+		for _, extract := range candidate.Extracts {
 			text := row.text[extract.Range.Start-candidate.Range.Start : extract.Range.End-candidate.Range.Start]
 			digest := mousa.SHA256(sha256.Sum256([]byte(text)))
-			rows[i].Extracts[j].SHA256 = digest
 			part := passage
 			part.Range, part.Extract, part.ContentSHA256, part.Text = extract.Range, true, digest, text
-			passages = append(passages, part)
+			result.Passages = append(result.Passages, part)
 		}
 	}
-	finishPack(nil)
-	return passages, nil
+	return nil
 }
 
 const noteSupersessionEffectSQL = `SELECT n.id, r.id, r.record_json, l.source_id, l.leaf_hash
@@ -518,7 +341,6 @@ const noteSupersessionEffectSQL = `SELECT n.id, r.id, r.record_json, l.source_id
 		JOIN notes r ON r.id = ns.replacement_id
 		LEFT JOIN log l ON l.kind = 'note' AND l.record_id = r.id
 		WHERE li.source_id = ? AND li.representation_id = ? AND li.active = 1
-			AND (l.seq IS NULL OR l.seq <= ?)
 		ORDER BY r.id`
 
 // noteSupersessionEffect checks whether one candidate segment's note was
@@ -526,8 +348,8 @@ const noteSupersessionEffectSQL = `SELECT n.id, r.id, r.record_json, l.source_id
 // but are trusted only after each canonical record and its log leaf confirm
 // the edge; a projection row that disagrees with the durable record fails
 // integrity. It returns nil for documents and unmodified notes.
-func noteSupersessionEffect(ctx context.Context, q queryer, sourceID mousa.SourceID, reprID mousa.RepresentationID, segmentID mousa.SegmentID, asOf uint64) (*mousa.SupersessionEffect, error) {
-	rows, err := q.QueryContext(ctx, noteSupersessionEffectSQL, sourceID[:], reprID[:], asOf)
+func noteSupersessionEffect(ctx context.Context, q queryer, sourceID mousa.SourceID, reprID mousa.RepresentationID, segmentID mousa.SegmentID) (*mousa.SupersessionEffect, error) {
+	rows, err := q.QueryContext(ctx, noteSupersessionEffectSQL, sourceID[:], reprID[:])
 	if err != nil {
 		return nil, classify("note supersession effect", err)
 	}
@@ -745,7 +567,7 @@ func (r lexicalEvidenceReader) queryPassage(ctx context.Context, row *queryCandi
 		return mousa.Passage{}, wrap(CodeIntegrity, "read query passage policy", err)
 	}
 	if passage.SegmentPolicy == mousa.TextSegmentNoteV1 {
-		passage.Note, err = queryNoteEvidence(ctx, r.q, id, location.item, noteGrants)
+		passage.Note, err = queryNoteEvidence(ctx, r.q, id, location.item)
 		if err != nil {
 			return mousa.Passage{}, err
 		}
@@ -771,68 +593,4 @@ func wholeItem(ctx context.Context, representation func(context.Context, mousa.R
 func localRevisionSuffix(digest mousa.SHA256) string {
 	// Local observation IDs use fmt's %x on SHA256's Stringer, not raw bytes.
 	return fmt.Sprintf("@%x", digest)
-}
-
-// stageQuery makes a query's trail, and a served query's outcome, durable in
-// the request stage before the answer is released. The source-head recheck
-// reads a fresh snapshot instead of holding the canonical writer, so a source
-// can still change before the trail is folded; the trail stays exact at its
-// as_of, and its leaf still follows that snapshot.
-func (store *Store) stageQuery(ctx context.Context, req mousa.TrailRequest, result mousa.QueryResult, admission *mousa.RequestAdmission) error {
-	if err := store.recheckSnapshotHeads(ctx, req, result); err != nil {
-		return err
-	}
-	data, err := mousa.EncodeTrail(result.Trail)
-	if err != nil {
-		return wrap(CodeIntegrity, "encode query trail", err)
-	}
-	rows := []stagedRow{{kind: queryTrailKind, recordID: result.Trail.ID[:], record: data}}
-	if admission != nil {
-		state, code := mousa.RequestTrailState(result.Trail)
-		outcome, err := json.Marshal(stagedOutcome{
-			RequestID: admission.RequestID, State: state, ErrorCode: code,
-			TrailID: result.Trail.ID, FinishedAtUsec: time.Now().UnixMicro(),
-		})
-		if err != nil {
-			return wrap(CodeInternal, "stage query outcome", err)
-		}
-		rows = append(rows, stagedRow{kind: mousa.LogKindRequestOutcome, recordID: requestRecordID(admission.RequestID), record: outcome})
-	}
-	return store.stageRows(ctx, rows...)
-}
-
-func (store *Store) recheckSnapshotHeads(ctx context.Context, req mousa.TrailRequest, result mousa.QueryResult) error {
-	tx, err := store.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return classify("recheck query snapshot", err)
-	}
-	defer tx.Rollback()
-	return checkSnapshotCurrent(ctx, tx, req, result)
-}
-
-// checkSnapshotCurrent reports errQueryHeadMoved when the scope's members or
-// any allowed source's head changed since the query snapshot.
-func checkSnapshotCurrent(ctx context.Context, q queryer, req mousa.TrailRequest, result mousa.QueryResult) error {
-	if req.Scope.Kind == "collection" {
-		current, err := collectionSources(ctx, q, req.Scope.Name)
-		if err != nil {
-			return err
-		}
-		if !slices.Equal(current, result.Trail.Request.Scope.Sources) {
-			return errQueryHeadMoved
-		}
-	}
-	for _, source := range result.Trail.Sources {
-		if source.Head == nil {
-			continue
-		}
-		head, err := sourceHeadAt(ctx, q, source.SourceID, math.MaxInt64)
-		if err != nil {
-			return err
-		}
-		if head != *source.Head {
-			return errQueryHeadMoved
-		}
-	}
-	return nil
 }

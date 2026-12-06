@@ -531,63 +531,27 @@ func (store *Store) LocalSourceCounts(ctx context.Context, sourceID mousa.Source
 	return active, observations, nil
 }
 
-// ApplyRequestDocument applies one document item under a served request
-// admission. Verified access and document-kind checks run inside the write
-// transaction; the callback's action names which evidence the outcome binds:
-// a revision change binds the item-change leaf, a pure move the path-move
-// leaf written after the admission's snapshot, and every other action is a
-// no-op. An outcome write error rolls the item change back with it.
-// The result reports whether the request committed evidence.
-func (store *Store) ApplyRequestDocument(ctx context.Context, admission mousa.RequestAdmission, source mousa.SourceID, item string, path *string, apply func(*Store) (string, error)) (bool, error) {
-	committed := false
-	err := store.writeImmediateAttempts(ctx, "apply request document", syncWriteAttempts, func(conn *sql.Conn) error {
-		var tail uint64
-		if err := conn.QueryRowContext(ctx, logIndexSQL).Scan(&tail); err != nil {
-			return classify("apply request document", err)
-		}
+func (store *Store) ApplyServedDocument(ctx context.Context, principal string, source mousa.SourceID, item string, path *string, apply func(*Store) error) error {
+	return store.writeImmediateAttempts(ctx, "apply served document", syncWriteAttempts, func(conn *sql.Conn) error {
 		scoped := *store
 		scoped.writeConn = conn
-		finishAccess := store.StartStage(mousa.StageAccess)
-		grants, accessErr := writableSourceGrants(ctx, conn, admission.Principal, source)
-		if accessErr == nil {
-			accessErr = requireAllowedSource(ctx, conn, source)
-		}
-		if accessErr == nil {
-			accessErr = requireDocumentSource(ctx, conn, source)
-		}
-		if accessErr == nil && len(grants.Write[source]) != 0 {
-			accessErr = checkDocumentWritePaths(ctx, conn, grants.Write, source, item, path)
-		}
-		finishAccess(accessErr)
-		if accessErr != nil {
-			return accessErr
-		}
-		finishIngest := store.StartStage(mousa.StageIngest)
-		action, err := apply(&scoped)
-		finishIngest(err)
+		grants, err := writableSourceGrants(ctx, conn, principal, source)
 		if err != nil {
 			return err
 		}
-		switch action {
-		case "added", "updated", "restored", "deleted":
-			change, err := itemChangeAfter(ctx, conn, tail, source, item)
-			if err != nil {
-				return err
-			}
-			committed = true
-			return finishRequest(ctx, conn, admission, mousa.RequestStateCommitted, "", mousa.RequestEvidence{ItemChangeID: &change.ID})
-		case "moved":
-			_, moveID, err := pathMoveAfter(ctx, conn, tail, source, item)
-			if err != nil {
-				return err
-			}
-			committed = true
-			return finishRequest(ctx, conn, admission, mousa.RequestStateCommitted, "", mousa.RequestEvidence{PathMoveID: &moveID})
-		default:
-			return finishRequest(ctx, conn, admission, mousa.RequestStateNoOp, "", mousa.RequestEvidence{})
+		if err := requireAllowedSource(ctx, conn, source); err != nil {
+			return err
 		}
+		if err := requireDocumentSource(ctx, conn, source); err != nil {
+			return err
+		}
+		if len(grants.Write[source]) != 0 {
+			if err := checkDocumentWritePaths(ctx, conn, grants.Write, source, item, path); err != nil {
+				return err
+			}
+		}
+		return apply(&scoped)
 	})
-	return committed, err
 }
 
 func checkDocumentWritePaths(ctx context.Context, q queryer, grants grantSet, source mousa.SourceID, item string, path *string) error {
@@ -607,44 +571,4 @@ func checkDocumentWritePaths(ctx context.Context, q queryer, grants grantSet, so
 		return deniedWritePath()
 	}
 	return nil
-}
-
-// itemChangeAfter verifies the item-change leaves appended after a sequence
-// and returns the single one covering this source and item.
-func itemChangeAfter(ctx context.Context, conn *sql.Conn, after uint64, source mousa.SourceID, itemID string) (mousa.ItemChange, error) {
-	rows, err := conn.QueryContext(ctx, logRecordSQL+` WHERE l.kind = 'item_change' AND l.seq > ? ORDER BY l.seq`, after)
-	if err != nil {
-		return mousa.ItemChange{}, classify("read item change evidence", err)
-	}
-	defer rows.Close()
-	var found *mousa.ItemChange
-	for rows.Next() {
-		var seq int64
-		var kind string
-		var recordID, leafSource, leaf, record, recordSource []byte
-		if err := rows.Scan(&seq, &kind, &recordID, &leafSource, &leaf, &record, &recordSource); err != nil {
-			return mousa.ItemChange{}, classify("read item change evidence", err)
-		}
-		if err := checkLeaf(kind, leafSource, leaf, record, recordSource); err != nil {
-			return mousa.ItemChange{}, wrap(CodeIntegrity, "read item change evidence", err)
-		}
-		change, err := readItemChange(uint64(seq), recordID, leafSource, record)
-		if err != nil {
-			return mousa.ItemChange{}, err
-		}
-		if change.SourceID != source || change.ItemID != itemID {
-			continue
-		}
-		if found != nil {
-			return mousa.ItemChange{}, integrity("read item change evidence", "document operation wrote more than one change for its item")
-		}
-		found = &change
-	}
-	if err := rows.Err(); err != nil {
-		return mousa.ItemChange{}, classify("read item change evidence", err)
-	}
-	if found == nil {
-		return mousa.ItemChange{}, integrity("read item change evidence", "document operation produced no item change")
-	}
-	return *found, nil
 }

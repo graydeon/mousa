@@ -6,23 +6,15 @@ import (
 	"slices"
 )
 
-// NoteStale describes a citation that cannot support a fresh note.
-type NoteStale struct {
-	TrailID   SourceTrailID `json:"trail_id"`
-	SegmentID *SegmentID    `json:"segment_id,omitempty"`
-	Reason    string        `json:"reason"`
-}
-
 type NoteEvidence struct {
-	ID            SHA256         `json:"id"`
-	Author        string         `json:"author"`
-	CreatedAtUsec int64          `json:"created_at_usec"`
-	DerivedFrom   []NoteCitation `json:"derived_from"`
-	Origin        string         `json:"origin"`
-	OriginSystem  string         `json:"origin_system,omitempty"`
-	OriginID      string         `json:"origin_id,omitempty"`
-	Stale         []NoteStale    `json:"stale"`
-	SupersededBy  []SHA256       `json:"superseded_by,omitempty"`
+	ID            SHA256   `json:"id"`
+	Author        string   `json:"author"`
+	CreatedAtUsec int64    `json:"created_at_usec"`
+	Citations     []string `json:"citations,omitempty"`
+	Origin        string   `json:"origin"`
+	OriginSystem  string   `json:"origin_system,omitempty"`
+	OriginID      string   `json:"origin_id,omitempty"`
+	SupersededBy  []SHA256 `json:"superseded_by,omitempty"`
 }
 
 // NoteSchema is the canonical schema/version of a locally written durable note.
@@ -155,7 +147,7 @@ func (note Note) Validate() error {
 	if note.DerivedFrom == nil {
 		return newValidationError("derived_from", ValidationCodeInvalidValue, "must not be null", nil)
 	}
-	if err := validateNoteCitations(note.DerivedFrom, true); err != nil {
+	if err := validateNoteCitations(note.DerivedFrom); err != nil {
 		return err
 	}
 	expectedItemID := NoteItemID(note.ContentSHA256)
@@ -197,15 +189,12 @@ func (note Note) Validate() error {
 	return nil
 }
 
-// validateNoteCitations rejects malformed, duplicated, or ambiguous lineage.
-// Stored citations must name at least one segment; input citations may leave
-// the list empty to mean every selected segment of the trail.
-func validateNoteCitations(citations []NoteCitation, stored bool) error {
+// validateNoteCitations rejects malformed, duplicated, or ambiguous legacy
+// lineage. Stored citations must name at least one segment.
+func validateNoteCitations(citations []NoteCitation) error {
 	trails := make(map[SourceTrailID]bool, len(citations))
 	for _, citation := range citations {
 		field := "derived_from"
-		// Citations are (trail, segment) pairs: a segment may repeat across
-		// distinct trails, but never inside one citation.
 		segments := make(map[SegmentID]bool)
 		if citation.TrailID == (SourceTrailID{}) {
 			return newValidationError(field, ValidationCodeInvalidValue, "citation trail_id must not be zero", nil)
@@ -214,7 +203,7 @@ func validateNoteCitations(citations []NoteCitation, stored bool) error {
 			return newValidationError(field, ValidationCodeInvalidValue, "citation repeats a trail", nil)
 		}
 		trails[citation.TrailID] = true
-		if stored && len(citation.SegmentIDs) == 0 {
+		if len(citation.SegmentIDs) == 0 {
 			return newValidationError(field, ValidationCodeInvalidValue, "a stored citation must list its segments", nil)
 		}
 		for _, segment := range citation.SegmentIDs {
@@ -255,23 +244,4 @@ func DecodeNote(data []byte) (Note, error) {
 		return Note{}, err
 	}
 	return note, nil
-}
-
-// DecodeNoteCitations parses a derived_from array from an untrusted caller.
-// Each object may carry an empty segment_ids list to mean the whole trail.
-func DecodeNoteCitations(data []byte) ([]NoteCitation, error) {
-	if err := rejectDuplicateJSONKeys(data); err != nil {
-		return nil, err
-	}
-	var citations []NoteCitation
-	if err := decodeJSONContract(data, &citations); err != nil {
-		return nil, err
-	}
-	if citations == nil {
-		citations = []NoteCitation{}
-	}
-	if err := validateNoteCitations(citations, false); err != nil {
-		return nil, err
-	}
-	return citations, nil
 }

@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/graydeon/mousa/internal/mousa"
@@ -26,7 +26,7 @@ func rememberCommand(ctx context.Context, storePath string, client *nativeClient
 	sourceID := flags.String("source", "", "external source ID for the note (required)")
 	path := flags.String("path", "", "location path for a new note; keeps the current path on a repeat")
 	var fromArgs []string
-	flags.Func("from", "cited query trail as TRAIL or TRAIL:SEG,SEG; repeatable", func(value string) error {
+	flags.Func("from", "cited item ID; repeatable", func(value string) error {
 		fromArgs = append(fromArgs, value)
 		return nil
 	})
@@ -71,14 +71,7 @@ func rememberCommand(ctx context.Context, storePath string, client *nativeClient
 	if err != nil {
 		return err
 	}
-	citations := make([]mousa.NoteCitation, 0, len(fromArgs))
-	for _, value := range fromArgs {
-		citation, err := parseNoteCitation(value)
-		if err != nil {
-			return usageError{err.Error()}
-		}
-		citations = append(citations, citation)
-	}
+	citations := slices.Clone(fromArgs)
 	supersedes := make([]mousa.SHA256, 0, len(supersedeArgs))
 	for _, value := range supersedeArgs {
 		id, err := mousa.ParseSHA256(value)
@@ -107,7 +100,7 @@ func rememberCommand(ctx context.Context, storePath string, client *nativeClient
 	}
 	defer store.Close()
 	store = store.WithActivity(directActivity(commandWhy(flags)))
-	note, err := rememberNote(ctx, store, source, accessActor, text, citations, supersedes, nil, notePath)
+	note, err := rememberNote(ctx, store, source, accessActor, text, citations, supersedes, notePath)
 	if err != nil {
 		return err
 	}
@@ -118,36 +111,11 @@ func rememberCommand(ctx context.Context, storePath string, client *nativeClient
 // note's exact bytes are ingested as one internal note-policy item inside the
 // same transaction as the canonical record and its log leaf. An explicit path
 // locates a new note; a repeat keeps the stored one.
-func rememberNote(ctx context.Context, store *sqlite.Store, source mousa.Source, author string, text []byte, citations []mousa.NoteCitation, supersedes []mousa.SHA256, permittedSources map[mousa.SourceID]bool, path *string) (mousa.Note, error) {
-	return store.Remember(ctx, source.ID, author, text, citations, supersedes, permittedSources, func(scoped *sqlite.Store, itemID string, createdAtUsec int64) error {
+func rememberNote(ctx context.Context, store *sqlite.Store, source mousa.Source, author string, text []byte, citations []string, supersedes []mousa.SHA256, path *string) (sqlite.RememberedNote, error) {
+	return store.Remember(ctx, source.ID, author, text, citations, supersedes, func(scoped *sqlite.Store, itemID string, createdAtUsec int64) error {
 		_, err := applyItem(ctx, scoped, source, itemInput{ID: itemID, Content: text, Captured: createdAtUsec, Path: path}, mousa.TextSegmentNoteV1)
 		return err
 	})
-}
-
-// parseNoteCitation parses TRAIL or TRAIL:SEG,SEG into typed IDs. An omitted
-// segment list cites every segment the trail selected.
-func parseNoteCitation(value string) (mousa.NoteCitation, error) {
-	trailPart, segmentsPart, hasSegments := strings.Cut(value, ":")
-	trailID, err := mousa.ParseSourceTrailID(trailPart)
-	if err != nil {
-		return mousa.NoteCitation{}, fmt.Errorf("--from trail ID is not lowercase hexadecimal: %w", err)
-	}
-	citation := mousa.NoteCitation{TrailID: trailID}
-	if !hasSegments {
-		return citation, nil
-	}
-	if segmentsPart == "" {
-		return mousa.NoteCitation{}, errors.New("--from segment list after ':' must not be empty")
-	}
-	for raw := range strings.SplitSeq(segmentsPart, ",") {
-		id, err := mousa.ParseSegmentID(raw)
-		if err != nil {
-			return mousa.NoteCitation{}, fmt.Errorf("--from segment ID is not lowercase hexadecimal: %w", err)
-		}
-		citation.SegmentIDs = append(citation.SegmentIDs, id)
-	}
-	return citation, nil
 }
 
 // notesCommand exports or imports the notes of one source. Export writes one
