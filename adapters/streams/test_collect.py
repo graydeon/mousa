@@ -107,6 +107,25 @@ class TestCollect(unittest.TestCase):
         self.assertEqual(self.collect("containers").returncode, 0)
         self.assertEqual(self.logs("containers"), "one entry\ntwo entry\n")
 
+    def test_proxmox_guest_listing_failure_holds_cursor(self):
+        ssh = self.dir / "ssh"
+        ssh.write_text('#!/bin/sh\nshift 5\nexec sh -c "$1"\n')
+        ssh.chmod(0o755)
+        pct = self.dir / "pct"
+        pct.write_text("#!/bin/sh\nexit 1\n")
+        pct.chmod(0o755)
+        helper = COLLECT.parent / "bin/pve-guests"
+        self.write(f"guests 1s 'PATH={self.dir}:$PATH {helper} host'\n")
+        folder = self.root / "guests"
+        folder.mkdir(parents=True)
+        (folder / "cursor").write_text("50\n")
+
+        result = self.collect("guests")
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((folder / "cursor").read_text(), "50\n")
+        self.assertEqual(self.logs("guests"), "")
+
     def test_source_cursor_is_saved_and_passed_back(self):
         self.write("j 1s 'echo \"after=$CURSOR\"; echo \"-- cursor: s=1;i=$((${#CURSOR} + 1))\"'\n")
         self.collect("j")
@@ -309,6 +328,22 @@ class TestCollect(unittest.TestCase):
         (folder / "cursor").write_text("1\n")
         self.assertEqual(self.collect("f").returncode, 0)
         self.assertEqual(self.logs("f"), "replacement\nappended\n")
+
+    def test_file_tail_path_with_spaces_and_quote_local_and_remote(self):
+        ssh = self.dir / "ssh"
+        ssh.write_text('#!/bin/sh\nshift 5\nexec sh -c "$1"\n')
+        ssh.chmod(0o755)
+        path = self.dir / "worker's access.log"
+        path.write_text("entry\n")
+        helper = COLLECT.parent / "bin/file-tail"
+        self.write(f'local 1s "{helper} - \\"{path}\\""\n'
+                   f'remote 1s "PATH={self.dir}:$PATH {helper} host \\"{path}\\""\n')
+
+        result = self.collect("local", "remote")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.logs("local"), "entry\n")
+        self.assertEqual(self.logs("remote"), "entry\n")
 
     def test_file_tail_one_mib_line_keeps_raw_exact(self):
         path = self.dir / "large.log"

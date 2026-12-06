@@ -5,8 +5,9 @@ host=$1 path=$2; shift 2
 file_id=${CURSOR%:*} off=${CURSOR##*:}
 case $file_id in *[!0-9:]*) exit 1;; esac
 case $off in *[!0-9]*) exit 1;; esac
-script="set -e; exec 3< $path; meta=\$(stat -L -c \"%d %i %s\" /proc/self/fd/3); set -- \$meta; off=${off:-0};
+script="set -e; exec 3< \"\$1\"; meta=\$(stat -L -c \"%d %i %s\" /proc/self/fd/3); set -- \$meta; off=${off:-0};
 if { [ \"\$1:\$2\" != \"$file_id\" ] && [ \"\$2\" != \"$file_id\" ]; } || [ \"\$3\" -lt \$off ]; then off=0; fi;
 dd iflag=skip_bytes,count_bytes skip=\$off count=\$((\$3 - off)) status=none <&3; size=\$(stat -L -c %s /proc/self/fd/3); [ \"\$size\" -ge \"\$3\" ] || exit 1; echo; echo \"-- cursor-bytes: \$1:\$2:\$3\""
-if [ "$host" = - ]; then exec "$@" sh -c "$(printf %s "$script")"; fi
-exec ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$* sh -c '$script'"
+if [ "$host" = - ]; then exec "$@" sh -c "$script" sh "$path"; fi
+quoted_path=$(printf %s "$path" | sed "s/'/'\"'\"'/g")
+exec ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$* sh -c '$script' sh '$quoted_path'"
