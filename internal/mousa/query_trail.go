@@ -92,7 +92,9 @@ func (request QueryRequest) Validate() error {
 }
 
 type Passage struct {
-	ActivatedAtUsec      int64            `json:"activated_at_usec,omitzero"`
+	ActivatedAtUsec int64 `json:"activated_at_usec,omitzero"`
+	// OriginAtUsec is the time the source reported for imported memory.
+	OriginAtUsec         int64            `json:"origin_at_usec,omitzero"`
 	SourceID             SourceID         `json:"source_id"`
 	Item                 string           `json:"item"`
 	SegmentID            SegmentID        `json:"segment_id"`

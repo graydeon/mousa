@@ -231,3 +231,27 @@ func TestVerifyDocumentActivationEvidence(t *testing.T) {
 		t.Fatalf("verify --log accepted a changed canonical activation time: %q", stderr)
 	}
 }
+
+// TestImportedDocumentDateIsOriginTime: a document synced as imported memory
+// shows the time its source reported, not the sync date.
+func TestImportedDocumentDateIsOriginTime(t *testing.T) {
+	run, _ := setup(t)
+	record := `{"text":"Walruses remember the old harbor.","time":1000000000000000,"author":"example-adapter","origin_system":"markdown","origin_id":"notes/harbor.md"}` + "\n"
+	run.runInput(record, false, "sync", "--source", "memory")
+	run.runInput(`{"id":"plain","text":"Walruses visit the new harbor."}`+"\n", false, "sync", "--source", "memory")
+	_, out := run.run(false, "query", "--source", "memory", "walruses")
+	want := map[string]string{
+		"Walruses remember the old harbor.": time.UnixMicro(1000000000000000).Local().Format(time.DateOnly),
+		"Walruses visit the new harbor.":    time.Now().Local().Format(time.DateOnly),
+	}
+	passages := out["passages"].([]any)
+	if len(passages) != 2 {
+		t.Fatalf("passages: %v", out)
+	}
+	for _, raw := range passages {
+		passage := raw.(map[string]any)
+		if passage["date"] != want[passage["text"].(string)] {
+			t.Fatalf("passage %v, want date %s", passage, want[passage["text"].(string)])
+		}
+	}
+}

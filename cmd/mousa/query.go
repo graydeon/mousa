@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
@@ -203,8 +204,9 @@ func emitCompactQuery(result mousa.QueryResult) error {
 			compact.Citations = note.Citations
 		case passage.SegmentPolicy == mousa.TextSegmentFixedV1 || passage.SegmentPolicy == mousa.TextSegmentPassageV1:
 			compact.Kind = "document"
-			if passage.ActivatedAtUsec != 0 {
-				compact.Date = time.UnixMicro(passage.ActivatedAtUsec).Local().Format(time.DateOnly)
+			// Imported memory keeps the time its source reported.
+			if at := cmp.Or(passage.OriginAtUsec, passage.ActivatedAtUsec); at != 0 {
+				compact.Date = time.UnixMicro(at).Local().Format(time.DateOnly)
 			}
 		}
 		reply.Passages = append(reply.Passages, compact)

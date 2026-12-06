@@ -436,6 +436,14 @@ func (r lexicalEvidenceReader) queryPassage(ctx context.Context, row *queryCandi
 		if err != nil {
 			return mousa.Passage{}, err
 		}
+		item, err := getLocalItem(ctx, r.q, id, location.item)
+		if err != nil {
+			return mousa.Passage{}, err
+		}
+		passage.OriginAtUsec, err = legacyItemOrigin(ctx, r.q, item.Artifact.ObservationID)
+		if err != nil && !IsCode(err, CodeNotFound) {
+			return mousa.Passage{}, err
+		}
 	}
 	return passage, nil
 }
