@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+import gzip
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+COLLECT = Path(__file__).resolve().parent / "collect.py"
+
+
+class TestCollect(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.dir = Path(temporary.name)
+        self.config = self.dir / "streams"
+        self.root = self.dir / "data"
+
+    def collect(self, *args):
+        return subprocess.run(
+            [sys.executable, str(COLLECT), "--config", str(self.config), "--root", str(self.root), *args],
+            capture_output=True, text=True)
+
+    def write(self, text):
+        self.config.write_text(text)
+
+    def logs(self, name):
+        return "".join(p.read_text() for p in sorted((self.root / name).glob("*.log")))
+
+    def test_window_advances_without_gaps_or_repeats(self):
+        self.write("w 1s 'echo $SINCE $UNTIL'\n")
+        self.assertEqual(self.collect("w").returncode, 0)
+        self.root.joinpath("w/cursor").write_text("100\n")  # pretend the last run ended at 100
+        self.assertEqual(self.collect().returncode, 0)
+        lines = self.logs("w").split("\n")
+        since, until = map(int, lines[1].split())
+        self.assertEqual(since, 100)
+        self.assertEqual(int(self.root.joinpath("w/cursor").read_text()), until)
+        self.assertIn(" w ok ", self.root.joinpath("runs.log").read_text())
+
+    def test_failure_writes_nothing_and_retries_same_window(self):
+        flag = self.dir / "fail"
+        flag.touch()
+        self.write(f"f 1s 'echo partial $SINCE; test ! -e {flag}'\n")
+        self.collect("f")  # first run has no cursor: seeds one only on success
+        self.assertFalse(self.root.joinpath("f/cursor").exists())
+        self.assertEqual(self.logs("f"), "")
+        self.assertIn(" f fail ", self.root.joinpath("runs.log").read_text())
+        self.root.joinpath("f/cursor").write_text("50\n")
+        self.assertEqual(self.collect().returncode, 1)
+        self.assertEqual(self.root.joinpath("f/cursor").read_text(), "50\n")
+        flag.unlink()
+        self.assertEqual(self.collect().returncode, 0)
+        self.assertEqual(self.logs("f"), "partial 50\n")
+
+    def test_source_cursor_is_saved_and_passed_back(self):
+        self.write("j 1s 'echo \"after=$CURSOR\"; echo \"-- cursor: s=1;i=$((${#CURSOR} + 1))\"'\n")
+        self.collect("j")
+        time.sleep(1.1)  # windows are whole seconds
+        self.collect("j")
+        self.assertEqual(self.logs("j"), "after=\nafter=s=1;i=1\n")
+        self.assertEqual(self.root.joinpath("j/source-cursor").read_text(), "s=1;i=8\n")
+        raw = gzip.decompress(next(self.root.glob("j/*.raw.gz")).read_bytes())
+        self.assertNotIn(b"-- cursor:", raw)
+
+    def test_raw_kept_text_filtered_and_scrubbed(self):
+        self.write("t 1s 'printf \"a token=hunter2hunter2\\nb\\n\"' 'tr a-z A-Z'\n")
+        self.assertEqual(self.collect("t").returncode, 0)
+        raw = gzip.decompress(next(self.root.glob("t/*.raw.gz")).read_bytes())
+        self.assertEqual(raw, b"a token=hunter2hunter2\nb\n")
+        text = self.logs("t")
+        self.assertNotIn("HUNTER2", text)
+        self.assertIn("REDACTED", text)
+        self.assertTrue(text.endswith("B\n"))
+
+    def test_ask_stream_runs_only_on_request_into_its_own_file(self):
+        self.write("a ask 'echo $SINCE-$UNTIL'\n")
+        self.assertEqual(self.collect().returncode, 0)
+        self.assertFalse(self.root.joinpath("a/cursor").exists())
+        self.assertEqual(self.collect("a", "--since", "2026-01-01", "--until", "1767229260").returncode, 0)
+        self.assertEqual(self.collect("a", "--since", "2026-01-01", "--until", "1767229260").returncode, 0)
+        file = self.root / "a/20260101T000000Z-20260101T010100Z.log"
+        self.assertEqual(file.read_text(), "1767225600-1767229260\n")
+        self.assertFalse(self.root.joinpath("a/cursor").exists())
+        self.assertIn("a ask - 1 ", self.root.joinpath("CATALOG").read_text())
+
+    def test_not_due_stream_is_skipped(self):
+        self.write("s 1h 'echo x'\n")
+        self.collect()
+        self.collect()
+        self.assertEqual(self.logs("s"), "x\n")
+
+    def test_bad_config_is_refused(self):
+        for line in ("x 5m\n", "X 5m 'echo'\n", "x 0m 'echo'\n", "x 5 'echo'\n", "x 1m a\nx 1m b\n"):
+            self.write(line)
+            self.assertEqual(self.collect().returncode, 2, line)
+
+
+if __name__ == "__main__":
+    unittest.main()
