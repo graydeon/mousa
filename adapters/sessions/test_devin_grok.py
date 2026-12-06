@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -325,6 +326,108 @@ class GrokReaderTests(unittest.TestCase):
             )
             self.assertEqual(0, writer_summary(second)["written"])
             self.assertEqual(1, writer_summary(second)["unchanged"])
+
+
+    def test_compacted_updates_preserve_legacy_and_append_only_ids(self):
+        def update(kind, text=None, content_type="text"):
+            content = {"type": content_type}
+            if text is not None:
+                content["text"] = text
+            return {"method": "session/update", "params": {"update": {"sessionUpdate": kind, "content": content}}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "grok"
+            repeat = "repeat question"
+            rows = [
+                {"type": "system", "content": "injected context"},
+                {"type": "user", "content": [{"type": "text", "text": "old unavailable user"}]},
+                {"type": "user", "content": [{"type": "text", "text": repeat}]},
+                {"type": "assistant", "content": "old unavailable prose"},
+                {"type": "assistant", "content": "overlap answer"},
+            ]
+            chat = write_grok_fixture(root, rows=rows)
+            tree = Path(tmp) / "tree"
+
+            run_writer("grok.py", root, tree, "grok-build")
+            output = tree / "grok-build" / "2026-11" / "sessions" / "project%2Fname" / "session.md"
+            text = output.read_text(encoding="utf-8")
+            self.assertIn(" user L3", text)
+            output.write_text(text.replace(" assistant L4", " assistant R4", 1), encoding="utf-8")
+
+            write_jsonl(chat, [
+                {"type": "system", "content": "compacted synthetic row"},
+                {"type": "assistant", "content": "physically shifted row"},
+            ])
+            checkpoints = chat.parent / "compaction_checkpoints"
+            checkpoints.mkdir()
+            write_json(checkpoints / "checkpoint.json", {})
+            updates_path = chat.with_name("updates.jsonl")
+            updates = [
+                {"method": "session/init", "params": {}},
+                update("user_message_chunk", repeat),
+                update("agent_message_chunk", "overlap answer"),
+                update("agent_message_chunk", repeat),
+                update("user_message_chunk", repeat),
+                update("agent_thought_chunk", "hidden thought"),
+                update("user_message_chunk", content_type="image"),
+                update("agent_message_chunk", "fresh compacted reply"),
+            ]
+            write_jsonl(updates_path, updates)
+
+            reader, first = run_writer("grok.py", root, tree, "grok-build")
+            records = [json.loads(line) for line in reader.stdout.decode().splitlines()]
+            self.assertIn("sessions/project%2Fname/session/U2", [record["origin_id"] for record in records])
+            text = output.read_text(encoding="utf-8")
+            self.assertIn(f"raw: {root}/project%2Fname/session/chat_history.jsonl\n", text)
+            self.assertIn(f"raw updates: {root}/project%2Fname/session/updates.jsonl\n", text)
+            self.assertIn("trace: U<n> is physical line n in updates.jsonl.\n", text)
+            self.assertIn("old L<n>, R<n> and C<n>T<n> IDs refer to historical chat rows or segments", text)
+            self.assertIn(" user L2\n\nold unavailable user\n", text)
+            self.assertIn(" assistant R4\n\nold unavailable prose\n", text)
+            self.assertEqual(1, text.count("overlap answer"))
+            self.assertNotIn(" user U2\n", text)
+            self.assertNotIn(" assistant U3\n", text)
+            user_repeat = re.findall(r"^## \S+ user (\S+)\n\nrepeat question\n", text, re.MULTILINE)
+            assistant_repeat = re.findall(r"^## \S+ assistant (\S+)\n\nrepeat question\n", text, re.MULTILINE)
+            self.assertEqual(["L3", "U5"], user_repeat)
+            self.assertEqual(["U4"], assistant_repeat)
+            self.assertIn(" assistant U8\n\nfresh compacted reply\n", text)
+            self.assertEqual(1, writer_summary(first)["written"])
+
+            second = subprocess.run(
+                [sys.executable, str(WRITER), str(tree), "--raw", f"grok-build={root}"],
+                input=reader.stdout,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual(0, writer_summary(second)["written"])
+            self.assertEqual(1, writer_summary(second)["unchanged"])
+
+            with updates_path.open("a", encoding="utf-8") as out:
+                out.write(json.dumps(update("agent_message_chunk", "after second rewrite"), separators=(",", ":")) + "\n")
+            write_jsonl(chat, [
+                {"type": "system", "content": "second physically rewritten chat"},
+                {"type": "assistant", "content": "different physical rows"},
+            ])
+            reader, third = run_writer("grok.py", root, tree, "grok-build")
+            text = output.read_text(encoding="utf-8")
+            for heading in ("user L2", "user L3", "assistant R4", "assistant L5",
+                            "assistant U4", "user U5", "assistant U8", "assistant U9"):
+                self.assertIn(heading, text)
+            self.assertIn("after second rewrite", text)
+            self.assertEqual(1, writer_summary(third)["written"])
+
+            updates_path.write_text("".join(updates_path.read_text(encoding="utf-8").splitlines(keepends=True)[:-1]),
+                                    encoding="utf-8")
+            shrunk_reader = run_reader("grok.py", root)
+            shrunk = subprocess.run(
+                [sys.executable, str(WRITER), str(tree), "--raw", f"grok-build={root}"],
+                input=shrunk_reader.stdout,
+                capture_output=True,
+            )
+            self.assertEqual(1, shrunk.returncode)
+            self.assertIn("kept ", shrunk.stderr.decode())
+            self.assertIn(" assistant U9\n\nafter second rewrite\n", output.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

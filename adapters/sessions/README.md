@@ -93,6 +93,8 @@ Grok Build copies only plain visible text from user and assistant rows; system, 
 
 Grok Build headings point to physical lines; a source rewrite or rewind can change what those line numbers refer to.
 
+When Grok compaction checkpoints appear, the reader uses visible chunks in the sibling append-only `updates.jsonl` and marks them `U<physical line>`. The Markdown writer keeps pre-compaction `L`, `R` and `C...T...` headings already in the tree because compaction may rewrite or remove the chat rows they named; exact overlapping update chunks are not duplicated, while new `U` turns remain traceable to `updates.jsonl`.
+
 Keep the author rule fixed once a store holds these items: Mousa treats the same text with a different author as a conflict.
 
 ## Find the raw line

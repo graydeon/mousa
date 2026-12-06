@@ -63,11 +63,57 @@ def user_text(content):
     return "\n\n".join(parts)
 
 
+def update_records(path, relative, file_id, time, counts):
+    """JSON lines for one compacted Grok session update log."""
+    try:
+        updates = path.open("rb")
+    except OSError as error:
+        malformed(counts, relative, error)
+        return
+    with updates:
+        for number, raw in enumerate(updates, 1):
+            if not raw.strip():
+                continue
+            try:
+                row = json.loads(raw)
+                if row["method"] != "session/update":
+                    continue
+                params = row["params"]
+                update = params["update"]
+                kind = update["sessionUpdate"]
+                if kind not in ("user_message_chunk", "agent_message_chunk"):
+                    continue
+                if update["content"]["type"] != "text":
+                    continue
+                text = update["content"]["text"]
+                if not isinstance(text, str):
+                    raise TypeError("text block is not text")
+                if kind == "user_message_chunk":
+                    text = user_text([update["content"]])
+                    author = "user"
+                else:
+                    text = text.strip()
+                    author = "assistant"
+                if not text:
+                    continue
+            except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError) as error:
+                malformed(counts, f"{relative}:{number}", error)
+                continue
+            origin_id = f"{file_id}/U{number}"
+            yield record_line(text, ORIGIN_SYSTEM, origin_id, origin_id, time, author, counts)
+
+
 def records(path, root, counts):
     """JSON lines for one Grok chat history. Bad rows are reported and skipped."""
     relative = path.relative_to(root).as_posix()
     file_id = "sessions/" + path.parent.relative_to(root).as_posix()
     time = session_time(path, counts)
+    updates = path.with_name("updates.jsonl")
+    checkpoints = path.parent / "compaction_checkpoints"
+    if (not updates.is_symlink() and updates.is_file() and not checkpoints.is_symlink()
+            and any(checkpoints.glob("*.json"))):
+        yield from update_records(updates, updates.relative_to(root).as_posix(), file_id, time, counts)
+        return
     try:
         session = path.open("rb")
     except OSError as error:

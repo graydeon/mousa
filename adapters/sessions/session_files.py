@@ -33,11 +33,16 @@ import os
 import re
 import sys
 import tempfile
+from collections import Counter
 
 PART_BYTES = 900_000
 HEADING = re.compile(rb"^## \d{4}-\d\d-\d\dT\d\d:\d\dZ .* (\S+)$", re.MULTILINE)
 # A text line that starts like a turn heading gets one leading space, so only real headings match.
 HEADING_IN_TEXT = re.compile(r"^(?=## \d{4}-\d\d-\d\dT\d\d:\d\dZ )", re.MULTILINE | re.ASCII)
+GROK_LEGACY_TURN = re.compile(
+    r"^## (\d{4}-\d\d-\d\dT\d\d:\d\dZ) (.*?) (L\d+|R\d+|C\d+T\d+)\n\n(.*?)(?=^## \d{4}-\d\d-\d\dT\d\d:\d\dZ |\Z)",
+    re.MULTILINE | re.DOTALL,
+)
 TRACE = "trace: grep -n -m1 '<line id from a turn heading>' <raw file>\n"
 
 
@@ -84,8 +89,13 @@ def source_header(system, file_id, line_id, raw_templates):
                 "trace: For heading S<n>, find n in steps[].step_id.\n")
     if system == "grok-build":
         root = os.path.abspath(raw_templates.get(system) or os.path.expanduser("~/.grok/sessions"))
-        return (f"raw: {root}/{rest}/chat_history.jsonl\n"
-                "trace: L<n> is physical line n; use sed -n '<n>p'.\n"
+        header = (f"raw: {root}/{rest}/chat_history.jsonl\n"
+                  "trace: L<n> is physical line n; use sed -n '<n>p'.\n")
+        if line_id.startswith("U"):
+            header += (f"raw updates: {root}/{rest}/updates.jsonl\n"
+                       "trace: U<n> is physical line n in updates.jsonl.\n"
+                       "trace: After compaction, old L<n>, R<n> and C<n>T<n> IDs refer to historical chat rows or segments.\n")
+        return (header +
                 "time: Grok Build has no per-message time. Headings show session creation from summary.json; "
                 "1970-01-01T00:00Z is a placeholder when creation time is unavailable.\n")
     if system == "pi":
@@ -138,7 +148,13 @@ def source_header(system, file_id, line_id, raw_templates):
 def render(system, file_id, turns, raw_templates):
     """{relative path: bytes} for one session's part files."""
     project, rest = file_id.split("/", 1)
-    source = source_header(system, file_id, turns[0][2], raw_templates)
+    header_id = turns[0][2]
+    if system == "grok-build":
+        for turn in turns:
+            if turn[2].startswith("U"):
+                header_id = turn[2]
+                break
+    source = source_header(system, file_id, header_id, raw_templates)
     base = f"{system}/{minute(turns[0][0])[:7]}/{project}/{rest}"
     parts, blocks, size = [], [], 0
     for time, author, line_id, text in turns:
@@ -155,6 +171,27 @@ def render(system, file_id, turns, raw_templates):
         name = f"{base}.md" if number == 0 else f"{base}-p{number:02d}.md"
         files[name] = header.encode() + b"".join(blocks)
     return files
+
+
+def preserve_grok_turns(paths, turns):
+    """Keep pre-compaction legacy turns and append only update turns without an exact match."""
+    legacy = []
+    for path in paths:
+        with open(path, encoding="utf-8") as part:
+            text = part.read()
+        for stamp, author, line_id, body in GROK_LEGACY_TURN.findall(text):
+            time = int(datetime.datetime.fromisoformat(stamp).timestamp()) * 1_000_000
+            legacy.append((time, author, line_id, body.removesuffix("\n").removesuffix("\n")))
+    matches = Counter((author == "user", text) for _, author, _, text in legacy)
+    merged = list(legacy)
+    for turn in turns:
+        time, author, line_id, text = turn
+        key = (author == "user", HEADING_IN_TEXT.sub(" ", text))
+        if matches[key]:
+            matches[key] -= 1
+            continue
+        merged.append((time, author, line_id, text))
+    return merged
 
 
 def part_paths(first_part):
@@ -219,6 +256,10 @@ def main(argv):
     for (system, file_id), turns in sessions.items():
         files = [(os.path.join(args.out, name), data) for name, data in render(system, file_id, turns, raw_templates).items()]
         old_paths = part_paths(files[0][0])
+        if (system == "grok-build" and not args.allow_fewer
+                and any(turn[2].startswith("U") for turn in turns) and old_paths):
+            turns = preserve_grok_turns(old_paths, turns)
+            files = [(os.path.join(args.out, name), data) for name, data in render(system, file_id, turns, raw_templates).items()]
         old, new = line_ids(old_paths), {turn[2].encode() for turn in turns}
         if old - new and not args.allow_fewer:
             print(f"kept {files[0][0]}: tree has {len(old)} turns, stream has {len(new)}, "
