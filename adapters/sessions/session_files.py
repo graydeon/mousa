@@ -21,7 +21,7 @@ Writes only files whose bytes changed, each through a hidden temporary file in t
 folder and a rename, so a reader never sees half a file. A session missing from the stream
 stays as it was. A session whose tree files hold a turn (a heading's line id) that the new
 stream lacks keeps its files, is reported on stderr, and the run exits 1 at the end;
---allow-fewer replaces it anyway. Once a session's new files hold every turn its old files
+--allow-fewer replaces it anyway. Devin is the exception: when a step id disappears, headings already in the tree stay and unmatched stream turns are appended. Once a session's new files hold every turn its old files
 held, part files beyond the new part count are removed: their turns live on in the new parts.
 Folders are 0700 and files 0600. Reads the whole stream before writing anything, so a bad
 record stops the run with no file touched.
@@ -41,6 +41,10 @@ HEADING = re.compile(rb"^## \d{4}-\d\d-\d\dT\d\d:\d\dZ .* (\S+)$", re.MULTILINE)
 HEADING_IN_TEXT = re.compile(r"^(?=## \d{4}-\d\d-\d\dT\d\d:\d\dZ )", re.MULTILINE | re.ASCII)
 GROK_LEGACY_TURN = re.compile(
     r"^## (\d{4}-\d\d-\d\dT\d\d:\d\dZ) (.*?) (L\d+|R\d+|C\d+T\d+)\n\n(.*?)(?=^## \d{4}-\d\d-\d\dT\d\d:\d\dZ |\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+DEVIN_TURN = re.compile(
+    r"^## (\d{4}-\d\d-\d\dT\d\d:\d\dZ) (.*?) (S\d+)\n\n(.*?)(?=^## \d{4}-\d\d-\d\dT\d\d:\d\dZ |\Z)",
     re.MULTILINE | re.DOTALL,
 )
 TRACE = "trace: grep -n -m1 '<line id from a turn heading>' <raw file>\n"
@@ -80,13 +84,16 @@ def read_sessions(lines):
     return sessions
 
 
-def source_header(system, file_id, line_id, raw_templates):
+def source_header(system, file_id, line_id, raw_templates, historical=False):
     """Raw locator and the steps for finding a turn in it."""
     project, rest = file_id.split("/", 1)
     if system == "devin":
         root = os.path.abspath(raw_templates.get(system) or os.path.expanduser("~/.local/share/devin/cli/transcripts"))
-        return (f"raw: {root}/{rest}.json\n"
-                "trace: For heading S<n>, find n in steps[].step_id.\n")
+        header = (f"raw: {root}/{rest}.json\n"
+                  "trace: For heading S<n>, find n in steps[].step_id.\n")
+        if historical:
+            header += "trace: A missing step_id is a historical turn kept after the transcript rewrote its steps.\n"
+        return header
     if system == "grok-build":
         root = os.path.abspath(raw_templates.get(system) or os.path.expanduser("~/.grok/sessions"))
         header = (f"raw: {root}/{rest}/chat_history.jsonl\n"
@@ -145,7 +152,7 @@ def source_header(system, file_id, line_id, raw_templates):
     return f"raw: {raw}\n{TRACE}"
 
 
-def render(system, file_id, turns, raw_templates):
+def render(system, file_id, turns, raw_templates, historical=False):
     """{relative path: bytes} for one session's part files."""
     project, rest = file_id.split("/", 1)
     header_id = turns[0][2]
@@ -154,7 +161,7 @@ def render(system, file_id, turns, raw_templates):
             if turn[2].startswith("U"):
                 header_id = turn[2]
                 break
-    source = source_header(system, file_id, header_id, raw_templates)
+    source = source_header(system, file_id, header_id, raw_templates, historical)
     base = f"{system}/{minute(turns[0][0])[:7]}/{project}/{rest}"
     parts, blocks, size = [], [], 0
     for time, author, line_id, text in turns:
@@ -173,6 +180,24 @@ def render(system, file_id, turns, raw_templates):
     return files
 
 
+def turn_from_heading(stamp, author, line_id, body):
+    time = int(datetime.datetime.fromisoformat(stamp).timestamp()) * 1_000_000
+    return time, author, line_id, body.removesuffix("\n").removesuffix("\n")
+
+
+def append_unmatched(kept, turns):
+    """Append stream turns whose user-bit and text are not already in kept, one copy each."""
+    matches = Counter((author == "user", text) for _, author, _, text in kept)
+    merged = list(kept)
+    for time, author, line_id, text in turns:
+        key = (author == "user", HEADING_IN_TEXT.sub(" ", text))
+        if matches[key]:
+            matches[key] -= 1
+            continue
+        merged.append((time, author, line_id, text))
+    return merged
+
+
 def preserve_grok_turns(paths, turns):
     """Keep pre-compaction legacy turns and append only update turns without an exact match."""
     legacy = []
@@ -180,18 +205,22 @@ def preserve_grok_turns(paths, turns):
         with open(path, encoding="utf-8") as part:
             text = part.read()
         for stamp, author, line_id, body in GROK_LEGACY_TURN.findall(text):
-            time = int(datetime.datetime.fromisoformat(stamp).timestamp()) * 1_000_000
-            legacy.append((time, author, line_id, body.removesuffix("\n").removesuffix("\n")))
-    matches = Counter((author == "user", text) for _, author, _, text in legacy)
-    merged = list(legacy)
-    for turn in turns:
-        time, author, line_id, text = turn
-        key = (author == "user", HEADING_IN_TEXT.sub(" ", text))
-        if matches[key]:
-            matches[key] -= 1
-            continue
-        merged.append((time, author, line_id, text))
-    return merged
+            legacy.append(turn_from_heading(stamp, author, line_id, body))
+    return append_unmatched(legacy, turns)
+
+
+def preserve_devin_turns(paths, turns):
+    """Keep headings whose step id the stream dropped, then append unmatched stream turns."""
+    stream_ids = {turn[2] for turn in turns}
+    kept = []
+    for path in paths:
+        with open(path, encoding="utf-8") as part:
+            text = part.read()
+        for stamp, author, line_id, body in DEVIN_TURN.findall(text):
+            turn = turn_from_heading(stamp, author, line_id, body)
+            if line_id not in stream_ids:
+                kept.append(turn)
+    return append_unmatched(kept, turns)
 
 
 def part_paths(first_part):
@@ -256,10 +285,18 @@ def main(argv):
     for (system, file_id), turns in sessions.items():
         files = [(os.path.join(args.out, name), data) for name, data in render(system, file_id, turns, raw_templates).items()]
         old_paths = part_paths(files[0][0])
+        historical = False
         if (system == "grok-build" and not args.allow_fewer
                 and any(turn[2].startswith("U") for turn in turns) and old_paths):
             turns = preserve_grok_turns(old_paths, turns)
             files = [(os.path.join(args.out, name), data) for name, data in render(system, file_id, turns, raw_templates).items()]
+        elif (system == "devin" and not args.allow_fewer and old_paths
+                and line_ids(old_paths) - {turn[2].encode() for turn in turns}):
+            stream_ids = {turn[2] for turn in turns}
+            turns = preserve_devin_turns(old_paths, turns)
+            historical = any(turn[2] not in stream_ids for turn in turns)
+            files = [(os.path.join(args.out, name), data) for name, data in
+                     render(system, file_id, turns, raw_templates, historical).items()]
         old, new = line_ids(old_paths), {turn[2].encode() for turn in turns}
         if old - new and not args.allow_fewer:
             print(f"kept {files[0][0]}: tree has {len(old)} turns, stream has {len(new)}, "

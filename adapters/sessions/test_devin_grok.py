@@ -204,6 +204,117 @@ class DevinReaderTests(unittest.TestCase):
             self.assertIn("## 2026-11-02T10:00Z user S0", text)
             self.assertEqual(1, writer_summary(result)["written"])
 
+    def test_same_step_id_replaces_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "devin"
+            root.mkdir()
+            path = root / "sess.json"
+            transcript = devin_transcript()
+            write_json(path, transcript)
+            tree = Path(tmp) / "tree"
+            run_writer("devin.py", root, tree, "devin")
+            output = tree / "devin" / "2026-11" / "transcripts" / "sess.md"
+
+            transcript["steps"][0]["message"] = "a rewritten lighthouse note"
+            write_json(path, transcript)
+            _, result = run_writer("devin.py", root, tree, "devin")
+
+            text = output.read_text(encoding="utf-8")
+            self.assertIn(" user S0\n\na rewritten lighthouse note\n", text)
+            self.assertNotIn("and the lighthouse", text)
+            self.assertNotIn("password=", text)
+            self.assertEqual(1, writer_summary(result)["written"])
+
+    def test_rewritten_step_ids_keep_prior_turns_and_append(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "devin"
+            root.mkdir()
+            path = root / "sess.json"
+            repeat = "repeat question"
+            transcript = {
+                "agent": {"model_name": "model-default"},
+                "steps": [
+                    {"source": "user", "step_id": 1, "timestamp": "2026-11-02T10:00:00Z", "message": "old unavailable user"},
+                    {"source": "user", "step_id": 2, "timestamp": STAMP, "message": repeat},
+                    {"source": "agent", "step_id": 3, "timestamp": STAMP, "message": "old unavailable prose"},
+                    {"source": "agent", "step_id": 4, "timestamp": STAMP, "message": "overlap answer", "model_name": "model-exact"},
+                ],
+            }
+            write_json(path, transcript)
+            tree = Path(tmp) / "tree"
+            run_writer("devin.py", root, tree, "devin")
+            output = tree / "devin" / "2026-11" / "transcripts" / "sess.md"
+
+            transcript["steps"] = [
+                {"source": "system", "step_id": 9, "timestamp": STAMP, "message": "old unavailable user\n\nold unavailable prose"},
+                {"source": "user", "step_id": 10, "timestamp": STAMP, "message": repeat},
+                {"source": "agent", "step_id": 12, "timestamp": STAMP, "message": "overlap answer", "model_name": "model-exact"},
+                {"source": "agent", "step_id": 14, "timestamp": STAMP, "message": "fresh reply", "model_name": "model-exact"},
+            ]
+            write_json(path, transcript)
+            reader, first = run_writer("devin.py", root, tree, "devin")
+            text = output.read_text(encoding="utf-8")
+            self.assertIn("trace: A missing step_id is a historical turn kept after the transcript rewrote its steps.\n", text)
+            self.assertIn(" user S1\n\nold unavailable user\n", text)
+            self.assertIn(" model-default S3\n\nold unavailable prose\n", text)
+            self.assertIn(" user S2\n\nrepeat question\n", text)
+            self.assertIn(" model-exact S4\n\noverlap answer\n", text)
+            self.assertEqual(1, text.count(repeat))
+            self.assertEqual(1, text.count("overlap answer"))
+            self.assertNotIn(" S10\n", text)
+            self.assertNotIn(" S12\n", text)
+            self.assertIn(" model-exact S14\n\nfresh reply\n", text)
+            self.assertEqual(1, writer_summary(first)["written"])
+
+            second = subprocess.run(
+                [sys.executable, str(WRITER), str(tree), "--raw", f"devin={root}"],
+                input=reader.stdout,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual(0, writer_summary(second)["written"])
+            self.assertEqual(1, writer_summary(second)["unchanged"])
+
+            transcript["steps"] = [
+                {"source": "user", "step_id": 20, "timestamp": STAMP, "message": repeat},
+                {"source": "agent", "step_id": 21, "timestamp": STAMP, "message": "overlap answer", "model_name": "model-exact"},
+                {"source": "agent", "step_id": 22, "timestamp": STAMP, "message": "fresh reply", "model_name": "model-exact"},
+                {"source": "user", "step_id": 23, "timestamp": STAMP, "message": "after second rewrite"},
+            ]
+            write_json(path, transcript)
+            _, third = run_writer("devin.py", root, tree, "devin")
+            text = output.read_text(encoding="utf-8")
+            for heading in ("user S1", "user S2", "model-default S3", "model-exact S4", "model-exact S14"):
+                self.assertIn(heading, text)
+            self.assertEqual(1, text.count("fresh reply"))
+            self.assertIn(" user S23\n\nafter second rewrite\n", text)
+            self.assertNotIn(" S20\n", text)
+            self.assertEqual(1, writer_summary(third)["written"])
+
+            transcript["steps"] = transcript["steps"][:-1]
+            write_json(path, transcript)
+            kept_reader = run_reader("devin.py", root)
+            kept = subprocess.run(
+                [sys.executable, str(WRITER), str(tree), "--raw", f"devin={root}"],
+                input=kept_reader.stdout,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("after second rewrite", output.read_text(encoding="utf-8"))
+            self.assertEqual(0, kept.returncode)
+
+            replaced = subprocess.run(
+                [sys.executable, str(WRITER), str(tree), "--allow-fewer", "--raw", f"devin={root}"],
+                input=kept_reader.stdout,
+                capture_output=True,
+                check=True,
+            )
+            text = output.read_text(encoding="utf-8")
+            self.assertNotIn("after second rewrite", text)
+            self.assertNotIn(" user S1\n", text)
+            self.assertIn("fresh reply", text)
+            self.assertEqual(1, writer_summary(replaced)["written"])
+
 
 class GrokReaderTests(unittest.TestCase):
     def test_records_are_exact_scrubbed_and_rows_are_filtered(self):

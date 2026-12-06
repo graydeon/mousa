@@ -83,7 +83,7 @@ The other readers use the same fields and author values:
 | `gemini.py` | `<project>/<file stem>/<id>` | a user type is `user`; the type label is not proof of who typed it | message `model`, or `assistant` if missing or blank |
 
 Codex leaves out developer messages (its own instructions to the model), reasoning, and agent-to-agent messages (encrypted, or a copy of the subagent's own reply), and skips the parent history a forked subagent session starts with. Hermes's older `session_*.json` files have no per-message time; their records carry the session start, written as local time with no zone and read in the local zone (`TZ`).
-Devin copies only the plain message text of user and agent steps; system steps, observations, reasoning and tool calls stay out.
+Devin copies only the plain message text of user and agent steps; system steps, observations, reasoning and tool calls stay out. A transcript rewrite can assign new step ids and fold earlier steps into a system message, which this reader still skips. The writer then keeps `S` headings already in the tree, skips an exact text match, and appends the other stream turns. `--allow-fewer` still replaces the file.
 
 Pi copies visible text from user and assistant message rows. Session, custom and tool-result rows, thinking blocks and tool calls stay out.
 
