@@ -10,7 +10,7 @@ PRIVATE_KEY_RE = re.compile(
     re.DOTALL,
 )
 SLACK_WEBHOOK_RE = re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+")
-URL_USERINFO_RE = re.compile(r"\b([a-z][a-z0-9+.-]*://)([^\s/@:]+):([^\s/@]+)@", re.IGNORECASE)
+URL_USERINFO_RE = re.compile(r"\b([a-z][a-z0-9+.-]*://)([^\s/@:]+):(?!\[REDACTED:)([^\s/\"'<>]+)@", re.IGNORECASE)
 AUTH_HEADER_RE = re.compile(r"^([ \t]*Authorization\s*:\s*)[^\r\n]+", re.IGNORECASE | re.MULTILINE)
 AUTH_JSON_RE = re.compile(r"(?i)([\"']Authorization[\"']\s*:\s*[\"'])[^\"'\r\n]+([\"'])")
 BEARER_RE = re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
@@ -18,7 +18,7 @@ CURL_USER_RE = re.compile(r"(?i)(\bcurl\b[^\r\n]*?\s-u\s+)(?!\[REDACTED:)[^\s]+"
 
 KEY = r"(?:password|passwd|pwd|secret|token|token[_-]?id|api[_-]?key|access[_-]?key|client[_-]?secret)"
 ASSIGNMENT_RE = re.compile(
-    rf"(?P<prefix>[\"']?{KEY}[\"']?\s*[:=]\s*)"
+    rf"(?P<prefix>[\"']?{KEY}[\"']?\s*[:=]\s*)(?![\"']?\[REDACTED:)"
     rf"(?:\"(?P<double>[^\"\r\n]+)\"|'(?P<single>[^'\r\n]+)'|(?P<bare>[^\s\"',}}\]\r\n]+))",
     re.IGNORECASE,
 )

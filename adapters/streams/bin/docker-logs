@@ -1,0 +1,8 @@
+#!/bin/sh
+# docker-logs [HOST [RUNNER...]]: output of every running container in [SINCE, UNTIL), each line
+# prefixed with its name. No HOST, or "-", is this machine; RUNNER reaches inside a guest ("pct exec 300 --").
+host=${1:--}; [ $# -gt 0 ] && shift
+script="for n in \$(docker ps --format {{.Names}}); do
+  docker logs --timestamps --since $SINCE --until $UNTIL \$n 2>&1 | sed \"s/^/\$n /\"; done"
+if [ "$host" = - ]; then exec "$@" sh -c "$script"; fi
+exec ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$* sh -c '$script'"

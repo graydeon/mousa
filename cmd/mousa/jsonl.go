@@ -334,6 +334,9 @@ func runSyncJSONL(ctx context.Context, storePath, externalSourceID string, input
 		return err
 	}
 	if scanErr != nil {
+		// The served path reports this count. The rows above the bad line are already stored.
+		committed := len(result.Added) + len(result.Updated) + len(result.Restored) + len(result.Unchanged) + len(result.Deleted) + len(result.Absent)
+		fmt.Fprintf(os.Stderr, "committed prefix: %d row(s)\n", committed)
 		return scanErr
 	}
 	result.TotalItems = len(lineOf)

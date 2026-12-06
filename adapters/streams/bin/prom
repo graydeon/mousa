@@ -1,0 +1,6 @@
+#!/bin/sh
+# prom QUERY STEP: a Prometheus range query over [SINCE, UNTIL) as "time labels value" lines.
+json=$(curl -sfG -m 120 "$PROM/api/v1/query_range" --data-urlencode "query=$1" \
+  -d start="$((SINCE + 1))" -d end="$UNTIL" -d step="$2") || exit 1
+printf %s "$json" | jq -r '.data.result[] | (.metric | to_entries | map("\(.key)=\(.value)") | join(",")) as $m
+    | .values[] | "\(.[0] | todate) \($m) \(.[1])"'

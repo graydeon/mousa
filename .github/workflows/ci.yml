@@ -41,6 +41,8 @@ jobs:
         run: go build -o mousa ./cmd/mousa
       - name: Session adapters
         run: MOUSA="$PWD/mousa" python3 -m unittest discover -s adapters/sessions
+      - name: Stream collector
+        run: python3 -m unittest discover -s adapters/streams
       - name: Check documented commands
         run: python3 eval/check_doc_commands.py ./mousa README.md docs/USAGE.md
 

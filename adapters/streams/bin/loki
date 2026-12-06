@@ -1,0 +1,12 @@
+#!/bin/sh
+# loki JOB [FILTER]: Loki lines for job in [SINCE, UNTIL), oldest first, as "time line". Pages past 5000 lines.
+q="{job=\"$1\"}${2:+ |~ \"$2\"}"
+start=${SINCE}000000000
+while :; do
+  json=$(curl -sfG -m 120 "$LOKI/loki/api/v1/query_range" --data-urlencode "query=$q" \
+    -d start="$start" -d end="${UNTIL}000000000" -d limit=5000 -d direction=forward) || exit 1
+  printf %s "$json" | jq -r '.data.result[].values[] | "\(.[0][:10] | tonumber | todate) \(.[1])"'
+  last=$(printf %s "$json" | jq -r '[.data.result[].values[]] | if length < 5000 then "" else map(.[0]) | max end')
+  [ -n "$last" ] || break
+  start=$((last + 1))
+done | sort
