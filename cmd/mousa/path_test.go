@@ -292,12 +292,10 @@ func TestServedPathsAndMoves(t *testing.T) {
 	run, _ := setup(t)
 	writerToken := "writer-token"
 	writeOnlyToken := "write-only-token"
-	deniedToken := "denied-token"
 	config := fmt.Sprintf(`{"principals":[
 		{"id":"writer","token_sha256":%q,"read_sources":["docs","notes"],"write_sources":["docs","notes"],"operator":true},
-		{"id":"writeonly","token_sha256":%q,"read_sources":[],"write_sources":["docs","notes"]},
-		{"id":"denied","token_sha256":%q,"read_sources":[],"write_sources":[]}
-	]}`, tokenHash(writerToken), tokenHash(writeOnlyToken), tokenHash(deniedToken))
+		{"id":"writeonly","token_sha256":%q,"read_sources":[],"write_sources":["docs","notes"]}
+	]}`, tokenHash(writerToken), tokenHash(writeOnlyToken))
 	configPath := filepath.Join(t.TempDir(), "serve-config.json")
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
@@ -316,7 +314,7 @@ func TestServedPathsAndMoves(t *testing.T) {
 		t.Fatalf("served document = %d %v", status, envelope)
 	}
 
-	// Item move, write-only principal move, denied principal refusal.
+	// Item moves by two principals; every token writes everything.
 	status, envelope = postJSON(t, endpoint+"/v1/moves", writerToken,
 		[]byte(`{"source":"docs","item":"docs/a","to":"shelf/a"}`))
 	moved := envelopeResultJSON(t, envelope)
@@ -327,11 +325,6 @@ func TestServedPathsAndMoves(t *testing.T) {
 		[]byte(`{"source":"docs","item":"docs/a","to":"shelf/b"}`))
 	if status != http.StatusOK || lenOf(envelopeResultJSON(t, envelope), "moved") != 1 {
 		t.Fatalf("write-only move = %d %v", status, envelope)
-	}
-	status, _ = postJSON(t, endpoint+"/v1/moves", deniedToken,
-		[]byte(`{"source":"docs","item":"docs/a","to":"shelf/c"}`))
-	if status != http.StatusForbidden {
-		t.Fatalf("denied move status = %d, want 403", status)
 	}
 
 	// The served CLI runs the same move against the endpoint.

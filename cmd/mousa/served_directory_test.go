@@ -20,6 +20,7 @@ func startServedDirectoryTest(t *testing.T, run testRun) (endpoint, token string
 	t.Helper()
 	config := filepath.Join(t.TempDir(), "principals.json")
 	token = addTestAgent(t, run, config, "writer")
+	initStore(t, run)
 	daemon := startDaemon(t, run.store, config)
 	return daemon.url, token
 }
@@ -60,9 +61,14 @@ func countRows(t *testing.T, db *sql.DB, table string) int {
 
 func TestServedDirectorySyncTracksFolderEditsAndDeletions(t *testing.T) {
 	run, root := setup(t)
+	// A collection takes a source that exists, so an offline sync creates it.
+	writeFile(t, root, "seed.md", "Seed file.")
 	run.run(false, "sync", root)
 	run.run(false, "collection", "create", "folder")
 	run.run(false, "collection", "add", "folder", root)
+	if err := os.Remove(filepath.Join(root, "seed.md")); err != nil {
+		t.Fatal(err)
+	}
 	endpoint, token := startServedDirectoryTest(t, run)
 	db := openRawStore(t, run.store)
 
@@ -145,7 +151,6 @@ func TestServedDirectorySyncRejectsOversizedEncodedRecordBeforeSending(t *testin
 	}
 	writeFile(t, root, "big.md", content)
 	beforeChanges := countRows(t, db, "item_changes")
-	beforeAdmissions := countRows(t, db, "request_admissions")
 	code, stdout, stderr := runEndpoint(t, endpoint, token, "", "sync", root)
 	if code == 0 {
 		t.Fatalf("oversized encoded record sync succeeded: %s", stdout)
@@ -160,9 +165,6 @@ func TestServedDirectorySyncRejectsOversizedEncodedRecordBeforeSending(t *testin
 	}
 	if after := countRows(t, db, "item_changes"); after != beforeChanges {
 		t.Fatalf("oversized encoded record wrote item changes: before %d after %d", beforeChanges, after)
-	}
-	if after := countRows(t, db, "request_admissions"); after != beforeAdmissions {
-		t.Fatalf("oversized encoded record reached the service: admissions before %d after %d", beforeAdmissions, after)
 	}
 }
 
@@ -201,13 +203,15 @@ func TestDocumentDirectoryRejectsNonPlainRecordsAndBadIdentity(t *testing.T) {
 	}
 }
 
-func TestItemsRejectsDirectorySourceThatWasNeverAllowed(t *testing.T) {
+// A directory never synced lists no items: every token reads everything, and
+// a first served sync of a new folder starts from this empty list.
+func TestItemsListsNothingForANewDirectory(t *testing.T) {
 	run, root := setup(t)
 	endpoint, token := startServedDirectoryTest(t, run)
 
-	_, data := getNative(t, endpoint+"/v1/items?directory="+url.QueryEscape(root), token, http.StatusForbidden, "never-allowed directory")
-	if _, code := envelopeError(t, data); code != "source_denied" {
-		t.Fatalf("error code = %q, want source_denied: %s", code, data)
+	_, data := getNative(t, endpoint+"/v1/items?directory="+url.QueryEscape(root), token, http.StatusOK, "new directory")
+	if items, ok := envelopeResult(t, data)["items"].([]any); !ok || len(items) != 0 {
+		t.Fatalf("new directory items: %s", data)
 	}
 }
 

@@ -281,8 +281,6 @@ func TestServeCLIAndSourceGrants(t *testing.T) {
 		{"status", "--source", "docs"},
 		{"access", "--source", "docs", "deny"},
 		{"verify"},
-		{"sync", t.TempDir()},
-		{"sync", "--source", "docs"},
 	} {
 		if code, _, _ := runEndpoint(t, endpoint, writerToken, "", args...); code == 0 {
 			t.Fatalf("endpoint command %v should fail", args)
@@ -378,33 +376,14 @@ func TestServeCLIAndSourceGrants(t *testing.T) {
 		t.Fatalf("note did not record the authenticated writer: %s", noteOut)
 	}
 
-	// The read-only reader can query a granted source but cannot write.
-	if code, out, readerErr := runEndpoint(t, endpoint, readerToken, "", "query", "--source", "docs", "walruses"); code != 0 {
-		t.Fatalf("reader query on a granted source failed: %d %s %s", code, out, readerErr)
+	// Every token reads and writes everything: the reader writes a note and
+	// reads a source no principal lists.
+	code, _, readerErr := runEndpoint(t, endpoint, readerToken, "", "remember", "--source", "memory", "Walruses shared by the reader.")
+	if code != 0 {
+		t.Fatalf("reader remember failed: %d %s", code, readerErr)
 	}
-	code, _, readerErr := runEndpoint(t, endpoint, readerToken, "", "remember", "--source", "memory", "reader cannot write")
-	if code == 0 || !strings.Contains(readerErr, "source_denied") {
-		t.Fatalf("read-only principal wrote a note: %d %s", code, readerErr)
-	}
-	code, _, readerErr = runEndpoint(t, endpoint, readerToken, record("r.md", "reader write attempt")+"\n", "sync", "--source", "docs")
-	if code == 0 || !strings.Contains(readerErr, "source_denied") {
-		t.Fatalf("read-only principal wrote a document: %d %s", code, readerErr)
-	}
-
-	// A scope mixing granted and ungranted sources is denied whole, and so
-	// is a single ungranted source.
-	for _, args := range [][]string{
-		{"query", "--source", "docs", "--source", "secret", "walruses"},
-		{"query", "--source", "secret", "walruses"},
-	} {
-		code, out, denyErr := runEndpoint(t, endpoint, writerToken, "", args...)
-		if code == 0 || !strings.Contains(denyErr, "source_denied") || strings.Contains(out, "secret annex") {
-			t.Fatalf("ungranted scope was not denied whole: %d %s %s", code, out, denyErr)
-		}
-	}
-	status, _, data = postNative(t, docURL, writerToken, []byte(`{"source":"secret","record":{"id":"s.md","text":"writer cannot add here"}}`))
-	if status != http.StatusForbidden {
-		t.Fatalf("write to ungranted source = %d, want 403: %s", status, data)
+	if code, out, readerErr := runEndpoint(t, endpoint, readerToken, "", "query", "--source", "docs", "--source", "secret", "walruses"); code != 0 || !strings.Contains(out, "secret annex") {
+		t.Fatalf("reader query across sources: %d %s %s", code, out, readerErr)
 	}
 
 	// A withdrawn source records a denial with no evidence and accepts no writes.

@@ -11,6 +11,8 @@ import (
 
 func TestServedSharedNotesAttribution(t *testing.T) {
 	run, _ := setup(t)
+	// A collection takes a source that exists, so an offline note creates it.
+	run.run(false, "remember", "--source", "notes", "Herons rest by the seed pond.")
 	run.run(false, "collection", "create", "field-notes")
 	run.run(false, "collection", "add", "--source", "notes", "field-notes")
 
@@ -28,8 +30,9 @@ func TestServedSharedNotesAttribution(t *testing.T) {
 	noteURL := daemon.url + "/v1/notes"
 
 	authors := map[string]string{
-		"Herons nest beside the pond.": "first",
-		"Herons feed in the marsh.":    "second",
+		"Herons rest by the seed pond.": "mousa-local.cli",
+		"Herons nest beside the pond.":  "first",
+		"Herons feed in the marsh.":     "second",
 	}
 	for _, write := range []struct{ token, text string }{
 		{first, "Herons nest beside the pond."},
@@ -41,15 +44,7 @@ func TestServedSharedNotesAttribution(t *testing.T) {
 			t.Fatalf("write note status = %d: %s", status, data)
 		}
 	}
-	status, _, data := postNative(t, noteURL, reader, []byte(`{"scope":{"source":"notes"},"text":"Herons gather at dusk."}`))
-	if status != http.StatusForbidden {
-		t.Fatalf("read-only write status = %d, want forbidden: %s", status, data)
-	}
-	if _, code := envelopeError(t, data); code != "source_denied" {
-		t.Fatalf("read-only write error = %q, want source_denied: %s", code, data)
-	}
-
-	status, _, data = postNative(t, daemon.url+"/v1/query", reader,
+	status, _, data := postNative(t, daemon.url+"/v1/query", reader,
 		[]byte(`{"scope":{"collection":"field-notes"},"text":"herons","budget_bytes":4096}`))
 	if status != http.StatusOK {
 		t.Fatalf("query collection status = %d: %s", status, data)
@@ -57,7 +52,7 @@ func TestServedSharedNotesAttribution(t *testing.T) {
 	result := envelopeResult(t, data)
 	passages := hits(result)
 	if len(passages) != len(authors) {
-		t.Fatalf("query did not release the two expected notes: %+v", result)
+		t.Fatalf("query did not release the three expected notes: %+v", result)
 	}
 	for _, raw := range passages {
 		passage := raw.(map[string]any)

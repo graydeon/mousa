@@ -17,9 +17,9 @@ func TestServeHasNoMonitorOrRequestAudit(t *testing.T) {
 	if status != http.StatusOK || len(hits(envelopeResult(t, data))) != 1 {
 		t.Fatalf("query %d: %s", status, data)
 	}
-	var audited int
-	if err := openRawStore(t, run.store).QueryRow(`SELECT (SELECT count(*) FROM request_admissions) + (SELECT count(*) FROM request_outcomes)`).Scan(&audited); err != nil || audited != 0 {
-		t.Fatalf("request audit rows = %d, %v", audited, err)
+	var audit int
+	if err := openRawStore(t, run.store).QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name IN ('request_admissions', 'request_outcomes')`).Scan(&audit); err != nil || audit != 0 {
+		t.Fatalf("request audit tables = %d, %v", audit, err)
 	}
 	if _, err := os.Stat(run.store + ".stage"); !os.IsNotExist(err) {
 		t.Fatalf("stage sidecar: %v", err)

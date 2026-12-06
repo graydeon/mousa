@@ -135,28 +135,20 @@ func TestReadLogServedQueryPrincipalOnceAndEmptyReads(t *testing.T) {
 		t.Fatalf("served CLI query wrote %d rows, want exactly one server-side row per read", len(rows))
 	}
 
-	for _, tc := range []struct {
-		name  string
-		token string
-		text  string
-	}{
-		{"denied", readerToken, "walruses"},
-		{"empty", writerToken, "no-such-term"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			before := len(readLogRows(t, run.store))
-			code, out, errout := runEndpoint(t, endpoint, tc.token, "", "query", "--source", "docs", "--why", "must not log", tc.text)
-			if tc.name == "denied" {
-				if code == 0 {
-					t.Fatalf("denied read unexpectedly succeeded: %s", out)
-				}
-			} else if code != 0 {
-				t.Fatalf("%s read failed: %d %s %s", tc.name, code, out, errout)
-			}
-			if got := len(readLogRows(t, run.store)); got != before {
-				t.Fatalf("%s read wrote rows: before %d after %d", tc.name, before, got)
-			}
-		})
+	// Every token reads everything; each read logs under its own principal.
+	if code, out, errout := runEndpoint(t, endpoint, readerToken, "", "query", "--source", "docs", "--why", "reader", "walruses"); code != 0 {
+		t.Fatalf("reader query failed: %d %s %s", code, out, errout)
+	}
+	rows = readLogRows(t, run.store)
+	if len(rows) != 3 || rows[2][1] != "reader" {
+		t.Fatalf("reader query rows = %v, want a third row by reader", rows)
+	}
+	code, out, errout := runEndpoint(t, endpoint, writerToken, "", "query", "--source", "docs", "--why", "must not log", "no-such-term")
+	if code != 0 {
+		t.Fatalf("empty read failed: %d %s %s", code, out, errout)
+	}
+	if got := len(readLogRows(t, run.store)); got != 3 {
+		t.Fatalf("empty read wrote rows: %d", got)
 	}
 }
 

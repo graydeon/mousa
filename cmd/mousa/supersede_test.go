@@ -171,29 +171,28 @@ func TestNoteSupersessionLeafTamper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The replacement neither matches the query nor heads the source, so the
-	// corruption is reachable only through the supersession-effect check.
+	// Query filters superseded notes in SQL and does not re-verify leaves;
+	// verify must catch the tampered replacement leaf.
 	run.run(false, "remember", "--source", "notes", "other latest")
 	rawExec(t, run.store, fmt.Sprintf(`UPDATE log SET leaf_hash = x'%s' WHERE kind = 'note' AND record_id = x'%x'`,
 		hex.EncodeToString(bytes.Repeat([]byte{0x55}, 32)), replacement))
-	stderr, _ := run.run(true, "query", "--source", "notes", "dock")
+	stderr, _ := run.run(true, "verify")
 	if stderr == "" {
-		t.Fatal("query accepted a tampered replacement leaf")
+		t.Fatal("verify accepted a tampered replacement leaf")
 	}
 }
 
 func TestServedNoteSupersession(t *testing.T) {
 	run, _ := setup(t)
 	writerToken := "sup-writer-token"
-	deniedToken := "sup-denied-token"
 	config := fmt.Sprintf(`{"principals":[
-		{"id":"writer","token_sha256":%q,"read_sources":["notes"],"write_sources":["notes"],"operator":true},
-		{"id":"denied","token_sha256":%q,"read_sources":[],"write_sources":[]}
-	]}`, tokenHash(writerToken), tokenHash(deniedToken))
+		{"id":"writer","token_sha256":%q,"read_sources":["notes"],"write_sources":["notes"],"operator":true}
+	]}`, tokenHash(writerToken))
 	configPath := filepath.Join(t.TempDir(), "serve-config.json")
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	initStore(t, run)
 	daemon := startDaemon(t, run.store, configPath)
 	endpoint := daemon.url
 
@@ -208,13 +207,6 @@ func TestServedNoteSupersession(t *testing.T) {
 	revised, _ := envelopeResultJSON(t, envelope)["id"].(string)
 	if status != http.StatusOK || revised == "" || revised == old {
 		t.Fatalf("superseding note = %d %v", status, envelope)
-	}
-
-	// A principal without the write grant is refused.
-	status, _ = postJSON(t, endpoint+"/v1/notes", deniedToken,
-		[]byte(`{"scope":{"source":"notes"},"text":"dock again","supersedes":["`+old+`"]}`))
-	if status != http.StatusForbidden {
-		t.Fatalf("denied supersede status = %d, want 403", status)
 	}
 
 	// Default exclusion shows in the caller trail; include_superseded

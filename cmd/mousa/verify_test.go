@@ -39,10 +39,10 @@ func TestVerifyCorruptionMatrix(t *testing.T) {
 		name, damage string
 		log          bool
 	}{
-		{"leaf source", `UPDATE log SET source_id = (SELECT id FROM sources WHERE id != log.source_id LIMIT 1) WHERE kind = 'access_event' AND seq = 3`, true},
-		{"access leaves swapped", `UPDATE log SET seq = 100 WHERE seq = 3; UPDATE log SET seq = 3 WHERE seq = 4; UPDATE log SET seq = 4 WHERE seq = 100`, true},
+		{"leaf source", `UPDATE log SET source_id = (SELECT id FROM sources WHERE id != log.source_id LIMIT 1) WHERE kind = 'source_withdrawal'`, true},
+		{"leaves swapped", `UPDATE log SET seq = 100 WHERE seq = 1; UPDATE log SET seq = 1 WHERE seq = 2; UPDATE log SET seq = 2 WHERE seq = 100`, true},
 		{"item change bytes", `UPDATE item_changes SET record_json = X'00'`, true},
-		{"item change disagrees with active projection", `UPDATE local_items SET active = 0, activation_seq = NULL`, true},
+		{"item change disagrees with active projection", `UPDATE local_items SET active = 0, activation_seq = NULL, activated_at_usec = NULL`, true},
 		{"FTS content", `UPDATE segment_lexical_fts_content SET c0 = 'different'`, false},
 		{"FTS docsize", `UPDATE segment_lexical_fts_docsize SET sz = X'0400' WHERE id = 1`, false},
 		{"note projection", `UPDATE notes SET item_id = 'wrong'`, true},
@@ -63,9 +63,6 @@ func TestVerifyCorruptionMatrix(t *testing.T) {
 			}
 			if tc.log {
 				run.run(true, "verify", "--log")
-			}
-			if tc.name == "access leaves swapped" {
-				run.run(true, "query", root, "harbor")
 			}
 		})
 	}
