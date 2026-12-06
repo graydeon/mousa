@@ -71,6 +71,11 @@ func TestHideAndStats(t *testing.T) {
 		}
 	}
 
+	_, plain, _ := run.runExit("changes", "--activity", "--plain", "--since", "0")
+	if !strings.Contains(plain, " fixture-harness moved old/stale>hidden/old/stale stale juniper\n") ||
+		!strings.Contains(plain, " note "+gone["id"].(string)+" -\n") {
+		t.Fatalf("plain changes:\n%s", plain)
+	}
 	config := filepath.Join(t.TempDir(), "principals.json")
 	token := addTestAgent(t, run, config, "keeper")
 	d := startDaemon(t, run.store, config)

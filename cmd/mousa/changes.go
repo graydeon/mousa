@@ -1,8 +1,13 @@
 package main
 
 import (
+	"bufio"
+	"cmp"
 	"context"
+	"fmt"
+	"os"
 	"strconv"
+	"strings"
 
 	"github.com/graydeon/mousa/internal/mousa"
 	"github.com/graydeon/mousa/internal/sqlite"
@@ -14,6 +19,7 @@ func changesCommand(ctx context.Context, path string, args []string) error {
 	source := flags.String("source", "", "external source ID")
 	collection := flags.String("collection", "", "named collection")
 	activity := flags.Bool("activity", false, "show store-owner write activity")
+	plain := flags.Bool("plain", false, "every page after --since as text lines")
 	if err := flags.Parse(args); err != nil {
 		return usageError{err.Error()}
 	}
@@ -34,16 +40,47 @@ func changesCommand(ctx context.Context, path string, args []string) error {
 		return err
 	}
 	defer store.Close()
-	var page sqlite.ChangePage
-	if *activity {
-		page, err = store.Activity(ctx, since)
-	} else {
-		page, err = store.Changes(ctx, since, scope, nil)
+	read := func(since uint64) (sqlite.ChangePage, error) {
+		if *activity {
+			return store.Activity(ctx, since)
+		}
+		return store.Changes(ctx, since, scope, nil)
 	}
-	if err != nil {
-		return err
+	if !*plain {
+		page, err := read(since)
+		if err != nil {
+			return err
+		}
+		return emit(page)
 	}
-	return emit(page)
+	// One line per change: seq unix-seconds agent kind id why, where why is
+	// the rest of the line. A move prints one line per item, id old>new.
+	out := bufio.NewWriter(os.Stdout)
+	for {
+		page, err := read(since)
+		if err != nil {
+			return err
+		}
+		for _, change := range page.Changes {
+			line := func(id string) {
+				fmt.Fprintln(out, change.Seq, change.AtUsec/1e6, readIdentity(change.Agent), change.Kind, readIdentity(id), cmp.Or(strings.Join(strings.Fields(change.Why), " "), "-"))
+			}
+			switch {
+			case change.Kind == "note":
+				line(change.RecordID.String())
+			case len(change.Moves) != 0:
+				for _, move := range change.Moves {
+					line(move.OldPath + ">" + move.NewPath)
+				}
+			default:
+				line(change.ItemID)
+			}
+		}
+		if !page.More {
+			return out.Flush()
+		}
+		since = page.NextIndex
+	}
 }
 
 func recheckCommand(ctx context.Context, path string, args []string) error {

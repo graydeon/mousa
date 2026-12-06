@@ -151,7 +151,8 @@ commands:
   collection create|list|add|remove
                             manage a named set of sources; add/remove take --source ID NAME
   changes --since SEQ [--activity|--source ID|--collection NAME]
-                            read new events for allowed sources, or owner write activity
+                            read new events for allowed sources, or owner write activity;
+                            --plain prints all of them as "seq time agent kind id why" lines
   recheck --source ID NOTE_ID
                             check a durable note and show its citation IDs
   status <dir>                report the source's ingest state (JSON)
