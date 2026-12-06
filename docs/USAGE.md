@@ -79,7 +79,8 @@ historical values can have gaps after migration.
 
 Create a token per agent and keep the token files private. A token gives
 the agent read and write access to the shared store. The principal ID
-attributes served reads and writes.
+attributes served reads and writes. Existing principal files can be reused.
+The server ignores legacy `read_sources` and `write_sources` fields.
 
 ```sh
 mousa agent add reader --config principals.json --token-file reader.token

@@ -32,6 +32,9 @@ source folders. Each Markdown file points back to the raw session. See the
 [session adapters](adapters/sessions/README.md) for supported harnesses, source
 folder overrides, and the reader check.
 
+The [stream adapter](adapters/streams/README.md) also makes journals and logs
+searchable and can query monitoring systems on demand.
+
 ## Store notes and documents
 
 Use `sync` to index a directory or JSONL input, `query` to find passages,
