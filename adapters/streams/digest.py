@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Print what changed in the stream files: volume against the last days, and kinds of line never seen before."""
+import argparse
+from datetime import datetime, timedelta, timezone
+import gzip
+import os
+from pathlib import Path
+import re
+import statistics
+import sys
+
+# Times, long numbers, decimals and hex IDs vary between lines of the same kind (condense folds on these).
+VARIABLE = re.compile(
+    r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?"  # ISO time
+    r"|\d\d/\w{3}/\d{4}:\d\d:\d\d:\d\d(?: [+-]\d{4})?|\d\d:\d\d:\d\d(?:\.\d+)?"  # other times
+    r"|[0-9a-fA-F]{8,}(?:-[0-9a-fA-F]{4,})*|\d+\.\d+(?!\.\d)|\d{4,}")
+DIGITS = re.compile(r"\d+")
+REPEAT = re.compile(r" \[x(\d+)\]\Z")  # written by bin/condense
+ALARM = re.compile(r"error|fail|fatal|panic|denied|refused|timed? ?out|unreachable|no route|critical|"
+                   r"oom|out of memory|segfault|corrupt|unhealthy|down\b|\b5\d\d\b", re.IGNORECASE)
+
+
+def normalize(line):
+    """A line's kind for novelty: every number masked, so counters and serials do not make it new."""
+    return DIGITS.sub("#", VARIABLE.sub("#", line))
+
+
+def read(path):
+    """Yield (line number, text, count) for a day text file, plain or gzipped."""
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rt", encoding="utf-8", errors="replace") as lines:
+        for number, line in enumerate(lines, 1):
+            line = line.rstrip("\n")
+            repeat = REPEAT.search(line)
+            yield number, (line[:repeat.start()] if repeat else line), int(repeat[1]) if repeat else 1
+
+
+def day_file(folder, day):
+    for name in (f"{day}.log", f"{day}.log.gz"):
+        if (folder / name).exists():
+            return folder / name
+    return None
+
+
+def digest(folder, day, history, fraction, top):
+    """Return report lines for one stream, empty when nothing stands out."""
+    today = day_file(folder, day)
+    if today is None:
+        return []
+    seen, volumes = set(), []
+    for back in range(1, history + 1):
+        path = day_file(folder, (datetime.fromisoformat(day) - timedelta(days=back)).strftime("%Y-%m-%d"))
+        if path:
+            volume = 0
+            for _, text, count in read(path):
+                seen.add(normalize(text))
+                volume += count
+            volumes.append(volume)
+    total, new = 0, {}
+    for number, text, count in read(today):
+        total += count
+        key = normalize(text)
+        if key not in seen:
+            entry = new.setdefault(key, [0, number, text])
+            entry[0] += count
+    report = []
+    if volumes:
+        expected = statistics.median(volumes) * fraction
+        ratio = total / expected if expected else float("inf")
+        if total >= 50 and (ratio >= 3 or ratio <= 1 / 3):
+            report.append(f"  volume {total} lines, expected about {expected:.0f} ({ratio:.1f}x)")
+        ranked = sorted(new.values(), key=lambda e: -e[0] * (10 if ALARM.search(e[2]) else 1))
+        for count, number, text in ranked[:top]:
+            flag = "!" if ALARM.search(text) else " "
+            report.append(f" {flag}new x{count} {today.parent.name}/{today.name}:{number}  {text[:200]}")
+        if len(ranked) > top:
+            report.append(f"  ... {len(ranked) - top} more new kinds of line")
+    elif total:
+        report.append(f"  {total} lines, no earlier days to compare")
+    return report
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description="What changed in the stream files today.")
+    parser.add_argument("--root", default="~/.local/share/mousa/streams")
+    parser.add_argument("--day", help="UTC day YYYY-MM-DD, default today (compared pro rata)")
+    parser.add_argument("--days", type=int, default=7, help="earlier days to compare with")
+    parser.add_argument("--top", type=int, default=5, help="new kinds of line shown per stream")
+    args = parser.parse_args(argv)
+    root = Path(os.path.expanduser(args.root))
+    now = datetime.now(timezone.utc)
+    day = args.day or now.strftime("%Y-%m-%d")
+    midnight = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+    fraction = min(1.0, max((now - midnight).total_seconds() / 86400, 1 / 24))
+    print(f"streams digest {day}, {fraction:.0%} of the day, against {args.days} days before"
+          f" in {root} ('!' = error-like; raw: rg -z -F 'text' NAME/{day}.raw.gz)")
+    quiet = 0
+    for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+        report = digest(folder, day, args.days, fraction, args.top)
+        if report:
+            print(folder.name)
+            print("\n".join(report))
+        else:
+            quiet += 1
+    print(f"{quiet} streams with nothing new")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

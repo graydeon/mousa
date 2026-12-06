@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+import gzip
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+DIGEST = Path(__file__).resolve().parent / "digest.py"
+
+
+def normal(day, n=100):
+    return "".join(f"{day}T10:{i % 60:02d}:00Z web[{100 + i}]: GET /api/item/{i * 7919} id=ab{i:06x}cd 200 in {i}.5 ms\n"
+                   for i in range(n))
+
+
+class TestDigest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.web = self.root / "web"
+        self.web.mkdir()
+        for d in range(1, 8):
+            day = f"2026-01-0{d}"
+            text = normal(day)
+            if d == 1:  # older days may be gzipped
+                self.web.joinpath(f"{day}.log.gz").write_bytes(gzip.compress(text.encode()))
+            else:
+                self.web.joinpath(f"{day}.log").write_text(text)
+        (self.root / "empty").mkdir()
+
+    def digest(self):
+        result = subprocess.run([sys.executable, str(DIGEST), "--root", str(self.root), "--day", "2026-01-08"],
+                                capture_output=True, text=True, check=True)
+        return result.stdout
+
+    def test_normal_day_prints_nothing_alarming(self):
+        self.web.joinpath("2026-01-08.log").write_text(normal("2026-01-08"))
+        out = self.digest()
+        self.assertNotIn("web", out)
+        self.assertIn("2 streams with nothing new", out)
+
+    def test_new_error_is_listed_first_with_its_line(self):
+        text = normal("2026-01-08")
+        text += "2026-01-08T11:00:00Z app[7]: worker started on queue mail\n" * 20
+        text += "2026-01-08T11:00:01Z disk[42]: error writing block 123456 on sda [x3]\n"
+        self.web.joinpath("2026-01-08.log").write_text(text)
+        lines = self.digest().splitlines()
+        start = lines.index("web")
+        self.assertRegex(lines[start + 1], r"^ !new x3 .*web/2026-01-08\.log:121  .*error writing block")
+        self.assertRegex(lines[start + 2], r"^  new x20 .*web/2026-01-08\.log:101  .*worker started")
+        self.assertNotIn("volume", "\n".join(lines))
+
+    def test_volume_spike_is_flagged(self):
+        self.web.joinpath("2026-01-08.log").write_text(normal("2026-01-08", 1000))
+        out = self.digest()
+        self.assertIn("web\n  volume 1000 lines, expected about 100 (10.0x)", out)
+        self.assertNotIn("new x", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
