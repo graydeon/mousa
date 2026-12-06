@@ -195,8 +195,9 @@ func TestDirectoryResyncDoesNotWriteReceipts(t *testing.T) {
 	run.run(false, "sync", root)
 	writeResyncRepro(t, root)
 	run.run(false, "sync", root)
-	if got := countRows(t, openRawStore(t, run.store), "ingest_receipts"); got != 0 {
-		t.Fatalf("receipts = %d, want 0", got)
+	var tables int
+	if err := openRawStore(t, run.store).QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name IN ('ingest_receipts', 'ingest_gaps')`).Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("ingest history tables = %d, err = %v; want none", tables, err)
 	}
 	run.run(false, "verify")
 }

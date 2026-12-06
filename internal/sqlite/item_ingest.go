@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
@@ -29,14 +28,24 @@ func (store *Store) ApplyItemIngest(ctx context.Context, source mousa.Source, ob
 		if err := scoped.PutObservation(ctx, observation); err != nil {
 			return err
 		}
+		if originTime != nil {
+			result, err := conn.ExecContext(ctx, `UPDATE observations SET origin_time_usec = ? WHERE id = ? AND (origin_time_usec IS NULL OR origin_time_usec = ?)`, *originTime, observation.ID[:], *originTime)
+			if err != nil {
+				return classify("write item origin time", err)
+			}
+			changed, err := result.RowsAffected()
+			if err != nil {
+				return classify("write item origin time", err)
+			}
+			if changed != 1 {
+				return wrap(CodeConflict, "ingest item", errors.New("origin time conflicts with accepted item"))
+			}
+		}
 		if err := scoped.PutArtifact(ctx, artifact); err != nil {
 			return err
 		}
 		if _, err := conn.ExecContext(ctx, `INSERT INTO source_ingest_state(source_id, collection_state) VALUES(?, 'active') ON CONFLICT(source_id) DO NOTHING`, source.ID[:]); err != nil {
 			return classify("initialize source state", err)
-		}
-		if originTime != nil {
-			return store.putLegacyItemOrigin(ctx, conn, source, observation, artifact, *originTime)
 		}
 		return nil
 	})
@@ -50,51 +59,15 @@ func (store *Store) ItemOriginTime(ctx context.Context, id mousa.ObservationID) 
 }
 
 func legacyItemOrigin(ctx context.Context, q queryRower, id mousa.ObservationID) (int64, error) {
-	var raw []byte
-	if err := q.QueryRowContext(ctx, `SELECT record_json FROM ingest_receipts WHERE observation_id = ?`, id[:]).Scan(&raw); err != nil {
+	var at sql.NullInt64
+	if err := q.QueryRowContext(ctx, `SELECT origin_time_usec FROM observations WHERE id = ?`, id[:]).Scan(&at); err != nil {
 		return 0, readError("get item origin time", err)
 	}
-	receipt, err := mousa.DecodeIngestReceipt(raw)
-	if err != nil || receipt.ObservationID != id {
-		return 0, integrity("get item origin time", "invalid legacy receipt")
-	}
-	if receipt.SourceReportedAtUsec == nil {
+	if !at.Valid {
 		return 0, readError("get item origin time", sql.ErrNoRows)
 	}
-	return *receipt.SourceReportedAtUsec, nil
-}
-
-// The legacy receipt bridge exists only to carry the origin time until schema
-// 13 adds observations.origin_time_usec; no other new item uses receipts.
-func (store *Store) putLegacyItemOrigin(ctx context.Context, conn *sql.Conn, source mousa.Source, observation mousa.Observation, artifact mousa.Artifact, origin int64) error {
-	old, err := legacyItemOrigin(ctx, conn, observation.ID)
-	if err == nil {
-		if old != origin {
-			return wrap(CodeConflict, "ingest item", errors.New("origin time conflicts with accepted item"))
-		}
-		return nil
+	if at.Int64 <= 0 {
+		return 0, integrity("get item origin time", "invalid origin time")
 	}
-	if !IsCode(err, CodeNotFound) {
-		return err
-	}
-	var exists bool
-	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ingest_receipts WHERE observation_id = ?)`, observation.ID[:]).Scan(&exists); err != nil {
-		return classify("check legacy item origin", err)
-	}
-	if exists {
-		return wrap(CodeConflict, "ingest item", errors.New("accepted item has no origin time"))
-	}
-	batch := mousa.IngestBatch{AdapterID: "mousa-local", AdapterVersion: "1", Initiative: mousa.InitiativePush, Form: mousa.FormItem, CapturedAtUsec: time.Now().UnixMicro(), SourceReportedAtUsec: &origin, Source: source, Observation: observation, Artifacts: []mousa.Artifact{artifact}}
-	receipt, err := batch.Receipt()
-	if err != nil {
-		return wrap(CodeInvalidRecord, "ingest item", err)
-	}
-	raw, err := mousa.EncodeIngestReceipt(receipt)
-	if err != nil {
-		return wrap(CodeInvalidRecord, "ingest item", err)
-	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO ingest_receipts(observation_id, source_id, initiative, form, captured_at_usec, record_json) VALUES(?, ?, ?, ?, ?, ?)`, observation.ID[:], source.ID[:], receipt.Initiative, receipt.Form, receipt.CapturedAtUsec, raw); err != nil {
-		return classify("ingest item", err)
-	}
-	return store.activity.appendLog(ctx, conn, mousa.LogKindIngestReceipt, observation.ID[:], source.ID[:], raw)
+	return at.Int64, nil
 }

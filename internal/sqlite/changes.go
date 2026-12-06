@@ -39,7 +39,7 @@ type ChangePage struct {
 	More      bool     `json:"more"`
 }
 
-const ownerWriteKinds = `'ingest_receipt','access_event','item_change','source_withdrawal','note','path_move','source_history','grant','collection_member'`
+const ownerWriteKinds = `'item_change','source_withdrawal','note','path_move'`
 
 // Changes reads one page from a snapshot. A withdrawn source contributes
 // withdrawal notices only, never its item history.

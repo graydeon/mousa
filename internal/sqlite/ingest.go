@@ -419,11 +419,11 @@ func (store *Store) WithdrawSource(ctx context.Context, withdrawal mousa.SourceW
 			if err != nil || !reflect.DeepEqual(stored, withdrawal) {
 				return integrity("withdraw source", "withdrawal read-back disagrees")
 			}
-			state, err := getIngestState(ctx, conn, withdrawal.SourceID)
+			state, err := sourceLifecycle(ctx, conn, withdrawal.SourceID)
 			if err != nil {
 				return integrity("withdraw source", "source state is missing or damaged")
 			}
-			if state.CollectionState == mousa.CollectionWithdrawn && (state.CurrentWithdrawalID == nil || *state.CurrentWithdrawalID != withdrawal.ID) {
+			if state.CollectionState != mousa.CollectionWithdrawn || state.CurrentWithdrawalID == nil || *state.CurrentWithdrawalID != withdrawal.ID {
 				return wrap(CodeConflict, "withdraw source", errors.New("historical withdrawal is not current"))
 			}
 			return nil
@@ -431,12 +431,12 @@ func (store *Store) WithdrawSource(ctx context.Context, withdrawal mousa.SourceW
 		if !errors.Is(err, sql.ErrNoRows) {
 			return classify("withdraw source", err)
 		}
-		state, stateErr := getIngestState(ctx, conn, withdrawal.SourceID)
+		state, stateErr := sourceLifecycle(ctx, conn, withdrawal.SourceID)
 		if stateErr != nil && !IsCode(stateErr, CodeNotFound) {
 			return stateErr
 		}
 		if IsCode(stateErr, CodeNotFound) {
-			state = mousa.IngestState{SourceID: withdrawal.SourceID, CollectionState: mousa.CollectionActive}
+			state = SourceLifecycle{CollectionState: mousa.CollectionActive}
 		}
 		if state.CollectionState == mousa.CollectionWithdrawn {
 			return wrap(CodeConflict, "withdraw source", errors.New("source is already withdrawn"))
@@ -449,14 +449,14 @@ func (store *Store) WithdrawSource(ctx context.Context, withdrawal mousa.SourceW
 		}
 		state.CollectionState = mousa.CollectionWithdrawn
 		state.CurrentWithdrawalID = &withdrawal.ID
-		if err := putIngestState(ctx, conn, state); err != nil {
-			return err
+		if _, err := conn.ExecContext(ctx, `INSERT INTO source_ingest_state(source_id, collection_state, current_withdrawal_id) VALUES(?, 'withdrawn', ?) ON CONFLICT(source_id) DO UPDATE SET collection_state = excluded.collection_state, current_withdrawal_id = excluded.current_withdrawal_id`, withdrawal.SourceID[:], withdrawal.ID[:]); err != nil {
+			return classify("withdraw source", err)
 		}
 		stored, err := getSourceWithdrawal(ctx, conn, withdrawal.ID)
 		if err != nil || !reflect.DeepEqual(stored, withdrawal) {
 			return integrity("withdraw source", "withdrawal read-back disagrees")
 		}
-		storedState, err := getIngestState(ctx, conn, withdrawal.SourceID)
+		storedState, err := sourceLifecycle(ctx, conn, withdrawal.SourceID)
 		if err != nil || !reflect.DeepEqual(storedState, state) {
 			return integrity("withdraw source", "state read-back disagrees")
 		}

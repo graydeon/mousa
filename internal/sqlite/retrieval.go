@@ -195,7 +195,7 @@ func lexicalSourceEvidence(ctx context.Context, q queryer, paths []mousa.Evidenc
 			continue
 		}
 		seen[path.SourceID] = struct{}{}
-		state, err := getIngestState(ctx, q, path.SourceID)
+		state, err := sourceLifecycle(ctx, q, path.SourceID)
 		if err != nil {
 			if IsCode(err, CodeNotFound) {
 				sources = append(sources, mousa.SourceLifecycleEvidence{SourceID: path.SourceID})
@@ -204,8 +204,7 @@ func lexicalSourceEvidence(ctx context.Context, q queryer, paths []mousa.Evidenc
 			return nil, err
 		}
 		sources = append(sources, mousa.SourceLifecycleEvidence{
-			SourceID: state.SourceID, StatePresent: true, CollectionState: state.CollectionState,
-			LastObservationID: state.LastObservationID, CurrentWithdrawalID: state.CurrentWithdrawalID, LastCapturedAtUsec: state.LastCapturedAtUsec,
+			SourceID: path.SourceID, StatePresent: true, CollectionState: state.CollectionState, CurrentWithdrawalID: state.CurrentWithdrawalID,
 		})
 	}
 	return sources, nil
