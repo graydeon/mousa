@@ -113,6 +113,27 @@ class ScrubTests(unittest.TestCase):
         out = self.assert_redacted("https://user:abc123secret@example.test/path", "abc123secret", "[REDACTED:url-password]")
         self.assertIn("https://user:[REDACTED:url-password]@example.test/path", out)
 
+    def test_url_password_containing_at(self):
+        out = self.assert_redacted("https://user:p@ss@word@example.test/x", "ss@word", "[REDACTED:url-password]")
+        self.assertEqual("https://user:[REDACTED:url-password]@example.test/x", out)
+        out, _ = scrub("postgres://u:pw@db.test/name?next=a@b")
+        self.assertEqual("postgres://u:[REDACTED:url-password]@db.test/name?next=a@b", out)
+
+    def test_scrub_is_idempotent(self):
+        cases = [
+            "password=hunter2hunter2",
+            "export API_KEY=sk-" + "a1B2c3D4e5F6g7H8i9J0",
+            "pwd: abc]",
+            "api_key: 'abc'",
+            "https://user:p@ss@example.test/x",
+            "Authorization: Bearer abcdefghijklmnop",
+            "curl -u user:pass https://example.test",
+            "--token abcdefgh",
+        ]
+        for text in cases:
+            once, _ = scrub(text)
+            self.assertEqual(once, scrub(once)[0], text)
+
     def test_entropy_strings(self):
         hex_secret = ("a1b2c3d4e5f6" * 4)[:48]
         self.assert_redacted(f"hex {hex_secret}", hex_secret, "[REDACTED:hex]")
