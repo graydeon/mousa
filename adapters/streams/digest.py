@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print what changed in the stream files: volume against the last days, and kinds of line never seen before."""
+"""Print what changed in the stream files: new error kinds first, then volume against the last days and kinds of line never seen before."""
 import argparse
 from datetime import datetime, timedelta, timezone
 import gzip
@@ -44,11 +44,12 @@ def day_file(folder, day):
 
 
 def digest(folder, day, history, fraction, top, ignore=None):
-    """Return (report lines, whether the stream has earlier days). Empty when nothing stands out.
-    Without earlier days every line is new, so only error-like kinds are shown."""
+    """Return (report lines, whether the stream has earlier days, new error-like kinds as
+    (count, line number, text)). Without earlier days every line is new, so only error-like
+    kinds are shown and none counts as a new error."""
     today = day_file(folder, day)
     if today is None:
-        return [], True
+        return [], True, []
     seen, volumes = set(), []
     for back in range(1, history + 1):
         path = day_file(folder, (datetime.fromisoformat(day) - timedelta(days=back)).strftime("%Y-%m-%d"))
@@ -80,7 +81,8 @@ def digest(folder, day, history, fraction, top, ignore=None):
         report.append(f" {flag}{'new ' if volumes else ''}x{count} {today.parent.name}/{today.name}:{number}  {text[:200]}")
     if len(ranked) > top:
         report.append(f"  ... {len(ranked) - top} more {'new ' if volumes else 'error-like '}kinds of line")
-    return report, bool(volumes)
+    errors = [e for e in ranked if volumes and ALARM.search(e[2])]
+    return report, bool(volumes), errors
 
 
 def main(argv):
@@ -108,15 +110,26 @@ def main(argv):
     fraction = min(1.0, max((now - midnight).total_seconds() / 86400, 1 / 24))
     print(f"streams digest {day}, {fraction:.0%} of the day, against {args.days} days before"
           f" in {root} ('!' = error-like; raw: rg -z -F 'text' NAME/{day}.raw.gz)")
-    quiet, fresh, sections = 0, [], []
+    quiet, fresh, sections, errors = 0, [], [], []
     for folder in sorted(p for p in root.iterdir() if p.is_dir()):
-        report, history = digest(folder, day, args.days, fraction, args.top, ignore)
+        report, history, new_errors = digest(folder, day, args.days, fraction, args.top, ignore)
+        errors += [(count, f"{folder.name}/{day_file(folder, day).name}:{number}", text)
+                   for count, number, text in new_errors]
         if not history:
             fresh.append(folder.name)
         if report:
             sections.append(folder.name + "\n" + "\n".join(report))
         else:
             quiet += 1
+    if errors:
+        # What is new leads: error kinds no earlier day of the same stream had.
+        print(f"new error kinds, not in the {args.days} days before:")
+        errors.sort(key=lambda e: -e[0])
+        for count, where, text in errors[:15]:
+            print(f" x{count} {where}  {text[:200]}")
+        if len(errors) > 15:
+            print(f" ... {len(errors) - 15} more")
+        print()
     if fresh:
         print(f"no earlier days for {len(fresh)} streams; for those only error-like lines are shown")
     if sections:

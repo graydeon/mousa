@@ -83,6 +83,28 @@ class TestDigest(unittest.TestCase):
         self.assertIn("error writing block", out)
         self.assertIn("locale", self.digest())
 
+    def test_new_errors_lead_the_digest_across_streams(self):
+        old_error = "2026-01-0{d}T09:00:00Z disk[42]: error reading block 77 on sdb\n"
+        for d in range(2, 8):
+            path = self.web / f"2026-01-0{d}.log"
+            path.write_text(path.read_text() + old_error.format(d=d))
+        api = self.root / "api"
+        api.mkdir()
+        for d in range(1, 8):
+            api.joinpath(f"2026-01-0{d}.log").write_text(normal(f"2026-01-0{d}"))
+        self.web.joinpath("2026-01-08.log").write_text(
+            normal("2026-01-08") + old_error.format(d=8)
+            + "2026-01-08T11:00:01Z app[7]: queue mail failed: connection refused [x4]\n")
+        api.joinpath("2026-01-08.log").write_text(
+            normal("2026-01-08") + "2026-01-08T11:30:00Z api[9]: panic: nil map in handler 55\n")
+        lines = self.digest().splitlines()
+        top = lines.index("new error kinds, not in the 7 days before:")
+        self.assertEqual(top, 1)
+        self.assertRegex(lines[top + 1], r"^ x4 web/2026-01-08\.log:102  .*connection refused")
+        self.assertRegex(lines[top + 2], r"^ x1 api/2026-01-08\.log:101  .*panic: nil map")
+        self.assertNotIn("error reading block", "\n".join(lines[top:top + 4]))
+        self.assertTrue(lines[top + 3] == "" or not lines[top + 3].startswith(" x"))
+
 
 if __name__ == "__main__":
     unittest.main()
