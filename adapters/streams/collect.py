@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -58,30 +59,33 @@ def replace(path, text):
     os.replace(temp, path)
 
 
+def shell(command, env, data, timeout, what):
+    """Run a shell command; on timeout kill its whole process group (ssh, pipes)."""
+    with subprocess.Popen(command, shell=True, env=env, stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
+                          stdout=subprocess.PIPE, start_new_session=True) as process:
+        try:
+            out, _ = process.communicate(data, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+            raise RuntimeError(f"{what} timed out after {timeout} s") from None
+    if process.returncode:
+        raise RuntimeError(f"{what} exit {process.returncode}")
+    return out
+
+
 def run(name, stream, since, until, cursor, timeout):
     """Run one window. Return (raw, text, cursor) or raise RuntimeError."""
     _, command, text_filter = stream
     env = dict(os.environ, SINCE=str(since), UNTIL=str(until), CURSOR=cursor, STREAM=name)
-    try:
-        result = subprocess.run(command, shell=True, env=env, stdout=subprocess.PIPE, timeout=timeout)
-        if result.returncode:
-            raise RuntimeError(f"command exit {result.returncode}")
-        raw = result.stdout
-        # A source with its own cursor (journalctl --show-cursor) ends with "-- cursor: X".
-        head, _, tail = raw.rstrip(b"\n").rpartition(b"\n")
-        if tail.startswith(b"-- cursor: "):
-            cursor = tail[11:].decode()
-            head = head.rstrip(b"\n")  # blank lines before the cursor line are dropped
-            raw = head + b"\n" if head else b""
-        text = raw
-        if text_filter:
-            result = subprocess.run(text_filter, shell=True, env=env, input=raw,
-                                    stdout=subprocess.PIPE, timeout=timeout)
-            if result.returncode:
-                raise RuntimeError(f"text filter exit {result.returncode}")
-            text = result.stdout
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"timed out after {timeout} s") from None
+    raw = shell(command, env, None, timeout, "command")
+    # A source with its own cursor (journalctl --show-cursor) ends with "-- cursor: X".
+    head, _, tail = raw.rstrip(b"\n").rpartition(b"\n")
+    if tail.startswith(b"-- cursor: "):
+        cursor = tail[11:].decode()
+        head = head.rstrip(b"\n")  # blank lines before the cursor line are dropped
+        raw = head + b"\n" if head else b""
+    text = shell(text_filter, env, raw, timeout, "text filter") if text_filter else raw
     text, _ = scrub(text.decode("utf-8", "replace"))
     if text and not text.endswith("\n"):
         text += "\n"
@@ -160,7 +164,8 @@ def main(argv):
                 continue
             else:
                 since = now - every
-            if not args.names and until - since < every:
+            # A timer fires up to a minute late or early: due within a fifth of the interval.
+            if not args.names and until - since < every - every // 5:
                 continue
         if until <= since:
             print(f"{name}: empty window", file=sys.stderr)

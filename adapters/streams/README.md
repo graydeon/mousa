@@ -21,7 +21,7 @@ switch-syslog  ask    'LOKI=http://loki:3100 bin/loki switch-syslog'
 cpu-hourly     ask    'PROM=http://prom:9090 bin/prom "avg by (instance) (1 - rate(node_cpu_seconds_total{mode=\"idle\"}[1h]))" 3600'
 ```
 
-- `every` is how often the stream is due (`30s`, `5m`, `1h`, `1d`), or `ask` for a stream that runs only on request.
+- `every` is how often the stream is due (`30s`, `5m`, `1h`, `1d`), or `ask` for a stream that runs only on request. A stream is due once four fifths of `every` have passed, so a timer that fires a little early does not skip a turn.
 - The command runs with `SINCE` and `UNTIL` (Unix seconds) set. The window starts where the last good run ended, so a command that honours both neither skips nor repeats lines.
 - A source with its own cursor can end its output with a line `-- cursor: X` (journalctl `--show-cursor` does). `X` is kept beside the stream and given back as `CURSOR` next time. A journal read by cursor never misses an entry that arrived late.
 - The optional text filter turns the raw output into searchable text (JSON to lines, numbers to a summary). It gets the same variables.
@@ -48,7 +48,7 @@ A window asked for with `--since` goes to its own file and does not move the str
 
 Under `~/.local/share/mousa/streams/` (private, created mode 0700):
 
-- `<name>/<YYYY-MM-DD>.log`: scrubbed text, appended per run, named by the UTC day the window ended. Search with `rg words ~/.local/share/mousa/streams/`.
+- `<name>/<YYYY-MM-DD>.log`: scrubbed text, appended per run, named by the UTC day the window ended (a window that crosses midnight goes wholly into that day). Search with `rg words ~/.local/share/mousa/streams/`.
 - `<name>/<YYYY-MM-DD>.raw.gz`: the command's output exactly as received, one gzip member per run (`zcat` or `rg -z` read it).
 - `<name>/cursor` (window end), `<name>/source-cursor`, `<name>/last` (the last run line).
 - `runs.log`: one line per run: `<time> <name> ok|fail <since> <until> <text lines> <raw bytes> <seconds>`.

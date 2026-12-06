@@ -99,6 +99,23 @@ class TestCollect(unittest.TestCase):
         self.collect()
         self.assertEqual(self.logs("s"), "x\n")
 
+    def test_timer_a_little_early_still_runs(self):
+        self.write("e 5m 'echo ran'\n")
+        self.root.joinpath("e").mkdir(parents=True)
+        self.root.joinpath("e/cursor").write_text(f"{int(time.time()) - 250}\n")
+        self.collect()
+        self.assertEqual(self.logs("e"), "ran\n")
+
+    def test_timeout_kills_the_whole_command(self):
+        marker = self.dir / "marker"
+        self.write(f"k 1s 'sh -c \"sleep 2; touch {marker}\"; echo done'\n")
+        result = self.collect("k", "--timeout", "1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("timed out", result.stderr)
+        time.sleep(1.5)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.logs("k"), "")
+
     def test_bad_config_is_refused(self):
         for line in ("x 5m\n", "X 5m 'echo'\n", "x 0m 'echo'\n", "x 5 'echo'\n", "x 1m a\nx 1m b\n"):
             self.write(line)
