@@ -44,4 +44,13 @@ func TestStats(t *testing.T) {
 			t.Fatalf("stats line %q has a count without a time", line)
 		}
 	}
+
+	endpoint, writerToken, _ := readLogDaemon(t, run)
+	code, served, stderr := runEndpoint(t, endpoint, writerToken, "", "stats")
+	if code != 0 {
+		t.Fatalf("served stats: %d %s", code, stderr)
+	}
+	if served != string(out) {
+		t.Fatalf("served stats differ from local:\nlocal:\n%s\nserved:\n%s", out, served)
+	}
 }

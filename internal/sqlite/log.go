@@ -34,12 +34,14 @@ const logRecordColumns = `SELECT l.seq, l.kind, l.record_id, l.source_id, l.leaf
   coalesce(i.record_json, w.record_json, n.record_json, p.record_json),
   coalesce(i.source_id, w.source_id, n.source_id, p.source_id)`
 
-const logRecordFrom = `
-FROM log l
+const logRecordJoins = `
 LEFT JOIN item_changes i ON l.kind = 'item_change' AND i.id = l.record_id
 LEFT JOIN source_withdrawals w ON l.kind = 'source_withdrawal' AND w.id = l.record_id
 LEFT JOIN notes n ON l.kind = 'note' AND n.id = l.record_id
 LEFT JOIN path_moves p ON l.kind = 'path_move' AND p.id = l.record_id`
+
+const logRecordFrom = `
+FROM log l` + logRecordJoins
 
 func checkLeaf(kind string, sourceID, leaf, record, recordSource []byte) error {
 	if record == nil {

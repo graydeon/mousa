@@ -11,7 +11,7 @@ import (
 
 const changePageSize = 256
 
-const changeRecordSQL = logRecordColumns + `, l.change_agent, l.change_at_usec, l.change_why` + logRecordFrom
+const changeRecordColumns = logRecordColumns + `, l.change_agent, l.change_at_usec, l.change_why`
 
 type Change struct {
 	Seq        uint64                  `json:"seq"`
@@ -33,8 +33,6 @@ type ChangePage struct {
 	NextIndex uint64   `json:"next_index"`
 	More      bool     `json:"more"`
 }
-
-const ownerWriteKinds = `'item_change','source_withdrawal','note','path_move'`
 
 // Changes reads one page from a snapshot. A withdrawn source contributes
 // withdrawal notices only, never its item history.
@@ -137,10 +135,13 @@ func changeScope(ctx context.Context, q queryer, scope mousa.Scope) ([]mousa.Sou
 
 func readChangePage(ctx context.Context, q queryer, since uint64, allowed, withdrawn []mousa.SourceID, ownerActivity bool, page *ChangePage) error {
 	args := []any{since, page.NextIndex}
-	var filters []string
+	from := logRecordFrom
+	filter := ""
 	if ownerActivity {
-		filters = append(filters, `l.kind IN (`+ownerWriteKinds+`)`)
+		// Owner activity covers the write log; a rowid scan avoids the kind-index lookup and sort for every page.
+		from = "\nFROM log l NOT INDEXED" + logRecordJoins
 	} else {
+		var filters []string
 		add := func(sources []mousa.SourceID, kinds string) {
 			if len(sources) != 0 {
 				filters = append(filters, `(l.kind IN (`+kinds+`) AND l.source_id IN (`+strings.Repeat("?,", len(sources)-1)+`?))`)
@@ -151,10 +152,11 @@ func readChangePage(ctx context.Context, q queryer, since uint64, allowed, withd
 		}
 		add(allowed, `'item_change', 'source_withdrawal'`)
 		add(withdrawn, `'source_withdrawal'`)
+		filter = ` AND (` + strings.Join(filters, ` OR `) + `)`
 	}
 	args = append(args, changePageSize+1)
-	rows, err := q.QueryContext(ctx, changeRecordSQL+` WHERE l.seq > ? AND l.seq <= ? AND (`+
-		strings.Join(filters, ` OR `)+`) ORDER BY l.seq LIMIT ?`, args...)
+	rows, err := q.QueryContext(ctx, changeRecordColumns+from+` WHERE l.seq > ? AND l.seq <= ?`+filter+
+		` ORDER BY l.seq LIMIT ?`, args...)
 	if err != nil {
 		return classify("read changes", err)
 	}
