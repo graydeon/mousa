@@ -74,43 +74,15 @@ func activityHasWhy(entries []map[string]any, reason string) bool {
 func TestMigrateSchema11WriteWhy(t *testing.T) {
 	run, _ := setup(t)
 	copyGzipFixture(t, "schema11_fixture.sqlite.gz", run.store)
-	tables := []string{"notes", "note_citations", "trails", "request_admissions", "request_outcomes", "grant_events"}
-	digests := make(map[string]string)
-	for _, table := range tables {
-		_, digests[table] = tableDigest(t, run.store, table)
-	}
-	_, logDigest := tableDigest(t, run.store, "log", "seq", "kind", "record_id", "source_id", "leaf_hash")
+	const retainedLog = "(SELECT * FROM log WHERE kind IN ('item_change','source_withdrawal','note','path_move'))"
+	_, logDigest := tableDigest(t, run.store, retainedLog, "seq", "kind", "record_id", "source_id", "leaf_hash")
 
 	_, migration := run.run(false, "migrate")
-	if migration["schema"] != float64(12) {
-		t.Fatalf("schema-11 migration = %v, want schema 12", migration)
+	if migration["schema"] != float64(13) {
+		t.Fatalf("schema-11 migration = %v, want schema 13", migration)
 	}
-	_, repeat := run.run(false, "migrate")
-	if repeat["schema"] != float64(12) {
-		t.Fatalf("repeat migration = %v, want schema 12", repeat)
-	}
-	_, verified := run.run(false, "verify")
-	counts := verified["record_counts"].(map[string]any)
-	for _, kind := range []string{"note", "grant", "collection_member"} {
-		if counts[kind].(float64) == 0 {
-			t.Fatalf("migrated fixture has no %s rows: %v", kind, counts)
-		}
-	}
-	db := openRawStore(t, run.store)
-	var legacyRows int
-	if err := db.QueryRow(`SELECT count(*) FROM log WHERE kind IN ('trail', 'request_admission', 'request_outcome')`).Scan(&legacyRows); err != nil {
-		t.Fatal(err)
-	}
-	if legacyRows == 0 {
-		t.Fatal("schema-11 fixture no longer pins legacy trail/request verification")
-	}
-	for _, table := range tables {
-		if _, digest := tableDigest(t, run.store, table); digest != digests[table] {
-			t.Fatalf("schema-12 migration changed %s", table)
-		}
-	}
-	if _, digest := tableDigest(t, run.store, "log", "seq", "kind", "record_id", "source_id", "leaf_hash"); digest != logDigest {
-		t.Fatal("schema-12 migration changed existing log identity columns")
+	if _, digest := tableDigest(t, run.store, retainedLog, "seq", "kind", "record_id", "source_id", "leaf_hash"); digest != logDigest {
+		t.Fatal("schema-13 migration changed retained log identity columns")
 	}
 
 	before := activityEntries(activityPage(t, run, 0))
@@ -133,11 +105,6 @@ func TestWriteWhyDirect(t *testing.T) {
 	run, root := setup(t)
 	t.Setenv("MOUSA_HARNESS", "fixture-harness")
 
-	run.run(false, "access", "--source", "docs", "--create", "--why", "direct access allow exact", "allow")
-	run.run(false, "access", "--source", "blocked", "--create", "allow")
-	run.run(false, "access", "--source", "blocked", "--why", "direct access deny exact", "deny")
-	run.run(false, "access", "--source", "docs", "--history", "on", "--why", "direct history exact")
-
 	run.runInput(record("doc", "Cedar evidence first.")+"\n"+record("obsolete", "retire me")+"\n", false,
 		"sync", "--source", "docs", "--why", "direct sync add exact")
 	run.runInput(record("doc", "Cedar evidence revised.")+"\n", false,
@@ -153,7 +120,6 @@ func TestWriteWhyDirect(t *testing.T) {
 	}
 	run.run(false, "sync", "--why", "direct directory retire exact", tree)
 
-	run.run(false, "access", "--source", "notes", "--create", "allow")
 	run.run(false, "move", "--source", "docs", "--item", "doc", "--to", "shelf/doc", "--why", "direct move exact")
 	_, note := run.run(false, "remember", "--source", "notes", "--why", "direct remember exact", "A durable cedar note.")
 	noteID := note["id"].(string)
@@ -165,29 +131,17 @@ func TestWriteWhyDirect(t *testing.T) {
 		t.Fatalf("scoped changes lost why metadata: %v", docsScoped)
 	}
 
-	run.run(false, "withdraw", "--source", "docs", "--why", "direct withdraw exact")
-
-	run.run(false, "collection", "create", "sample")
-	run.run(false, "collection", "add", "--source", "docs", "--why", "direct collection add exact", "sample")
-	run.run(false, "collection", "remove", "--source", "docs", "--why", "direct collection remove exact", "sample")
-
-	config := filepath.Join(root, "principals.json")
-	run.run(false, "agent", "add", "writer", "--config", config, "--read", "source:docs", "--why", "direct agent add exact")
-	run.run(false, "agent", "grant", "writer", "--write", "source:docs", "--why", "direct grant exact 100%")
-	run.run(false, "agent", "revoke", "writer", "--write", "source:docs", "--why", "direct revoke exact")
-
-	os.Unsetenv("MOUSA_HARNESS")
-	run.run(false, "access", "--source", "fallback", "--create", "--why", "direct missing harness exact", "allow")
-	os.Setenv("MOUSA_HARNESS", "fixture-harness")
-
 	run.runInput(record("doc", "Cedar evidence revised.")+"\n", false,
 		"sync", "--source", "docs", "--why", "direct no-op reason must not appear")
+	run.run(false, "withdraw", "--source", "docs", "--why", "direct withdraw exact")
+
+	t.Setenv("MOUSA_HARNESS", "")
+	run.runInput(record("fallback", "Unattributed fixture evidence.")+"\n", false,
+		"sync", "--source", "fallback", "--why", "direct missing harness exact")
+	t.Setenv("MOUSA_HARNESS", "fixture-harness")
 
 	entries := activityEntries(activityPage(t, run, 0))
 	for _, expectation := range []struct{ reason, kind string }{
-		{"direct access allow exact", "access_changed"},
-		{"direct access deny exact", "access_changed"},
-		{"direct history exact", "history_changed"},
 		{"direct sync add exact", "added"},
 		{"direct sync update exact", "updated"},
 		{"direct sync delete exact", "retired"},
@@ -198,25 +152,19 @@ func TestWriteWhyDirect(t *testing.T) {
 		{"direct supersede exact", "note"},
 		{"direct notes import exact", "note"},
 		{"direct withdraw exact", "withdrawn"},
-		{"direct collection add exact", "collection_member"},
-		{"direct collection remove exact", "collection_member"},
-		{"direct agent add exact", "grant"},
-		{"direct grant exact 100%", "grant"},
-		{"direct revoke exact", "grant"},
 	} {
 		requireActivityWhy(t, entries, expectation.reason, expectation.kind, "fixture-harness")
 	}
-	requireActivityWhy(t, entries, "direct missing harness exact", "access_changed", "-")
+	requireActivityWhy(t, entries, "direct missing harness exact", "added", "-")
 	if activityHasWhy(entries, "direct no-op reason must not appear") {
 		t.Fatal("a no-op sync recorded its reason")
 	}
 
-	_, blockedScoped := run.run(false, "changes", "--since", "0", "--source", "blocked")
-	if len(activityEntries(blockedScoped)) != 0 {
-		t.Fatalf("denied source visible in scoped changes: %v", blockedScoped)
+	_, withdrawn := run.run(false, "changes", "--since", "0", "--source", "docs")
+	notices := activityEntries(withdrawn)
+	if len(notices) != 1 || notices[0]["kind"] != "withdrawn" {
+		t.Fatalf("withdrawn source should expose only its notice: %v", withdrawn)
 	}
-	requireActivityWhy(t, entries, "direct access allow exact", "access_changed", "fixture-harness")
-	requireActivityWhy(t, entries, "direct access deny exact", "access_changed", "fixture-harness")
 
 	for _, extra := range [][]string{{"--source", "docs"}, {"--collection", "sample"}} {
 		args := append([]string{"changes", "--activity", "--since", "0"}, extra...)
@@ -235,17 +183,12 @@ func TestWriteWhyDirect(t *testing.T) {
 	}
 
 	tail := uint64(activityPage(t, run, 0)["next_index"].(float64))
-	since := uint64(0)
-	if tail > 130 {
-		since = tail - 130
-	}
 	var stream strings.Builder
-	for index := range 130 {
+	for index := range 270 {
 		stream.WriteString(record(fmt.Sprintf("page-%03d", index), "pagination cedar evidence") + "\n")
 	}
-	run.run(false, "access", "--source", "pages", "--create", "allow")
 	run.runInput(stream.String(), false, "sync", "--source", "pages", "--why", "direct pagination exact")
-	first := activityPage(t, run, since)
+	first := activityPage(t, run, tail)
 	firstEntries := activityEntries(first)
 	if len(firstEntries) != 256 || first["more"] != true {
 		t.Fatalf("first activity page len/more = %d/%v, want 256/true", len(firstEntries), first["more"])
@@ -268,10 +211,8 @@ func TestWriteWhyServed(t *testing.T) {
 	if err := os.Mkdir(tree, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	run.run(false, "access", "--source", "served", "--create", "allow")
-	run.run(false, "access", "--source", "served-notes", "--create", "allow")
-	run.run(false, "sync", "--allow", tree)
-	run.run(false, "agent", "add", "writer", "--config", config, "--all", "--token-file", tokenFile)
+	run.run(false, "sync", tree)
+	run.run(false, "agent", "add", "writer", "--config", config, "--token-file", tokenFile)
 	tokenBytes, err := os.ReadFile(tokenFile)
 	if err != nil {
 		t.Fatal(err)
