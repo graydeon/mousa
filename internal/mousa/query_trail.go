@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	DefaultQueryLimit             = 10
 	MaxQueryCandidates            = 200
 	MaxScopeSources               = 128
 	ScopedBM25                    = "fts5-bm25-ancestry-shard-v1"
@@ -167,11 +168,6 @@ type Branch struct {
 
 type Candidate struct {
 	ContentSHA256    SHA256           `json:"content_sha256"`
-	Cost             uint64           `json:"cost"`
-	DuplicateOf      SegmentID        `json:"duplicate_of,omitzero"`
-	Extracts         []TrailExtract   `json:"extracts,omitempty"`
-	Omitted          string           `json:"omitted,omitempty"`
-	Packed           string           `json:"packed"`
 	Range            ByteRange        `json:"range"`
 	Rank             int              `json:"rank"`
 	Rejected         []string         `json:"rejected,omitempty"`
@@ -181,17 +177,9 @@ type Candidate struct {
 	SourceIDs        []SourceID       `json:"source_ids"`
 }
 
-// MetaPathV1 records a collection candidate whose snapshot path starts with _.
-const MetaPathV1 = "meta-path-v1"
-
 type ByteRange struct {
 	End   uint64 `json:"end"`
 	Start uint64 `json:"start"`
-}
-
-type TrailExtract struct {
-	Range  ByteRange `json:"range"`
-	SHA256 SHA256    `json:"sha256"`
 }
 
 type TrailScore struct {
@@ -238,11 +226,6 @@ func DecideAbstention(retrieval Retrieval) *Abstention {
 		return nil
 	}
 	return &Abstention{Missing: missing, Policy: ZeroDFV1}
-}
-
-type Packing struct {
-	Policy string `json:"policy"`
-	Used   uint64 `json:"used"`
 }
 
 func queryText(value string) bool {
@@ -432,132 +415,4 @@ func RankCandidates(candidates []Candidate, branchCount int) error {
 		}
 	}
 	return nil
-}
-
-// ApplyFirstFit packs whole segments, skipping over budget omissions and
-// suppressing duplicates of segments already packed. Every segment a
-// supersession effect names is omitted; callers pass nil when the request
-// asked for superseded passages. MetaPathV1 is a recorded snapshot decision
-// and is not recomputed by packing; all other omissions are derived.
-func ApplyFirstFit(candidates []Candidate, budget uint64, supersession []SupersessionEffect) Packing {
-	return applyPacking(candidates, budget, supersession, nil)
-}
-
-// ApplyExtractV1 packs as ApplyFirstFit, except that a candidate larger than
-// min(budget/4, remaining room) is released as the extracts pick returns for
-// that limit, relative to the candidate's start. A candidate that whole
-// reports as its item's entire text, or for which pick returns nothing, is
-// held only to the remaining room, as first-fit would hold it. Both callbacks run only when needed,
-// so text and representation reads may be lazy.
-func ApplyExtractV1(candidates []Candidate, budget uint64, supersession []SupersessionEffect,
-	whole func(i int) (bool, error), pick func(i int, limit uint64) ([]ByteRange, error)) (Packing, error) {
-	if whole == nil || pick == nil {
-		return Packing{}, errors.New("extract-v1 packing requires callbacks")
-	}
-	var err error
-	packing := applyPacking(candidates, budget, supersession, &extractor{
-		whole: func(i int) bool {
-			if err != nil {
-				return false
-			}
-			var ok bool
-			ok, err = whole(i)
-			return ok
-		},
-		pick: func(i int, limit uint64) []ByteRange {
-			if err != nil {
-				return nil
-			}
-			var ranges []ByteRange
-			ranges, err = pick(i, limit)
-			return ranges
-		},
-	})
-	return packing, err
-}
-
-type extractor struct {
-	whole func(int) bool
-	pick  func(int, uint64) []ByteRange
-}
-
-func applyPacking(candidates []Candidate, budget uint64, supersession []SupersessionEffect, extract *extractor) Packing {
-	excluded := make(map[SegmentID]bool, len(supersession))
-	for _, effect := range supersession {
-		excluded[effect.SegmentID] = true
-	}
-	packing := Packing{Policy: PackingFirstFitV1}
-	share := budget
-	if extract != nil {
-		packing.Policy, share = PackingExtractV1, budget/extractV1Share
-	}
-	packed := make(map[SHA256]SegmentID)
-	for i := range candidates {
-		c := &candidates[i]
-		metaPath := c.Omitted == MetaPathV1
-		c.Packed, c.Omitted, c.DuplicateOf, c.Cost, c.Extracts = "none", "", SegmentID{}, 0, nil
-		if len(c.Rejected) != 0 {
-			continue
-		}
-		if metaPath {
-			c.Omitted = MetaPathV1
-			continue
-		}
-		if excluded[c.SegmentID] {
-			c.Omitted = "superseded"
-			continue
-		}
-		size := c.Range.End - c.Range.Start
-		room := budget - packing.Used
-		limit := min(share, room)
-		if previous, ok := packed[c.ContentSHA256]; ok {
-			c.Omitted, c.DuplicateOf = "duplicate", previous
-			continue
-		}
-		// extract-v1 never does worse than first-fit: a candidate that fits the
-		// room is released whole when it is its item's entire text or yields
-		// no extract (no line with a query term, or no line within the limit).
-		fits := extract != nil && size <= room
-		var ranges []ByteRange
-		if size > limit && !(fits && extract.whole(i)) {
-			ranges = pickWithin(extract, i, limit, size)
-		}
-		if size <= limit || (fits && ranges == nil) {
-			c.Packed, c.Cost = "full", size
-			packing.Used += size
-			packed[c.ContentSHA256] = c.SegmentID
-		} else if ranges != nil {
-			c.Packed = "extract"
-			for _, r := range ranges {
-				c.Extracts = append(c.Extracts, TrailExtract{Range: ByteRange{Start: c.Range.Start + r.Start, End: c.Range.Start + r.End}})
-				c.Cost += r.End - r.Start
-			}
-			packing.Used += c.Cost
-			packed[c.ContentSHA256] = c.SegmentID
-		} else {
-			c.Omitted = "budget"
-		}
-	}
-	return packing
-}
-
-// pickWithin discards a pick that is not sorted, disjoint, nonempty and
-// inside both the segment and the limit.
-func pickWithin(extract *extractor, i int, limit, size uint64) []ByteRange {
-	if extract == nil || limit == 0 {
-		return nil
-	}
-	ranges := extract.pick(i, limit)
-	total, at := uint64(0), uint64(0)
-	for j, r := range ranges {
-		if r.Start >= r.End || r.End > size || (j > 0 && r.Start < at) {
-			return nil
-		}
-		total += r.End - r.Start
-		at = r.End
-	}
-	if len(ranges) == 0 || total > limit {
-		return nil
-	}
-	return ranges
 }

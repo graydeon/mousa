@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
@@ -148,91 +149,50 @@ func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequ
 		candidates[hit.Segment.ID] = row
 		rows = append(rows, row.candidate)
 	}
-	branch := mousa.Branch{Terms: make([]string, 0, len(quoted))}
-	for _, term := range quoted {
-		branch.Terms = append(branch.Terms, term[1:len(term)-1])
-	}
-	// Record snapshot exclusions without changing the ranked candidates.
-	supersession := []mousa.SupersessionEffect{}
-	var marked map[mousa.SegmentID][]mousa.SHA256
-	if req.IncludeSuperseded {
-		marked = make(map[mousa.SegmentID][]mousa.SHA256)
-	}
-	for i := range rows {
-		candidate := &rows[i]
+	remaining := req.Budget.Limit
+	for _, candidate := range rows {
+		if len(result.Passages) == req.Limit || remaining == 0 {
+			break
+		}
 		if len(candidate.Rejected) != 0 {
 			continue
 		}
-		if req.Scope.Collection != "" {
-			row := candidates[candidate.SegmentID]
-			if row.location.item == "" {
-				location, err := reader.queryPassageLocation(ctx, row)
-				if err != nil {
-					return err
-				}
-				row.location = location
-			}
-			if strings.HasPrefix(row.location.path, "_") {
-				candidate.Omitted = mousa.MetaPathV1
-			}
-		}
-		if len(candidate.SourceIDs) != 1 {
-			continue
-		}
-		effect, err := noteSupersessionEffect(ctx, q, candidate.SourceIDs[0], candidate.RepresentationID, candidate.SegmentID)
-		if err != nil {
-			return err
-		}
-		if effect != nil {
-			supersession = append(supersession, *effect)
-			if marked != nil {
-				marked[effect.SegmentID] = effect.SupersededBy
-			}
-		}
-	}
-	if len(supersession) == 0 {
-		supersession = nil
-	} else {
-		slices.SortFunc(supersession, func(a, b mousa.SupersessionEffect) int {
-			return bytes.Compare(a.SegmentID[:], b.SegmentID[:])
-		})
-	}
-	var packSupersession []mousa.SupersessionEffect
-	if !req.IncludeSuperseded {
-		packSupersession = supersession
-	}
-	weights := mousa.ExtractWeights([]mousa.Branch{branch})
-	_, err = mousa.ApplyExtractV1(rows, req.Budget.Limit, packSupersession, func(i int) (bool, error) {
-		return wholeItem(ctx, reader.representation, rows[i])
-	}, func(i int, limit uint64) ([]mousa.ByteRange, error) {
-		return mousa.PickExtracts([]byte(candidates[rows[i].SegmentID].text), weights, limit), nil
-	})
-	if err != nil {
-		return wrap(CodeIntegrity, "pack candidates", err)
-	}
-	for _, candidate := range rows {
-		if candidate.Packed == "none" {
-			continue
-		}
 		row := candidates[candidate.SegmentID]
+		if req.Scope.Collection != "" {
+			location, err := reader.queryPassageLocation(ctx, row)
+			if err != nil {
+				return err
+			}
+			row.location = location
+			if strings.HasPrefix(location.path, "_") {
+				continue
+			}
+		}
+		var effect *mousa.SupersessionEffect
+		if len(candidate.SourceIDs) == 1 {
+			effect, err = noteSupersessionEffect(ctx, q, candidate.SourceIDs[0], candidate.RepresentationID, candidate.SegmentID)
+			if err != nil {
+				return err
+			}
+			if effect != nil && !req.IncludeSuperseded {
+				continue
+			}
+		}
 		passage, err := reader.queryPassage(ctx, row)
 		if err != nil {
 			return err
 		}
 		passage.Rank = candidate.Rank
-		if marked != nil && passage.Note != nil {
-			passage.Note.SupersededBy = marked[candidate.SegmentID]
+		if effect != nil && passage.Note != nil {
+			passage.Note.SupersededBy = effect.SupersededBy
 		}
-		if candidate.Packed == "full" {
-			result.Passages = append(result.Passages, passage)
-			continue
+		if !capPassage(&passage, remaining) {
+			break
 		}
-		for _, extract := range candidate.Extracts {
-			text := row.text[extract.Range.Start-candidate.Range.Start : extract.Range.End-candidate.Range.Start]
-			digest := mousa.SHA256(sha256.Sum256([]byte(text)))
-			part := passage
-			part.Range, part.Extract, part.ContentSHA256, part.Text = extract.Range, true, digest, text
-			result.Passages = append(result.Passages, part)
+		result.Passages = append(result.Passages, passage)
+		remaining -= uint64(len(passage.Text))
+		if passage.Extract {
+			break
 		}
 	}
 	return nil
@@ -467,14 +427,22 @@ func (r lexicalEvidenceReader) queryPassage(ctx context.Context, row *queryCandi
 	return passage, nil
 }
 
-// wholeItem reports whether a candidate segment is its representation's
-// entire text.
-func wholeItem(ctx context.Context, representation func(context.Context, mousa.RepresentationID) (mousa.Representation, error), c mousa.Candidate) (bool, error) {
-	if c.Range.Start != 0 {
-		return false, nil
+func capPassage(passage *mousa.Passage, remaining uint64) bool {
+	if uint64(len(passage.Text)) <= remaining {
+		return true
 	}
-	repr, err := representation(ctx, c.RepresentationID)
-	return err == nil && repr.ByteLength == c.Range.End, err
+	end := int(remaining) // remaining is smaller than the string length.
+	for end > 0 && !utf8.RuneStart(passage.Text[end]) {
+		end--
+	}
+	if end == 0 {
+		return false
+	}
+	passage.Text = passage.Text[:end]
+	passage.Range.End = passage.Range.Start + uint64(end)
+	passage.ContentSHA256 = mousa.SHA256(sha256.Sum256([]byte(passage.Text)))
+	passage.Extract = true
+	return true
 }
 
 func localRevisionSuffix(digest mousa.SHA256) string {

@@ -194,10 +194,10 @@ client configuration ($MOUSA_CONFIG, else <user config dir>/mousa/client.json):
 query options (before positional arguments):
   default                    one-line JSON with passages
   --full                     show passage metadata
-  --budget-bytes <positive>  released UTF-8 text bytes; default 8192, not model tokens
-  --limit <1-200>            lexical candidate limit; zero uses the default 200
+  --budget-bytes <positive>  maximum UTF-8 passage text bytes; default 8192, not model tokens
+  --limit <1-200>            maximum passages; default 10, range 1 to 200
   --mode lexical             query mode; only lexical is available
-  --include-superseded       pack passages whose notes were superseded
+  --include-superseded       include passages whose notes were superseded
 
 sync options (before positional arguments):
   --segment-policy fixed-v1|passage-v1
