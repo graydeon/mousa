@@ -9,44 +9,6 @@ import (
 	"github.com/graydeon/mousa/internal/sqlite"
 )
 
-func accessCommand(ctx context.Context, storePath string, args []string) error {
-	flags := newCommandFlags("access")
-	sourceID := flags.String("source", "", "external source ID")
-	history := flags.String("history", "", "retain retired segment text: on or off")
-	if err := flags.Parse(args); err != nil {
-		return usageError{err.Error()}
-	}
-	return historyCommand(ctx, storePath, *sourceID, *history, flags.Args(), commandWhy(flags))
-}
-
-// historyCommand sets whether an existing source retains retiring segment
-// text. It grants no access: --history never takes allow, deny, or --create.
-func historyCommand(ctx context.Context, storePath, sourceID, setting string, positional []string, why string) error {
-	if sourceID == "" || len(positional) != 0 || (setting != "on" && setting != "off") {
-		return usageError{"access requires exactly --source ID --history on|off"}
-	}
-	source, label, err := selectSource(sourceID, nil, "access")
-	if err != nil {
-		return err
-	}
-	store, err := sqlite.Open(ctx, storePath)
-	if err != nil {
-		return err
-	}
-	defer store.Close()
-	store = store.WithActivity(directActivity(why))
-	id, changed, err := store.SetSourceHistory(ctx, source.ID, setting == "on", accessActor)
-	if err != nil {
-		return err
-	}
-	return emit(struct {
-		Source         string       `json:"source"`
-		History        string       `json:"history"`
-		HistoryEventID mousa.SHA256 `json:"history_event_id"`
-		Changed        bool         `json:"changed"`
-	}{label, setting, id, changed})
-}
-
 func withdrawCommand(ctx context.Context, storePath string, args []string) error {
 	flags := newCommandFlags("withdraw")
 	sourceID := flags.String("source", "", "external source ID instead of a directory root")

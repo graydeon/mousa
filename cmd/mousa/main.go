@@ -103,8 +103,6 @@ func main() {
 		err = changesCommand(ctx, *storePath, rest)
 	case "recheck":
 		err = recheckCommand(ctx, *storePath, rest)
-	case "access":
-		err = accessCommand(ctx, *storePath, rest)
 	case "remember":
 		err = rememberCommand(ctx, *storePath, client, rest)
 	case "notes":
@@ -164,9 +162,6 @@ commands:
                             relocate one note, one document item, or every
                             item under a path prefix; --prefix and its --to
                             both end in /
-  access --source <id> --history on|off
-                            opt a source in or out of retaining retiring
-                            segment text; grants no access
   remember --source <id> [text]
                             store one durable note; exact stdin text when no
                             argument is given; --from ITEM_ID cites an item,
