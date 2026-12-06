@@ -3,6 +3,7 @@ package main
 import (
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -86,5 +87,34 @@ func TestHideAndStats(t *testing.T) {
 	code, served, stderr = runEndpoint(t, d.url, token, "", "stats")
 	if code != 0 || !strings.Contains(served, " hidden notes "+kept["id"].(string)+" hidden/keep\n") || strings.Count(served, "\n") != 4 {
 		t.Fatalf("served stats: %d %q %s", code, served, stderr)
+	}
+}
+
+// TestHideInCollection hides items in the second source of a collection,
+// including text shared byte for byte with a live item in the first source.
+func TestHideInCollection(t *testing.T) {
+	run, _ := setup(t)
+	run.runInput(record("a", "Walrus shared text.")+"\n", false, "sync", "--source", "one")
+	run.runInput(record("b", "Walrus shared text.")+"\n"+record("c", "Walrus unique second.")+"\n", false, "sync", "--source", "two")
+	run.run(false, "collection", "create", "both")
+	run.run(false, "collection", "add", "--source", "one", "both")
+	run.run(false, "collection", "add", "--source", "two", "both")
+	items := func() []string {
+		_, out := run.run(false, "query", "--collection", "both", "walrus")
+		var ids []string
+		for _, raw := range out["passages"].([]any) {
+			ids = append(ids, raw.(map[string]any)["item"].(string))
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	run.run(false, "hide", "--source", "two", "b", "c")
+	if got := items(); !slices.Equal(got, []string{"a"}) {
+		t.Fatalf("after hiding two/b and two/c: %v", got)
+	}
+	run.run(false, "move", "--source", "two", "--item", "b", "--to", "b")
+	run.run(false, "hide", "--source", "one", "a")
+	if got := items(); !slices.Equal(got, []string{"b"}) {
+		t.Fatalf("after hiding only one/a: %v", got)
 	}
 }
