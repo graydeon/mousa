@@ -5,8 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/graydeon/mousa/internal/mousa"
@@ -43,18 +41,18 @@ type ChangePage struct {
 
 const ownerWriteKinds = `'ingest_receipt','access_event','item_change','source_withdrawal','note','path_move','source_history','grant','collection_member'`
 
-// Changes reads one page from a snapshot. A withdrawn but access-allowed
-// source contributes withdrawal notices only, never its item history.
-func (store *Store) Changes(ctx context.Context, since uint64, scope mousa.Scope, grants map[mousa.SourceID]bool) (ChangePage, error) {
-	return store.changes(ctx, since, scope, grants, false)
+// Changes reads one page from a snapshot. A withdrawn source contributes
+// withdrawal notices only, never its item history.
+func (store *Store) Changes(ctx context.Context, since uint64, scope mousa.Scope, _ map[mousa.SourceID]bool) (ChangePage, error) {
+	return store.changes(ctx, since, scope, false)
 }
 
 // Activity reads owner-visible write metadata without a source scope.
 func (store *Store) Activity(ctx context.Context, since uint64) (ChangePage, error) {
-	return store.changes(ctx, since, mousa.Scope{}, nil, true)
+	return store.changes(ctx, since, mousa.Scope{}, true)
 }
 
-func (store *Store) changes(ctx context.Context, since uint64, scope mousa.Scope, grants map[mousa.SourceID]bool, ownerActivity bool) (ChangePage, error) {
+func (store *Store) changes(ctx context.Context, since uint64, scope mousa.Scope, ownerActivity bool) (ChangePage, error) {
 	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return ChangePage{}, classify("begin changes", err)
@@ -74,7 +72,7 @@ func (store *Store) changes(ctx context.Context, since uint64, scope mousa.Scope
 			}
 		}
 	} else {
-		sources, err := changeScope(ctx, tx, scope, grants)
+		sources, err := changeScope(ctx, tx, scope)
 		if err != nil {
 			return ChangePage{}, err
 		}
@@ -106,7 +104,7 @@ func (store *Store) changes(ctx context.Context, since uint64, scope mousa.Scope
 	return page, nil
 }
 
-func changeScope(ctx context.Context, q queryer, scope mousa.Scope, grants map[mousa.SourceID]bool) ([]mousa.SourceID, error) {
+func changeScope(ctx context.Context, q queryer, scope mousa.Scope) ([]mousa.SourceID, error) {
 	hasSource := scope.Source != (mousa.SourceID{})
 	if (hasSource && scope.Collection != "") || scope.Sources != nil {
 		return nil, wrap(CodeInvalidQuery, "changes", errors.New("choose one source or one collection"))
@@ -121,10 +119,6 @@ func changeScope(ctx context.Context, q queryer, scope mousa.Scope, grants map[m
 		}
 	case hasSource:
 		sources = []mousa.SourceID{scope.Source}
-	case grants != nil:
-		sources = slices.Collect(maps.Keys(grants))
-		slices.SortFunc(sources, compareSourceIDs)
-		return slices.DeleteFunc(sources, func(id mousa.SourceID) bool { return !grants[id] }), nil
 	default:
 		rows, err := q.QueryContext(ctx, `SELECT id FROM sources ORDER BY id`)
 		if err != nil {
@@ -143,7 +137,7 @@ func changeScope(ctx context.Context, q queryer, scope mousa.Scope, grants map[m
 		}
 		return sources, classify("finish listing change sources", rows.Err())
 	}
-	return sources, requireSourceGrants(sources, fullSourceGrants(grants))
+	return sources, nil
 }
 
 func readChangePage(ctx context.Context, q queryer, since uint64, allowed, withdrawn []mousa.SourceID, ownerActivity bool, page *ChangePage) error {
@@ -160,7 +154,7 @@ func readChangePage(ctx context.Context, q queryer, since uint64, allowed, withd
 				}
 			}
 		}
-		add(allowed, `'item_change', 'source_withdrawal', 'access_event'`)
+		add(allowed, `'item_change', 'source_withdrawal'`)
 		add(withdrawn, `'source_withdrawal'`)
 	}
 	args = append(args, changePageSize+1)

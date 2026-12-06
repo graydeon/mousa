@@ -27,17 +27,17 @@ type proposal struct {
 }
 
 func (store *Store) Query(ctx context.Context, request mousa.QueryRequest) (mousa.QueryResult, error) {
-	return store.query(ctx, request, "")
+	return store.query(ctx, request)
 }
 
 func (store *Store) QueryForPrincipal(ctx context.Context, request mousa.QueryRequest, principal string) (mousa.QueryResult, error) {
 	if !mousa.ValidPrincipalID(principal) {
 		return mousa.QueryResult{}, wrap(CodeInvalidQuery, "query", errors.New("invalid principal"))
 	}
-	return store.query(ctx, request, principal)
+	return store.Query(ctx, request)
 }
 
-func (store *Store) query(ctx context.Context, request mousa.QueryRequest, principal string) (mousa.QueryResult, error) {
+func (store *Store) query(ctx context.Context, request mousa.QueryRequest) (mousa.QueryResult, error) {
 	request.Scope.Sources = slices.Clone(request.Scope.Sources)
 	slices.SortFunc(request.Scope.Sources, compareSourceIDs)
 	if request.Mode == "" {
@@ -57,14 +57,6 @@ func (store *Store) query(ctx context.Context, request mousa.QueryRequest, princ
 		return mousa.QueryResult{}, classify("begin query snapshot", err)
 	}
 	defer tx.Rollback()
-	grants := fullSourceGrants(request.PermittedSources)
-	if principal != "" {
-		effective, err := currentGrants(ctx, tx, principal)
-		if err != nil {
-			return mousa.QueryResult{}, err
-		}
-		grants = effective.Read
-	}
 	sources := request.Scope.Sources
 	switch {
 	case request.Scope.Collection != "":
@@ -78,19 +70,10 @@ func (store *Store) query(ctx context.Context, request mousa.QueryRequest, princ
 	case request.Scope.Source != (mousa.SourceID{}):
 		sources = []mousa.SourceID{request.Scope.Source}
 	}
-	if request.Scope.Collection == "" {
-		if err := requireSourceGrants(sources, grants); err != nil {
-			return mousa.QueryResult{}, err
-		}
-	}
 	result := mousa.QueryResult{Passages: []mousa.Passage{}}
 	var allowed []mousa.SourceID
 	allowedSet := make(map[mousa.SourceID]bool, len(sources))
 	for _, id := range sources {
-		if !grants.allowsSource(id) {
-			result.NotGranted++
-			continue
-		}
 		decision, err := currentSourceDecision(ctx, tx, id)
 		if err != nil {
 			return mousa.QueryResult{}, err
@@ -104,7 +87,7 @@ func (store *Store) query(ctx context.Context, request mousa.QueryRequest, princ
 		result.Access = mousa.SourceAccessDeny
 	}
 	if len(allowed) != 0 {
-		if err := store.retrieve(ctx, tx, request, allowed, allowedSet, grants, &result); err != nil {
+		if err := store.retrieve(ctx, tx, request, allowed, allowedSet, nil, &result); err != nil {
 			return mousa.QueryResult{}, err
 		}
 	}
@@ -114,43 +97,24 @@ func (store *Store) query(ctx context.Context, request mousa.QueryRequest, princ
 	return result, nil
 }
 
-func requireSourceGrants(sources []mousa.SourceID, grants grantSet) error {
-	for _, id := range sources {
-		if !grants.allowsSource(id) {
-			return readError("resolve scope", sql.ErrNoRows)
-		}
-	}
-	return nil
-}
-
 func currentSourceDecision(ctx context.Context, q queryer, id mousa.SourceID) (mousa.SourceDecision, error) {
-	decision := mousa.SourceDecision{SourceID: id, Access: "default"}
-	if _, err := getSource(ctx, q, id); err != nil {
-		if IsCode(err, CodeNotFound) {
-			decision.Outcome, decision.Reasons = mousa.DecideSource(decision.Access, "unknown_source")
-			return decision, nil
-		}
-		return decision, err
-	}
-	event, err := currentAccessEvent(ctx, q, id)
-	if err != nil {
-		return decision, err
-	}
-	if event != nil {
-		decision.Access, decision.AccessEventID = event.Access, &event.ID
-	}
-	var lifecycle string
-	state, err := getIngestState(ctx, q, id)
+	decision := mousa.SourceDecision{SourceID: id, Access: mousa.SourceAccessAllow, Outcome: "allow"}
+	state, err := sourceLifecycle(ctx, q, id)
 	switch {
 	case IsCode(err, CodeNotFound):
-		lifecycle = "missing_source_state"
+		if _, err := getSource(ctx, q, id); IsCode(err, CodeNotFound) {
+			decision.Access = mousa.SourceAccessDeny
+			decision.Outcome = "deny"
+			return decision, nil
+		} else if err != nil {
+			return decision, err
+		}
 	case err != nil:
 		return decision, err
 	case state.CollectionState == mousa.CollectionWithdrawn:
-		lifecycle = "source_withdrawn"
+		decision.Outcome = "deny"
 		decision.WithdrawalID = state.CurrentWithdrawalID
 	}
-	decision.Outcome, decision.Reasons = mousa.DecideSource(decision.Access, lifecycle)
 	return decision, nil
 }
 
