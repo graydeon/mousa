@@ -44,9 +44,6 @@ func rememberedNote(note mousa.Note, citations []string) RememberedNote {
 }
 
 func normalizedItemCitations(citations []string) ([]string, error) {
-	if len(citations) > 128 {
-		return nil, wrap(CodeInvalidRecord, "note citations", errors.New("too many citations"))
-	}
 	for _, item := range citations {
 		if item == "" || len(item) > 4096 || !utf8.ValidString(item) || strings.IndexByte(item, 0) >= 0 {
 			return nil, wrap(CodeInvalidRecord, "note citations", errors.New("invalid item ID"))
@@ -57,14 +54,21 @@ func normalizedItemCitations(citations []string) ([]string, error) {
 	return slices.Compact(sorted), nil
 }
 
-// Schema 13 projects plain item IDs. Schema 12 keeps legacy citations in canonical backup bytes only.
-func noteItemCitations(context.Context, queryer, mousa.SHA256) ([]string, error) { return nil, nil }
-
-func writeNoteItemCitations(_ context.Context, _ *sql.Conn, _ mousa.SHA256, citations []string) error {
-	if len(citations) != 0 {
-		return wrap(CodeInvalidRecord, "write note citations", errors.New("item citations require schema 13"))
+func noteItemCitations(ctx context.Context, q queryer, id mousa.SHA256) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT item_id FROM note_item_citations WHERE note_id = ? ORDER BY item_id`, id[:])
+	if err != nil {
+		return nil, classify("get note citations", err)
 	}
-	return nil
+	defer rows.Close()
+	var citations []string
+	for rows.Next() {
+		var item string
+		if err := rows.Scan(&item); err != nil {
+			return nil, classify("read note citation", err)
+		}
+		citations = append(citations, item)
+	}
+	return citations, classify("read note citations", rows.Err())
 }
 
 // RequireDocumentSource refuses document writes on a withdrawn source or one
@@ -248,6 +252,9 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 	if err := store.requireWritable("remember note"); err != nil {
 		return RememberedNote{}, err
 	}
+	if len(citations) > 128 {
+		return RememberedNote{}, wrap(CodeInvalidRecord, "note citations", errors.New("too many citations"))
+	}
 	citations, err := normalizedItemCitations(citations)
 	if err != nil {
 		return RememberedNote{}, err
@@ -357,15 +364,9 @@ func (store *Store) writeNote(ctx context.Context, conn *sql.Conn, note mousa.No
 		}
 		return classify("write note", err)
 	}
-	if err := writeNoteItemCitations(ctx, conn, note.ID, citations); err != nil {
-		return err
-	}
-	for ci, citation := range note.DerivedFrom {
-		for si, segment := range citation.SegmentIDs {
-			if _, err := conn.ExecContext(ctx, `INSERT INTO note_citations(note_id, citation_ordinal, segment_ordinal, trail_id, segment_id) VALUES (?, ?, ?, ?, ?)`,
-				note.ID[:], ci, si, citation.TrailID[:], segment[:]); err != nil {
-				return classify("write note citation", err)
-			}
+	for _, item := range citations {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO note_item_citations(note_id, item_id) VALUES (?, ?)`, note.ID[:], item); err != nil {
+			return classify("write note citation", err)
 		}
 	}
 	for _, target := range note.Supersedes {
