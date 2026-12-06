@@ -10,7 +10,8 @@ import (
 	"github.com/graydeon/mousa/internal/mousa"
 )
 
-const logIndexSQL = `SELECT coalesce(max(seq), 0) FROM log`
+const logIndexSQL = `SELECT max((SELECT seq FROM log_migration_tail WHERE singleton = 1),
+	(SELECT coalesce(max(seq), 0) FROM log))`
 
 func appendItemChange(ctx context.Context, conn *sql.Conn, source mousa.SourceID, item string, previous, current *mousa.RepresentationID, creationPath string, activity Activity) error {
 	var tail uint64
@@ -56,7 +57,8 @@ func appendItemChange(ctx context.Context, conn *sql.Conn, source mousa.SourceID
 		return wrap(CodeIntegrity, "read back item change", err)
 	}
 	if current != nil {
-		result, err := conn.ExecContext(ctx, `UPDATE local_items SET activation_seq = ? WHERE source_id = ? AND item_id = ?`, change.Seq, source[:], item)
+		result, err := conn.ExecContext(ctx, `UPDATE local_items SET activation_seq = ?, activated_at_usec = ?
+			WHERE source_id = ? AND item_id = ?`, change.Seq, change.ActivatedAtUsec, source[:], item)
 		if err != nil {
 			return classify("project item activation", err)
 		}
@@ -79,70 +81,36 @@ func legacyActivationTime(change mousa.ItemChange, admission mousa.RequestAdmiss
 	return 0
 }
 
-// readLegacyActivationOutcome reads the paired outcome that schema-9 item
-// activations use as their clock, verifying both outcome and admission.
-func readLegacyActivationOutcome(ctx context.Context, q queryer, seq uint64) (mousa.RequestAdmission, mousa.RequestOutcome, error) {
-	var id, source, leaf, record []byte
-	err := q.QueryRowContext(ctx, `SELECT l.record_id, l.source_id, l.leaf_hash, o.record_json
-		FROM log l LEFT JOIN request_outcomes o ON l.record_id = o.id
-		WHERE l.seq = ? AND l.kind = 'request_outcome'`, seq).Scan(&id, &source, &leaf, &record)
-	if err != nil {
-		return mousa.RequestAdmission{}, mousa.RequestOutcome{}, readError("read legacy item activation outcome", err)
-	}
-	if err := checkLeaf(mousa.LogKindRequestOutcome, source, leaf, record, nil); err != nil {
-		return mousa.RequestAdmission{}, mousa.RequestOutcome{}, integrity("read request outcome", err.Error())
-	}
-	outcome, err := mousa.DecodeRequestOutcome(record)
-	if err != nil {
-		return mousa.RequestAdmission{}, mousa.RequestOutcome{}, wrap(CodeIntegrity, "decode request outcome", err)
-	}
-	if outcome.Seq != seq || !bytes.Equal(id, requestRecordID(outcome.RequestID)) {
-		return mousa.RequestAdmission{}, mousa.RequestOutcome{}, integrity("read request outcome", "record disagrees with its leaf or request")
-	}
-	admission, err := checkRequestOutcomeAdmission(ctx, q, outcome)
-	return admission, outcome, err
-}
-
-// readItemActivationTime verifies the activation leaf named by the projection
-// and returns its clock. Schema-9 records carry no clock, so their only valid
-// source is the paired served document outcome that proves activation.
+// readItemActivationTime verifies the activation leaf and reads its projected clock.
 func readItemActivationTime(ctx context.Context, q queryer, seq uint64, source mousa.SourceID, item string, repr mousa.RepresentationID) (int64, error) {
-	var leafSeq int64
-	var kind string
 	var recordID, leafSource, leaf, record, recordSource []byte
-	err := q.QueryRowContext(ctx, logRecordSQL+` WHERE l.seq = ? AND l.kind = 'item_change'`, seq).
-		Scan(&leafSeq, &kind, &recordID, &leafSource, &leaf, &record, &recordSource)
+	var at sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT l.record_id, l.source_id, l.leaf_hash, c.record_json, c.source_id, d.activated_at_usec
+		FROM local_items d JOIN log l ON l.seq = d.activation_seq AND l.kind = 'item_change'
+		JOIN item_changes c ON c.id = l.record_id
+		WHERE d.source_id = ? AND d.item_id = ? AND d.activation_seq = ?`, source[:], item, seq).
+		Scan(&recordID, &leafSource, &leaf, &record, &recordSource, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, integrity("read item activation", "item change leaf is missing")
 	}
 	if err != nil {
 		return 0, classify("read item activation", err)
 	}
-	if err := checkLeaf(kind, leafSource, leaf, record, recordSource); err != nil {
-		return 0, integrity("read item activation", err.Error())
+	if err := checkLeaf("item_change", leafSource, leaf, record, recordSource); err != nil {
+		return 0, wrap(CodeIntegrity, "read item activation", err)
 	}
-	change, err := readItemChange(uint64(leafSeq), recordID, leafSource, record)
+	change, err := readItemChange(seq, recordID, leafSource, record)
 	if err != nil {
 		return 0, err
 	}
 	if change.SourceID != source || change.ItemID != item || change.Current == nil || *change.Current != repr {
 		return 0, integrity("read item activation", "item change does not activate the released revision")
 	}
-	if change.Schema != mousa.ItemChangeSchemaV1 {
-		return change.ActivatedAtUsec, nil
+	// Schema 13 verified the legacy outcome before backfilling this date.
+	if !at.Valid || at.Int64 <= 0 || (change.Schema != mousa.ItemChangeSchemaV1 && change.ActivatedAtUsec != at.Int64) {
+		return 0, integrity("read item activation", "invalid projected activation date")
 	}
-	admission, outcome, err := readLegacyActivationOutcome(ctx, q, seq+1)
-	if IsCode(err, CodeNotFound) {
-		return 0, integrity("read item activation", "legacy activation outcome leaf is missing")
-	}
-	if err != nil {
-		return 0, err
-	}
-	activated := legacyActivationTime(change, admission, outcome)
-	if activated == 0 {
-		return 0, integrity("read item activation", "legacy item change lacks activation proof")
-	}
-	return activated, nil
+	return at.Int64, nil
 }
 
 func readItemChange(seq uint64, recordID, sourceID, record []byte) (mousa.ItemChange, error) {
@@ -164,6 +132,7 @@ type localItemKey struct {
 type localItemHead struct {
 	representation mousa.RepresentationID
 	activationSeq  uint64
+	activatedAt    int64
 	active         bool
 }
 
@@ -175,11 +144,10 @@ func applyVerifiedItemChange(heads map[localItemKey]localItemHead, change mousa.
 		return integrity("verify item change", "previous representation disagrees with log history")
 	}
 	head.activationSeq = 0
-	if change.ActivatedAtUsec != 0 {
-		head.activationSeq = change.Seq
-	}
+	head.activatedAt = change.ActivatedAtUsec
 	head.active = change.Current != nil
 	if head.active {
+		head.activationSeq = change.Seq
 		head.representation = *change.Current
 	}
 	heads[key] = head
@@ -187,7 +155,8 @@ func applyVerifiedItemChange(heads map[localItemKey]localItemHead, change mousa.
 }
 
 func verifyItemChangeHeads(ctx context.Context, q queryer, heads map[localItemKey]localItemHead) error {
-	rows, err := q.QueryContext(ctx, `SELECT source_id, item_id, representation_id, active, coalesce(activation_seq, 0) FROM local_items`)
+	rows, err := q.QueryContext(ctx, `SELECT source_id, item_id, representation_id, active,
+		coalesce(activation_seq, 0), coalesce(activated_at_usec, 0) FROM local_items`)
 	if err != nil {
 		return classify("scan item change heads", err)
 	}
@@ -197,15 +166,29 @@ func verifyItemChangeHeads(ctx context.Context, q queryer, heads map[localItemKe
 		var item string
 		var active bool
 		var activationSeq uint64
-		if err := rows.Scan(&source, &item, &representation, &active, &activationSeq); err != nil {
+		var activatedAt int64
+		if err := rows.Scan(&source, &item, &representation, &active, &activationSeq, &activatedAt); err != nil {
 			return classify("scan item change head", err)
 		}
 		if len(source) != len(mousa.SourceID{}) || len(representation) != len(mousa.RepresentationID{}) {
 			return integrity("verify item change heads", "invalid item identity projection")
 		}
 		key := localItemKey{mousa.SourceID(source), item}
-		want := localItemHead{representation: mousa.RepresentationID(representation), activationSeq: activationSeq, active: active}
-		if head, exists := heads[key]; !exists || head != want {
+		head, exists := heads[key]
+		if head.active && head.activatedAt == 0 {
+			// Version 1 encoded no clock. Only migration could assign one, from
+			// the legacy outcome, and a genuinely unknown date stays unset.
+			switch {
+			case activationSeq == 0:
+				head.activationSeq = 0
+			case activatedAt > 0:
+				head.activatedAt = activatedAt
+			default:
+				return integrity("verify item change heads", "dated legacy activation is missing its clock")
+			}
+		}
+		want := localItemHead{representation: mousa.RepresentationID(representation), activationSeq: activationSeq, activatedAt: activatedAt, active: active}
+		if !exists || head != want {
 			return integrity("verify item change heads", "local item disagrees with log history")
 		}
 		delete(heads, key)

@@ -11,16 +11,10 @@ import (
 )
 
 const logCountsSQL = `
-	SELECT 'access_event', count(*) FROM access_events
-	UNION ALL SELECT 'grant', count(*) FROM grant_events
-	UNION ALL SELECT 'collection_member', count(*) FROM collection_member_events
-	UNION ALL SELECT 'ingest_receipt', count(*) FROM ingest_receipts
-	UNION ALL SELECT 'item_change', count(*) FROM item_changes
+	SELECT 'item_change', count(*) FROM item_changes
 	UNION ALL SELECT 'note', count(*) FROM notes
 	UNION ALL SELECT 'path_move', count(*) FROM path_moves
-	UNION ALL SELECT 'source_history', count(*) FROM source_history_events
-	UNION ALL SELECT 'source_withdrawal', count(*) FROM source_withdrawals
-`
+	UNION ALL SELECT 'source_withdrawal', count(*) FROM source_withdrawals`
 
 const storeCountsSQL = logCountsSQL + `
 	UNION ALL SELECT 'artifact', count(*) FROM artifacts

@@ -2,92 +2,73 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
 
-// legacyActivationBackfillSQL projects only schema-9 activations proven by a
-// committed served document outcome at the next log sequence. Offline records
-// and unproven rows stay NULL rather than acquiring a guessed date.
-const legacyActivationBackfillSQL = `WITH latest AS MATERIALIZED (
-  SELECT i.source_id, json_extract(CAST(i.record_json AS TEXT), '$.item_id') AS item_id, max(l.seq) AS seq
-  FROM item_changes i JOIN log l ON l.kind = 'item_change' AND l.record_id = i.id
-  GROUP BY i.source_id, item_id
-)
-UPDATE local_items AS li SET activation_seq = head.seq
-FROM latest head
-JOIN log cl ON cl.seq = head.seq
-JOIN item_changes c ON c.id = cl.record_id
-JOIN log ol ON ol.seq = head.seq + 1 AND ol.kind = 'request_outcome'
-JOIN request_outcomes o ON o.id = ol.record_id
-JOIN request_admissions a ON a.id = ol.record_id
-WHERE li.source_id = head.source_id AND li.item_id = head.item_id AND li.active = 1
-  AND json_extract(CAST(c.record_json AS TEXT), '$.schema') = 'mousa.item_change.v1'
-  AND json_extract(CAST(c.record_json AS TEXT), '$.current') = lower(hex(li.representation_id))
-  AND json_extract(CAST(o.record_json AS TEXT), '$.state') = 'committed'
-  AND json_extract(CAST(o.record_json AS TEXT), '$.evidence.item_change_id') = lower(hex(c.id))
-  AND json_extract(CAST(a.record_json AS TEXT), '$.operation') = 'document'
-  AND json_extract(CAST(o.record_json AS TEXT), '$.finished_at_usec') > json_extract(CAST(a.record_json AS TEXT), '$.received_at_usec')`
+// Keep the historical attribution defaults for schema 11. Neither ALTER
+// rewrites any canonical record.
+const legacyActivitySQL = `
+ALTER TABLE log ADD COLUMN change_agent TEXT NOT NULL DEFAULT '';
+ALTER TABLE log ADD COLUMN change_at_usec INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE log ADD COLUMN change_why TEXT NOT NULL DEFAULT '';
+`
 
-// Migrate upgrades a schema-7 through schema-11 store to the current schema in
-// place. The whole migration is one immediate transaction: the header still
-// names its old version on any failure, so a partial upgrade is impossible. A
-// store at the current version is a no-op; any older Mousa store keeps the
-// re-sync refusal; a missing file is never created. An upgrade from before
-// schema 11 requires non-nil grants, which may be empty for an offline store.
-func Migrate(ctx context.Context, path string, grants []mousa.GrantEvent, activity Activity) error {
+// Migrate upgrades an offline schema-11 or schema-12 store in one transaction.
+// It reports the number of legacy citation segment references with no local
+// item target. It never deletes an external file or creates a missing store.
+func Migrate(ctx context.Context, path string, activity Activity) (int, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
-		return wrap(CodeInternal, "resolve database path", err)
+		return 0, wrap(CodeInternal, "resolve database path", err)
 	}
-	if _, err := os.Stat(absolute); errors.Is(err, os.ErrNotExist) {
-		return wrap(CodeNotFound, "migrate store", errors.New("store does not exist"))
-	} else if err != nil {
-		return wrap(CodeInternal, "stat database", err)
+	if _, err := os.Stat(absolute); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, wrap(CodeNotFound, "migrate store", errors.New("store does not exist"))
+		}
+		return 0, wrap(CodeInternal, "stat database", err)
 	}
-	// Read-only preflight: check application ID, version and grant import
-	// before the file is opened writable at all.
 	preflight, err := connect(ctx, absolute, true)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	id, version, err := storeHeader(ctx, preflight)
 	if closeErr := preflight.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := migratable(id, version); err != nil {
-		return err
+		return 0, err
 	}
 	if version == schemaVersion {
-		return nil
+		return 0, nil
 	}
-	if version < 11 && grants == nil {
-		return wrap(CodeInvalidRecord, "migrate store", errors.New("migration requires --principals FILE, or --offline for a store without principals"))
-	}
-	db, err := connect(ctx, absolute, false)
+	db, err := openPool(ctx, absolute, url.Values{"mode": {"rw"}}, 1)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer db.Close()
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return startupError("acquire migration connection", err)
+		return 0, startupError("acquire migration connection", err)
 	}
 	defer conn.Close()
 	// Keep local_items.activation_seq referencing log while replacing that
 	// table. Validate all foreign keys before committing the rebuilt schema.
 	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON`); err != nil {
-		return startupError("prepare log migration", err)
+		return 0, startupError("prepare log migration", err)
 	}
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return startupError("begin migration", err)
+		return 0, startupError("begin migration", err)
 	}
 	committed := false
 	defer func() {
@@ -99,94 +80,75 @@ func Migrate(ctx context.Context, path string, grants []mousa.GrantEvent, activi
 	// sees the finished header and stops before the DDL.
 	id, version, err = storeHeader(ctx, conn)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := migratable(id, version); err != nil {
-		return err
-	}
-	if _, err := getStoreID(ctx, conn); err != nil {
-		return err
+		return 0, err
 	}
 	if version == schemaVersion {
-		return nil
+		return 0, nil
+	}
+	if err := checkLegacyStage(ctx, absolute+".stage"); err != nil {
+		return 0, err
 	}
 	// No unknown triggers or views may follow the rebuilt log.
 	var extras int
 	if err := conn.QueryRowContext(ctx,
 		`SELECT count(*) FROM sqlite_schema WHERE type IN ('trigger','view')`).Scan(&extras); err != nil {
-		return startupError("inspect migration objects", err)
+		return 0, startupError("inspect migration objects", err)
 	}
 	if extras != 0 {
-		return integrity("migrate store", "store contains triggers or views")
+		return 0, integrity("migrate store", "store contains triggers or views")
 	}
-	// Schema 8 already carries paths; schema 7 needs its path backfill.
-	statements := []string{}
-	if version < 9 {
-		if version == 7 {
-			statements = append(statements,
-				`ALTER TABLE local_items ADD COLUMN path TEXT NOT NULL DEFAULT ''`,
-				`UPDATE local_items SET path = CASE
-					WHEN EXISTS (SELECT 1 FROM notes n
-						WHERE n.source_id = local_items.source_id AND n.item_id = local_items.item_id)
-					THEN 'unsorted' ELSE item_id END`)
+	if version == 11 {
+		if _, err := conn.ExecContext(ctx, legacyActivitySQL); err != nil {
+			return 0, startupError("add legacy activity columns", err)
 		}
-		if version == 7 {
-			statements = append(statements, pathsSQL)
-		}
-		statements = append(statements, historySQL)
 	}
-	if version < 11 {
-		statements = append(statements,
-			`ALTER TABLE log RENAME TO log_old`,
-			`DROP INDEX log_source_kind_seq_idx`,
-			`DROP INDEX log_source_seq_idx`,
-			logSQL,
-			`INSERT INTO log SELECT * FROM log_old ORDER BY seq`,
-			`DROP TABLE log_old`,
-			grantsSQL)
-	}
-	if version < 10 {
-		statements = append(statements,
-			`ALTER TABLE local_items ADD COLUMN activation_seq INTEGER REFERENCES log(seq) CHECK (activation_seq IS NULL OR (activation_seq > 0 AND active = 1))`,
-			legacyActivationBackfillSQL)
-	}
-	statements = append(statements, activitySQL)
-	for _, statement := range statements {
+	for _, statement := range []string{
+		`ALTER TABLE local_items ADD COLUMN ` + activationColumn,
+		`ALTER TABLE observations ADD COLUMN ` + originTimeColumn,
+		noteItemCitationsSQL,
+	} {
 		if _, err := conn.ExecContext(ctx, statement); err != nil {
-			return startupError("migrate store", err)
+			return 0, startupError("add retained migration projections", err)
 		}
 	}
-	if version < 11 {
-		sets, err := readCollections(ctx, conn, "")
-		if err != nil {
-			return err
-		}
-		for _, set := range sets {
-			for _, id := range set.Sources {
-				if err := appendCollectionMember(ctx, conn, set.Name, id, mousa.EventOn, "migration", activity); err != nil {
-					return err
-				}
-			}
-		}
-		if err := appendGrants(ctx, conn, grants, "migration", activity); err != nil {
-			return err
-		}
+	if err := backfillActivationDates(ctx, conn); err != nil {
+		return 0, err
+	}
+	if err := backfillOriginTimes(ctx, conn); err != nil {
+		return 0, err
+	}
+	unresolved, err := backfillItemCitations(ctx, conn)
+	if err != nil {
+		return 0, err
+	}
+	denied, err := legacyDeniedSources(ctx, conn)
+	if err != nil {
+		return 0, err
+	}
+	if err := dropLegacySchema(ctx, conn); err != nil {
+		return 0, err
+	}
+	if err := withdrawLegacyDenied(ctx, conn, denied, activity); err != nil {
+		return 0, err
 	}
 	var invalid int
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)`).Scan(&invalid); err != nil {
-		return startupError("check migration foreign keys", err)
+		return 0, startupError("check migration foreign keys", err)
 	}
 	if invalid != 0 {
-		return integrity("migrate store", "foreign key check failed")
+		return 0, integrity("migrate store", "foreign key check failed")
 	}
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
-		return startupError("stamp migration", err)
+		return 0, startupError("stamp migration", err)
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return startupError("commit migration", err)
+		return 0, startupError("commit migration", err)
 	}
 	committed = true
-	return conn.Close()
+	return unresolved, nil
 }
 
 // migratable accepts the current version as a no-op and every migratable
@@ -198,6 +160,9 @@ func migratable(id, version int) error {
 		return nil
 	case id == applicationID && version >= migratableVersion && version < schemaVersion:
 		return nil
+	case id == applicationID && version >= 7 && version < 11:
+		return wrap(CodeIncompatibleSchema, "migrate store",
+			fmt.Errorf("schema version %d: first migrate to schema 12 with the previous binary (commit 5534521), then retry", version))
 	case id == applicationID && version > schemaVersion:
 		return wrap(CodeIncompatibleSchema, "migrate store", fmt.Errorf("schema version %d is newer than this binary's %d", version, schemaVersion))
 	case id == applicationID || id == preReworkApplicationID:
@@ -205,4 +170,147 @@ func migratable(id, version int) error {
 	default:
 		return wrap(CodeIncompatibleSchema, "migrate store", fmt.Errorf("not a Mousa store (SQLite application ID %d)", id))
 	}
+}
+
+func checkLegacyStage(ctx context.Context, path string) error {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return wrap(CodeInternal, "stat old request stage", err)
+	}
+	stage, err := connect(ctx, path, true)
+	if err != nil {
+		return err
+	}
+	defer stage.Close()
+	var hasTable, pending bool
+	if err := stage.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'staged' AND type = 'table')`).Scan(&hasTable); err != nil {
+		return startupError("inspect old request stage", err)
+	}
+	if hasTable {
+		if err := stage.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM staged)`).Scan(&pending); err != nil {
+			return startupError("check old request stage", err)
+		}
+	}
+	if pending {
+		return wrap(CodeConflict, "migrate store", errors.New("old request stage has pending rows; recover and stop the previous binary before migrating"))
+	}
+	return nil
+}
+
+func legacyDeniedSources(ctx context.Context, conn *sql.Conn) ([]mousa.SourceID, error) {
+	const op = "migrate source visibility"
+	rows, err := conn.QueryContext(ctx, `SELECT s.id, st.collection_state, st.current_withdrawal_id
+		FROM sources s LEFT JOIN source_ingest_state st ON st.source_id = s.id ORDER BY s.id`)
+	if err != nil {
+		return nil, startupError(op, err)
+	}
+	defer rows.Close()
+	var denied []mousa.SourceID
+	for rows.Next() {
+		var raw, withdrawal []byte
+		var state sql.NullString
+		if err := rows.Scan(&raw, &state, &withdrawal); err != nil {
+			return nil, startupError(op, err)
+		}
+		if len(raw) != len(mousa.SourceID{}) {
+			return nil, integrity(op, "invalid source ID")
+		}
+		id := mousa.SourceID(raw)
+		if state.String == "withdrawn" {
+			if len(withdrawal) != len(mousa.WithdrawalID{}) {
+				return nil, integrity(op, "withdrawn source has no withdrawal")
+			}
+			record, err := getSourceWithdrawal(ctx, conn, mousa.WithdrawalID(withdrawal))
+			if err != nil {
+				return nil, err
+			}
+			if record.SourceID != id {
+				return nil, integrity(op, "withdrawal belongs to another source")
+			}
+			continue
+		}
+		event, err := currentAccessEvent(ctx, conn, id)
+		if err != nil {
+			return nil, err
+		}
+		if event == nil || event.Access != mousa.SourceAccessAllow {
+			denied = append(denied, id)
+		}
+	}
+	return denied, classify(op, rows.Err())
+}
+
+func dropLegacySchema(ctx context.Context, conn *sql.Conn) error {
+	scopes, err := lexicalScopes(ctx, conn, nil)
+	if err != nil {
+		return err
+	}
+	for _, scope := range scopes {
+		// The name is generated from a checked integer, not from a catalog string.
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS lexical_scope_%d", scope.id)); err != nil {
+			return startupError("drop obsolete lexical index", err)
+		}
+	}
+	_, err = conn.ExecContext(ctx, `ALTER TABLE log RENAME TO log_old;
+		DROP INDEX log_source_kind_seq_idx;
+		DROP INDEX log_source_seq_idx;`+logSQL+`
+		UPDATE log_migration_tail SET seq = (SELECT coalesce(max(seq), 0) FROM log_old);
+		INSERT INTO log(seq, kind, record_id, source_id, leaf_hash, change_agent, change_at_usec, change_why)
+			SELECT seq, kind, record_id, source_id, leaf_hash, change_agent, change_at_usec, change_why
+			FROM log_old WHERE kind IN ('item_change','source_withdrawal','note','path_move') ORDER BY seq;
+		DROP TABLE log_old;
+		ALTER TABLE source_ingest_state DROP COLUMN checkpoint;
+		ALTER TABLE source_ingest_state DROP COLUMN high_sequence;
+		ALTER TABLE source_ingest_state DROP COLUMN last_observation_id;
+		ALTER TABLE source_ingest_state DROP COLUMN last_captured_at_usec;
+		DROP TABLE note_citations;
+		DROP TABLE trail_segments;
+		DROP TABLE trail_sources;
+		DROP TABLE trails;
+		DROP TABLE request_outcomes;
+		DROP TABLE request_admissions;
+		DROP TABLE segment_history;
+		DROP TABLE source_history_events;
+		DROP TABLE ingest_gaps;
+		DROP TABLE ingest_receipts;
+		DROP TABLE access_events;
+		DROP TABLE grant_events;
+		DROP TABLE collection_member_events;
+		DROP TABLE store_identity;
+	`)
+	return startupError("remove old schema", err)
+}
+
+func withdrawLegacyDenied(ctx context.Context, conn *sql.Conn, sources []mousa.SourceID, activity Activity) error {
+	const op = "withdraw legacy denied source"
+	for _, source := range sources {
+		const externalID = "schema13-access-denied"
+		id, err := mousa.NewWithdrawalID(source, externalID)
+		if err != nil {
+			return wrap(CodeIntegrity, op, err)
+		}
+		record := mousa.SourceWithdrawal{
+			Schema: mousa.SourceWithdrawalSchema, ID: id, SourceID: source,
+			ExternalWithdrawalID: externalID, AdapterID: "mousa-migrate", AdapterVersion: "13",
+			OccurredAtUsec: time.Now().UnixMicro(),
+		}
+		data, err := mousa.EncodeSourceWithdrawal(record)
+		if err != nil {
+			return wrap(CodeIntegrity, op, err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO source_withdrawals(id, source_id, occurred_at_usec, record_json) VALUES (?, ?, ?, ?)`,
+			id[:], source[:], record.OccurredAtUsec, data); err != nil {
+			return startupError(op, err)
+		}
+		if err := activity.appendLog(ctx, conn, "source_withdrawal", id[:], source[:], data); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO source_ingest_state(source_id, collection_state, current_withdrawal_id)
+			VALUES (?, 'withdrawn', ?) ON CONFLICT(source_id) DO UPDATE SET collection_state = 'withdrawn', current_withdrawal_id = excluded.current_withdrawal_id`,
+			source[:], id[:]); err != nil {
+			return startupError(op, err)
+		}
+	}
+	return nil
 }

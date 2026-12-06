@@ -20,28 +20,16 @@ var logSQL string
 //go:embed paths.sql
 var pathsSQL string
 
-//go:embed history.sql
-var historySQL string
-
-//go:embed grants.sql
-var grantsSQL string
-
-const activitySQL = `
-ALTER TABLE log ADD COLUMN change_agent TEXT NOT NULL DEFAULT '';
-ALTER TABLE log ADD COLUMN change_at_usec INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE log ADD COLUMN change_why TEXT NOT NULL DEFAULT '';
-`
-
 const (
 	// applicationID ("MOSA" in the SQLite header) marks a store written with schema.sql.
 	applicationID = 0x4D4F5341
 	// preReworkApplicationID ("MOUS") marks a store written by the earlier numbered migrations.
 	preReworkApplicationID = 0x4D4F5553
 	// schemaVersion is stored in user_version. A store at any other version is refused.
-	SchemaVersion = 12
+	SchemaVersion = 13
 	schemaVersion = SchemaVersion
 	// migratableVersion is the oldest version `mousa migrate` upgrades in place.
-	migratableVersion = 7
+	migratableVersion = 11
 )
 
 // errResyncRequired is the refusal for a Mousa store this binary cannot read. There is no
@@ -49,10 +37,7 @@ const (
 var errResyncRequired = errors.New("store was written by an earlier Mousa schema; create a new store and re-sync it from its sources")
 
 var requiredObjects = []string{
-	"index:access_events_source_id_idx",
 	"index:artifacts_observation_id_idx",
-	"index:grant_events_principal_idx",
-	"index:ingest_receipts_source_id_idx",
 	"index:lexical_scopes_first_source_idx",
 	"index:local_items_active_representation_idx",
 	"index:log_source_kind_seq_idx",
@@ -63,30 +48,22 @@ var requiredObjects = []string{
 	"index:representation_inputs_representation_id_idx",
 	"index:segment_lexical_rows_scope_idx",
 	"index:segments_representation_id_idx",
-	"index:source_history_events_source_seq_idx",
 	"index:source_withdrawals_source_id_idx",
-	"table:access_events",
 	"table:artifacts",
-	"table:collection_member_events",
 	"table:collection_sources",
 	"table:collections",
-	"table:grant_events",
-	"table:ingest_gaps",
-	"table:ingest_receipts",
 	"table:item_changes",
 	"table:lexical_scopes",
 	"table:local_items",
 	"table:log",
-	"table:note_citations",
+	"table:log_migration_tail",
+	"table:note_item_citations",
 	"table:note_supersessions",
 	"table:notes",
 	"table:observations",
 	"table:path_moves",
 	"table:representation_inputs",
 	"table:representations",
-	"table:request_admissions",
-	"table:request_outcomes",
-	"table:segment_history",
 	"table:segment_lexical_fts",
 	"table:segment_lexical_fts_config",
 	"table:segment_lexical_fts_content",
@@ -95,14 +72,9 @@ var requiredObjects = []string{
 	"table:segment_lexical_fts_idx",
 	"table:segment_lexical_rows",
 	"table:segments",
-	"table:source_history_events",
 	"table:source_ingest_state",
 	"table:source_withdrawals",
 	"table:sources",
-	"table:store_identity",
-	"table:trail_segments",
-	"table:trail_sources",
-	"table:trails",
 }
 
 // storeHeader reads the stamped application identity and schema version.
@@ -117,7 +89,7 @@ func storeHeader(ctx context.Context, q queryRower) (id, version int, err error)
 	return id, version, nil
 }
 
-// checkStoreIdentity reads the SQLite header and store ID. Only an unstamped
+// checkStoreIdentity reads the SQLite header. Only an unstamped
 // database needs an object-count check to distinguish empty from unrelated.
 func checkStoreIdentity(ctx context.Context, db *sql.DB) (empty bool, err error) {
 	id, version, err := storeHeader(ctx, db)
@@ -135,11 +107,12 @@ func checkStoreIdentity(ctx context.Context, db *sql.DB) (empty bool, err error)
 	}
 	switch {
 	case id == applicationID && version == schemaVersion:
-		_, err := getStoreID(ctx, db)
-		return false, err
+		return false, nil
 	case id == applicationID && version >= migratableVersion && version < schemaVersion:
 		return false, wrap(CodeIncompatibleSchema, "open store",
 			fmt.Errorf("store was written by schema version %d; run `mousa migrate` on this store", version))
+	case id == applicationID && version >= 7 && version < migratableVersion:
+		return false, migratable(id, version)
 	case id == applicationID && version > schemaVersion:
 		return false, wrap(CodeIncompatibleSchema, "open store", fmt.Errorf("schema version %d is newer than this binary's %d", version, schemaVersion))
 	case id == applicationID || id == preReworkApplicationID:
@@ -149,8 +122,7 @@ func checkStoreIdentity(ctx context.Context, db *sql.DB) (empty bool, err error)
 	}
 }
 
-// createSchema applies schema.sql, stamps the header and stores a random store ID in one
-// transaction.
+// createSchema applies the schema and stamps the header in one transaction.
 func createSchema(ctx context.Context, db *sql.DB) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -166,16 +138,12 @@ func createSchema(ctx context.Context, db *sql.DB) error {
 			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
 	}()
-	statements := schemaSQL + logSQL + pathsSQL + historySQL + grantsSQL + activitySQL + fmt.Sprintf("\nPRAGMA application_id = %d;\nPRAGMA user_version = %d;\n", applicationID, schemaVersion)
+	statements := schemaSQL + logSQL + pathsSQL + noteItemCitationsSQL +
+		"\nALTER TABLE local_items ADD COLUMN " + activationColumn +
+		";\nALTER TABLE observations ADD COLUMN " + originTimeColumn +
+		fmt.Sprintf(";\nPRAGMA application_id = %d;\nPRAGMA user_version = %d;\n", applicationID, schemaVersion)
 	if _, err := conn.ExecContext(ctx, statements); err != nil {
 		return startupError("apply schema", err)
-	}
-	storeID, err := newStoreID()
-	if err != nil {
-		return wrap(CodeInternal, "create store ID", err)
-	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO store_identity(id) VALUES(?)`, storeID); err != nil {
-		return startupError("store store ID", err)
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return startupError("commit schema", err)
@@ -190,18 +158,8 @@ func verifyStore(ctx context.Context, db *sql.DB, requireWAL bool, readOnly bool
 	if err != nil {
 		return startupError("verify database", err)
 	}
-	scopes, err := lexicalScopes(ctx, db, nil)
-	if err != nil {
-		return err
-	}
-	expected := slices.Clone(requiredObjects)
-	for _, scope := range scopes {
-		for _, suffix := range []string{"", "_config", "_content", "_data", "_docsize", "_idx"} {
-			expected = append(expected, "table:"+scope.table()+suffix)
-		}
-	}
-	if !equalStringSets(objects, expected) {
-		return integrity("verify database", fmt.Sprintf("schema objects are %v, want %v", objects, expected))
+	if !equalStringSets(objects, requiredObjects) {
+		return integrity("verify database", fmt.Sprintf("schema objects are %v, want %v", objects, requiredObjects))
 	}
 
 	var quickCheck string
@@ -231,7 +189,7 @@ func verifyStore(ctx context.Context, db *sql.DB, requireWAL bool, readOnly bool
 	if err := verifyCanonicalRecords(ctx, db); err != nil {
 		return err
 	}
-	if err := verifyIngestRecords(ctx, db); err != nil {
+	if err := verifySourceLifecycles(ctx, db); err != nil {
 		return err
 	}
 	histories := pathHistories{}
@@ -241,7 +199,7 @@ func verifyStore(ctx context.Context, db *sql.DB, requireWAL bool, readOnly bool
 	if err := verifyLexicalRecords(ctx, db); err != nil {
 		return err
 	}
-	if err := verifyScopedLexical(ctx, db, scopes, readOnly); err != nil {
+	if err := verifyLexicalScopes(ctx, db); err != nil {
 		return err
 	}
 	if _, err := readCollections(ctx, db, ""); err != nil {
@@ -254,11 +212,27 @@ func verifyStore(ctx context.Context, db *sql.DB, requireWAL bool, readOnly bool
 			return err
 		}
 	}
-	if err := verifySegmentHistory(ctx, db); err != nil {
-		return err
-	}
 	if err := verifyLocalItemRecords(ctx, db); err != nil {
 		return err
+	}
+	return nil
+}
+
+func verifySourceLifecycles(ctx context.Context, db *sql.DB) error {
+	const op = "verify source lifecycles"
+	var invalid bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM source_ingest_state st
+		JOIN source_withdrawals w ON w.id = st.current_withdrawal_id
+		WHERE st.source_id <> w.source_id
+		UNION ALL
+		SELECT 1 FROM source_withdrawals w
+		WHERE NOT EXISTS (SELECT 1 FROM source_ingest_state st WHERE st.source_id = w.source_id)
+	)`).Scan(&invalid); err != nil {
+		return startupError(op, err)
+	}
+	if invalid {
+		return integrity(op, "withdrawal disagrees with source state")
 	}
 	return nil
 }

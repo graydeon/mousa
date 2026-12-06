@@ -134,3 +134,15 @@ fresh scratch, decompressed `schema10_fixture.sqlite.gz`, then ran:
 Verification reported nonzero note, trail, request, grant and collection-member
 counts. The closed store was compressed with `gzip -n -c`; no SQLite CLI or live
 store was used.
+
+## Schema-12 fixture
+
+`schema12_fixture.sqlite.gz` starts from the schema-11 fixture and was built
+with the `5534521` CLI. After `migrate`, `sync` adds a document to
+`fixture-docs`, `query` and `remember --from` cite it in `fixture-notes`,
+and `move` relocates it without changing its item ID. The fixture also has a
+superseded note, a document with an imported origin timestamp, and documents
+in two hidden sources: one denied with `access deny`, the other withdrawn.
+A note exported from a second synthetic store and then imported supplies
+the foreign citation. A final `query` leaves a trail at the highest old
+log sequence. The closed database passed `verify` before `gzip -n -c`.

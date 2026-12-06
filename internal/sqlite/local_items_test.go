@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -13,6 +14,60 @@ import (
 	"github.com/graydeon/mousa/internal/mousa"
 	driverSQLite "modernc.org/sqlite"
 )
+
+func TestItemChangeProjectsActivationDate(t *testing.T) {
+	ctx := t.Context()
+	db, err := connect(ctx, filepath.Join(t.TempDir(), "store.sqlite"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := createSchema(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	source, repr := mousa.SourceID{1}, mousa.RepresentationID{1}
+	if _, err := db.ExecContext(ctx, `INSERT INTO sources VALUES (?1, x'01');
+		INSERT INTO representations VALUES (?2, x'01');
+		INSERT INTO local_items (source_id, item_id, representation_id, active, path)
+		VALUES (?1, 'doc', ?2, 1, 'doc')`, source[:], repr[:]); err != nil {
+		t.Fatal(err)
+	}
+	store := &Store{db: db}
+	if err := store.writeImmediate(ctx, "activate test item", func(conn *sql.Conn) error {
+		return appendItemChange(ctx, conn, source, "doc", nil, &repr, "doc", Activity{})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var date sql.NullInt64
+	var seq uint64
+	var record []byte
+	if err := db.QueryRowContext(ctx, `SELECT d.activation_seq, d.activated_at_usec, c.record_json
+		FROM local_items d JOIN log l ON l.seq = d.activation_seq
+		JOIN item_changes c ON c.id = l.record_id`).Scan(&seq, &date, &record); err != nil {
+		t.Fatal(err)
+	}
+	change, err := mousa.DecodeItemChange(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := change.ActivatedAtUsec
+	if !date.Valid || date.Int64 != recorded || recorded <= 0 {
+		t.Fatalf("projected date = %v, want recorded date %d", date, recorded)
+	}
+	if got, err := readItemActivationTime(ctx, db, seq, source, "doc", repr); got != recorded || err != nil {
+		t.Fatalf("read activation date = %d, %v; want %d", got, err, recorded)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE local_items SET activated_at_usec = activated_at_usec + 1`); err != nil {
+		t.Fatal(err)
+	}
+	heads := map[localItemKey]localItemHead{}
+	if err := applyVerifiedItemChange(heads, change); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyItemChangeHeads(ctx, db, heads); !IsCode(err, CodeIntegrity) {
+		t.Fatalf("verify tampered activation date = %v, want integrity error", err)
+	}
+}
 
 func prepareLocalRevision(t *testing.T, store *Store, item, text string, policies ...string) (mousa.Source, mousa.Representation, []byte) {
 	t.Helper()
