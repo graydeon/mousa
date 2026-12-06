@@ -257,10 +257,7 @@ func TestReadOnlyStoreRejectsEveryWriteMethodFirst(t *testing.T) {
 		{"PutArtifact", func() error { return store.PutArtifact(ctx, mousa.Artifact{}) }},
 		{"PutRepresentation", func() error { return store.PutRepresentation(ctx, mousa.Representation{}) }},
 		{"PutSegment", func() error { return store.PutSegment(ctx, mousa.Segment{}) }},
-		{"SetSourceAccess", func() error {
-			_, _, err := store.SetSourceAccess(ctx, mousa.SourceID{1}, mousa.SourceAccessDeny, "test")
-			return err
-		}},
+		{"WithdrawSource", func() error { return store.WithdrawSource(ctx, mousa.SourceWithdrawal{}) }},
 		{"Checkpoint", func() error { return store.Checkpoint(ctx) }},
 		{"Backup", func() error { return store.Backup(ctx, filepath.Join(t.TempDir(), "backup.sqlite")) }},
 	} {

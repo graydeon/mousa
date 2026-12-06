@@ -3,18 +3,12 @@ package sqlite
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"fmt"
 	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
-
-// appendLog appends one leaf in the same transaction as its record.
-func appendLog(ctx context.Context, conn *sql.Conn, kind string, recordID, sourceID, record []byte) error {
-	return (Activity{}).appendLog(ctx, conn, kind, recordID, sourceID, record)
-}
 
 func (activity Activity) appendLog(ctx context.Context, conn *sql.Conn, kind string, recordID, sourceID, record []byte) error {
 	leaf := mousa.LogLeafHash(record)
@@ -152,24 +146,4 @@ func verifyLog(ctx context.Context, db *sql.DB, histories pathHistories) (map[st
 		return nil, err
 	}
 	return expected, classify("finish log verification", tx.Commit())
-}
-
-func newStoreID() ([]byte, error) {
-	id := make([]byte, len(mousa.StoreID{}))
-	_, err := rand.Read(id)
-	return id, err
-}
-
-func getStoreID(ctx context.Context, q queryRower) (mousa.StoreID, error) {
-	var count int
-	var raw []byte
-	if err := q.QueryRowContext(ctx, `SELECT count(*), max(id) FROM store_identity`).Scan(&count, &raw); err != nil {
-		return mousa.StoreID{}, classify("read store ID", err)
-	}
-	var id mousa.StoreID
-	if count != 1 || len(raw) != len(id) {
-		return mousa.StoreID{}, integrity("read store ID", "store must have exactly one 16-byte ID")
-	}
-	copy(id[:], raw)
-	return id, nil
 }

@@ -1,7 +1,6 @@
 package sqlite
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -15,22 +14,18 @@ const changePageSize = 256
 const changeRecordSQL = logRecordColumns + `, l.change_agent, l.change_at_usec, l.change_why` + logRecordFrom
 
 type Change struct {
-	Seq        uint64                       `json:"seq"`
-	Kind       string                       `json:"kind"`
-	SourceID   mousa.SourceID               `json:"source_id,omitzero"`
-	RecordID   mousa.SHA256                 `json:"record_id"`
-	ItemID     string                       `json:"item_id,omitempty"`
-	Previous   *mousa.RepresentationID      `json:"previous,omitempty"`
-	Current    *mousa.RepresentationID      `json:"current,omitempty"`
-	Access     mousa.SourceAccess           `json:"access,omitempty"`
-	Agent      string                       `json:"agent,omitempty"`
-	AtUsec     int64                        `json:"at_usec,omitempty"`
-	Why        string                       `json:"why,omitempty"`
-	Moves      []mousa.PathMoveEntry        `json:"moves,omitempty"`
-	History    *bool                        `json:"history,omitempty"`
-	Grant      *mousa.GrantEvent            `json:"grant,omitempty"`
-	Membership *mousa.CollectionMemberEvent `json:"membership,omitempty"`
-	Supersedes []mousa.SHA256               `json:"supersedes,omitempty"`
+	Seq        uint64                  `json:"seq"`
+	Kind       string                  `json:"kind"`
+	SourceID   mousa.SourceID          `json:"source_id,omitzero"`
+	RecordID   mousa.SHA256            `json:"record_id"`
+	ItemID     string                  `json:"item_id,omitempty"`
+	Previous   *mousa.RepresentationID `json:"previous,omitempty"`
+	Current    *mousa.RepresentationID `json:"current,omitempty"`
+	Agent      string                  `json:"agent,omitempty"`
+	AtUsec     int64                   `json:"at_usec,omitempty"`
+	Why        string                  `json:"why,omitempty"`
+	Moves      []mousa.PathMoveEntry   `json:"moves,omitempty"`
+	Supersedes []mousa.SHA256          `json:"supersedes,omitempty"`
 }
 
 type ChangePage struct {
@@ -210,27 +205,12 @@ func readChangePage(ctx context.Context, q queryer, since uint64, allowed, withd
 				return integrity("read change withdrawal", "withdrawal belongs to another source")
 			}
 			entry.Kind = "withdrawn"
-		case mousa.LogKindAccessEvent:
-			event, verified, err := getAccessEvent(ctx, q, mousa.AccessEventID(id))
-			if err != nil {
-				return lexicalStructuralError("read change access event", err)
-			}
-			if event.SourceID != entry.SourceID || !bytes.Equal(data, verified) {
-				return integrity("read change access", "access event disagrees with log record")
-			}
-			entry.Kind, entry.Access = "access_changed", event.Access
 		case mousa.LogKindPathMove:
 			move, err := decodePathMoveLeaf(entry.Seq, kind, id, source, hash, data, recordSource)
 			if err != nil {
 				return err
 			}
 			entry.Kind, entry.Moves = "moved", move.Records
-		case logKindSourceHistory:
-			event, err := decodeSourceHistoryEvent(entry.Seq, id, source, data)
-			if err != nil {
-				return err
-			}
-			entry.Kind, entry.History = "history_changed", &event.Enabled
 		case mousa.LogKindNote:
 			note, err := mousa.DecodeNote(data)
 			if err != nil {
@@ -240,20 +220,7 @@ func readChangePage(ctx context.Context, q queryer, since uint64, allowed, withd
 				return integrity("read change note", "note disagrees with its leaf")
 			}
 			entry.Kind, entry.ItemID, entry.Supersedes = "note", note.ItemID, note.Supersedes
-		case mousa.LogKindIngestReceipt:
-			entry.Kind = "ingest_receipt"
-		case mousa.LogKindGrant:
-			event, err := mousa.DecodePermissionEvent[mousa.GrantEvent](data)
-			if err != nil || !validPermissionEventID(id, data) {
-				return integrity("read change grant", "invalid grant event")
-			}
-			entry.Kind, entry.Grant = "grant", &event
-		case mousa.LogKindCollectionMember:
-			event, err := mousa.DecodePermissionEvent[mousa.CollectionMemberEvent](data)
-			if err != nil || !validPermissionEventID(id, data) {
-				return integrity("read change collection member", "invalid collection member event")
-			}
-			entry.Kind, entry.SourceID, entry.Membership = "collection_member", event.SourceID, &event
+
 		default:
 			return integrity("read log change", "unexpected change kind")
 		}
