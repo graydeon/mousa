@@ -96,9 +96,11 @@ func TestCompactQueryLocal(t *testing.T) {
 		t.Fatalf("unmatched compact report = %v", report)
 	}
 
-	// Two allowed sources share BM25 statistics; a term in neither is named.
+	// Two allowed sources share BM25 statistics; a term in neither is named,
+	// even when a source outside the query scope contains that term.
+	run.run(false, "remember", "--source", "outside-scope", "--path", "notes/zeppelin", "Zeppelin outside.")
 	_, fir := run.run(false, "remember", "--source", "more", "--path", "notes/fir", "Fir note.")
-	_, report = run.run(false, "query", "--source", "notes", "--source", "more", "fir zeppelin")
+	_, report = run.run(false, "query", "--source", "notes", "--source", "more", "fir zeppelin zeppelin")
 	moreSource, err := streamSource("more")
 	if err != nil {
 		t.Fatal(err)
@@ -106,6 +108,11 @@ func TestCompactQueryLocal(t *testing.T) {
 	requireCompactNote(t, report, moreSource.ID.String(), "notes/fir", noteFixtureDate(t, fir), noteIDOf(t, fir), "Fir note.", false)
 	if got, _ := report["no_match"].([]any); len(got) != 1 || got[0] != "zeppelin" {
 		t.Fatalf("no_match = %v, want zeppelin: %v", got, report)
+	}
+	_, report = run.run(false, "query", "--source", "notes", "--source", "more", "fir")
+	requireCompactNote(t, report, moreSource.ID.String(), "notes/fir", noteFixtureDate(t, fir), noteIDOf(t, fir), "Fir note.", false)
+	if _, present := report["no_match"]; present {
+		t.Fatalf("fully matching query named no_match terms: %v", report)
 	}
 
 	run.run(false, "collection", "create", "empty")
