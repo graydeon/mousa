@@ -38,6 +38,12 @@ func TestQueryLimitOnlyCountsEligiblePassages(t *testing.T) {
 	run.run(false, "collection", "add", "--source", "hidden", "sample")
 	query(meta, "--source", "docs", "walrus")
 	query(content, "--collection", "sample", "walrus")
+
+	const hidden = "walrus walrus walrus walrus walrus"
+	run.runInput(`{"id":"concealed","path":"hidden/short","text":"walrus walrus walrus walrus walrus"}`+"\n", false, "sync", "--source", "docs")
+	query(meta, "--source", "docs", "walrus")
+	query(content, "--collection", "sample", "walrus")
+	query(hidden, "--include-hidden", "--collection", "sample", "walrus")
 }
 
 func TestQueryTieKeepsInsertionOrder(t *testing.T) {

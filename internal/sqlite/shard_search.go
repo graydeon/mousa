@@ -107,32 +107,26 @@ func searchScopedLexical(ctx context.Context, q queryer, quoted []string, source
 
 func shardLexicalHits(ctx context.Context, q queryer, scope lexicalScope, expression string, limit int, collection, includeSuperseded, includeHidden bool) ([]lexicalRankRow, error) {
 	table := scope.table()
-	query := `WITH hits AS MATERIALIZED (
+	// Build the exclusion set from active items before walking their segments.
+	query := `WITH excluded AS MATERIALIZED (
+		SELECT r.rowid
+		FROM local_items AS item
+		CROSS JOIN segments AS s ON s.representation_id = item.representation_id
+		CROSS JOIN segment_lexical_rows AS r ON r.segment_id = s.id AND r.scope_id = ?2
+		WHERE item.source_id = ?6 AND item.active = 1
+		  AND ((?3 = 1 AND substr(item.path,1,1) = '_')
+			OR (?8 = 0 AND substr(item.path,1,7) = 'hidden/')
+			OR (?4 = 0 AND ?7 = 1 AND EXISTS (
+			  SELECT 1 FROM notes AS note
+			  JOIN note_supersessions AS edge ON edge.target_id = note.id
+			  WHERE note.source_id = item.source_id AND note.item_id = item.item_id
+			)))
+	), hits AS MATERIALIZED (
 		SELECT f.rowid, f.rank AS score
 		FROM ` + table + ` AS f
-		JOIN segment_lexical_rows AS r ON r.rowid = f.rowid AND r.scope_id = ?2
-		JOIN segments AS s ON s.id = r.segment_id
 		WHERE ` + table + ` MATCH ?1
 		  AND f.rank MATCH 'bm25()'
-		  AND (?3 = 0 OR NOT EXISTS (
-		    SELECT 1 FROM local_items AS item
-		    WHERE item.source_id = ?6
-		      AND item.representation_id = s.representation_id AND item.active = 1
-		      AND substr(item.path,1,1) = '_'
-		  ))
-		  AND (?4 = 1 OR ?7 = 0 OR NOT EXISTS (
-		    SELECT 1 FROM local_items AS item
-		    JOIN notes AS note ON note.source_id = item.source_id AND note.item_id = item.item_id
-		    JOIN note_supersessions AS edge ON edge.target_id = note.id
-		    WHERE item.source_id = ?6
-		      AND item.representation_id = s.representation_id AND item.active = 1
-		  ))
-		  AND (?8 = 1 OR NOT EXISTS (
-		    SELECT 1 FROM local_items AS item
-		    WHERE item.source_id = ?6
-		      AND item.representation_id = s.representation_id AND item.active = 1
-		      AND substr(item.path,1,7) = 'hidden/'
-		  ))
+		  AND f.rowid NOT IN (SELECT rowid FROM excluded)
 		ORDER BY f.rank, f.rowid
 		LIMIT ?5
 	)
