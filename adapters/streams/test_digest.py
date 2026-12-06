@@ -39,7 +39,8 @@ class TestDigest(unittest.TestCase):
         self.web.joinpath("2026-01-08.log").write_text(normal("2026-01-08"))
         out = self.digest()
         self.assertNotIn("web", out)
-        self.assertIn("2 streams with nothing new", out)
+        self.assertIn("2 streams with nothing to show", out)
+        self.assertNotIn("no earlier days", out)
 
     def test_new_error_is_listed_first_with_its_line(self):
         text = normal("2026-01-08")
@@ -57,6 +58,18 @@ class TestDigest(unittest.TestCase):
         out = self.digest()
         self.assertIn("web\n  volume 1000 lines, expected about 100 (10.0x)", out)
         self.assertNotIn("new x", out)
+
+    def test_stream_without_history_shows_only_error_lines_and_one_note(self):
+        fresh = self.root / "fresh"
+        fresh.mkdir()
+        fresh.joinpath("2026-01-08.log").write_text(
+            normal("2026-01-08") + "2026-01-08T12:00:00Z db[9]: connect to replica: Connection timed out [x7]\n")
+        self.web.joinpath("2026-01-08.log").write_text(normal("2026-01-08"))
+        out = self.digest()
+        self.assertEqual(out.count("no earlier days"), 1)
+        self.assertIn("fresh\n !x7 fresh/2026-01-08.log:101  ", out)
+        self.assertNotIn("GET /api/item", out)
+        self.assertIn("2 streams with nothing to show", out)
 
 
 if __name__ == "__main__":

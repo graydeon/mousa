@@ -16,8 +16,9 @@ VARIABLE = re.compile(
     r"|[0-9a-fA-F]{8,}(?:-[0-9a-fA-F]{4,})*|\d+\.\d+(?!\.\d)|\d{4,}")
 DIGITS = re.compile(r"\d+")
 REPEAT = re.compile(r" \[x(\d+)\]\Z")  # written by bin/condense
-ALARM = re.compile(r"error|fail|fatal|panic|denied|refused|timed? ?out|unreachable|no route|critical|"
-                   r"oom|out of memory|segfault|corrupt|unhealthy|down\b|\b5\d\d\b", re.IGNORECASE)
+ALARM = re.compile(r"error|fail|fatal|panic|denied|refused|timed out|unreachable|no route|critical|"
+                   r"\boom\b|out of memory|segfault|corrupt|unhealthy|status[=:\" ]{1,3}5\d\d\b|\" 5\d\d\b",
+                   re.IGNORECASE)
 
 
 def normalize(line):
@@ -43,10 +44,11 @@ def day_file(folder, day):
 
 
 def digest(folder, day, history, fraction, top):
-    """Return report lines for one stream, empty when nothing stands out."""
+    """Return (report lines, whether the stream has earlier days). Empty when nothing stands out.
+    Without earlier days every line is new, so only error-like kinds are shown."""
     today = day_file(folder, day)
     if today is None:
-        return []
+        return [], True
     seen, volumes = set(), []
     for back in range(1, history + 1):
         path = day_file(folder, (datetime.fromisoformat(day) - timedelta(days=back)).strftime("%Y-%m-%d"))
@@ -69,15 +71,16 @@ def digest(folder, day, history, fraction, top):
         ratio = total / expected if expected else float("inf")
         if total >= 50 and (ratio >= 3 or ratio <= 1 / 3):
             report.append(f"  volume {total} lines, expected about {expected:.0f} ({ratio:.1f}x)")
-        ranked = sorted(new.values(), key=lambda e: -e[0] * (10 if ALARM.search(e[2]) else 1))
-        for count, number, text in ranked[:top]:
-            flag = "!" if ALARM.search(text) else " "
-            report.append(f" {flag}new x{count} {today.parent.name}/{today.name}:{number}  {text[:200]}")
-        if len(ranked) > top:
-            report.append(f"  ... {len(ranked) - top} more new kinds of line")
-    elif total:
-        report.append(f"  {total} lines, no earlier days to compare")
-    return report
+        kinds = list(new.values())
+    else:
+        kinds = [e for e in new.values() if ALARM.search(e[2])]
+    ranked = sorted(kinds, key=lambda e: -e[0] * (10 if ALARM.search(e[2]) else 1))
+    for count, number, text in ranked[:top]:
+        flag = "!" if ALARM.search(text) else " "
+        report.append(f" {flag}{'new ' if volumes else ''}x{count} {today.parent.name}/{today.name}:{number}  {text[:200]}")
+    if len(ranked) > top:
+        report.append(f"  ... {len(ranked) - top} more {'new ' if volumes else 'error-like '}kinds of line")
+    return report, bool(volumes)
 
 
 def main(argv):
@@ -94,15 +97,20 @@ def main(argv):
     fraction = min(1.0, max((now - midnight).total_seconds() / 86400, 1 / 24))
     print(f"streams digest {day}, {fraction:.0%} of the day, against {args.days} days before"
           f" in {root} ('!' = error-like; raw: rg -z -F 'text' NAME/{day}.raw.gz)")
-    quiet = 0
+    quiet, fresh, sections = 0, [], []
     for folder in sorted(p for p in root.iterdir() if p.is_dir()):
-        report = digest(folder, day, args.days, fraction, args.top)
+        report, history = digest(folder, day, args.days, fraction, args.top)
+        if not history:
+            fresh.append(folder.name)
         if report:
-            print(folder.name)
-            print("\n".join(report))
+            sections.append(folder.name + "\n" + "\n".join(report))
         else:
             quiet += 1
-    print(f"{quiet} streams with nothing new")
+    if fresh:
+        print(f"no earlier days for {len(fresh)} streams; for those only error-like lines are shown")
+    if sections:
+        print("\n".join(sections))
+    print(f"{quiet} streams with nothing to show")
     return 0
 
 
