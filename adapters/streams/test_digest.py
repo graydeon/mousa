@@ -84,6 +84,18 @@ class TestDigest(unittest.TestCase):
         self.assertIn("error writing block", out)
         self.assertIn("locale", self.digest())
 
+    def test_ignore_expressions_have_independent_flags_and_groups(self):
+        self.web.joinpath("2026-01-08.log").write_text(
+            normal("2026-01-08") + "CACHE MISS\nrepeat repeat\nnew disk error\n")
+        ignore = self.root / "ignore"
+        ignore.write_text("(?i)cache miss\n(repeat) \\1\n")
+
+        out = self.digest("--ignore", str(ignore))
+
+        self.assertNotIn("CACHE MISS", out)
+        self.assertNotIn("repeat repeat", out)
+        self.assertIn("new disk error", out)
+
     def test_new_errors_lead_the_digest_across_streams(self):
         old_error = "2026-01-0{d}T09:00:00Z disk[42]: error reading block 77 on sdb\n"
         for d in range(2, 8):

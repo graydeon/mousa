@@ -54,7 +54,7 @@ def day_file(folder, day):
     return None
 
 
-def digest(folder, day, history, fraction, top, ignore=None):
+def digest(folder, day, history, fraction, top, ignore=()):
     """Return (report lines, whether the stream has earlier days, new error-like kinds as
     (count, line number, text)). Without earlier days every line is new, so only error-like
     kinds are shown and none counts as a new error."""
@@ -74,7 +74,7 @@ def digest(folder, day, history, fraction, top, ignore=None):
     for number, text, count in read(today):
         total += count
         key = normalize(text)
-        if key not in seen and not (ignore and ignore.search(text)):
+        if key not in seen and not any(pattern.search(text) for pattern in ignore):
             entry = new.setdefault(key, [0, number, text])
             entry[0] += count
     report = []
@@ -109,11 +109,11 @@ def main(argv):
     args = parser.parse_args(argv)
     skip = {"digest", *args.skip}
     root = Path(os.path.expanduser(args.root))
-    ignore = None
+    ignore = []
     try:
-        patterns = [line for line in Path(os.path.expanduser(args.ignore)).read_text().splitlines()
-                    if line.strip() and not line.startswith("#")]
-        ignore = re.compile("|".join(f"(?:{p})" for p in patterns)) if patterns else None
+        for line in Path(os.path.expanduser(args.ignore)).read_text().splitlines():
+            if line.strip() and not line.startswith("#"):
+                ignore.append(re.compile(line))
     except FileNotFoundError:
         pass
     except (OSError, re.error) as error:
