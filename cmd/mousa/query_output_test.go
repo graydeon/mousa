@@ -250,3 +250,22 @@ func TestQueryPlain(t *testing.T) {
 	}
 	run.run(true, "query", "--plain", "--full", "--source", "docs", "walruses")
 }
+
+// A plain header is five fields. Item ids may contain spaces or newlines;
+// those bytes are escaped so path and id each stay one field.
+func TestQueryPlainEscapesItemFields(t *testing.T) {
+	run, _ := setup(t)
+	run.runInput(strings.Join([]string{
+		`{"id":"sea lion","text":"Sea lions share the rock."}`,
+		`{"id":"a\nb","text":"Otters cross a newline id."}`,
+	}, "\n")+"\n", false, "sync", "--source", "docs")
+	day := time.Now().Local().Format(time.DateOnly)
+	_, out, _ := run.runExit("query", "--plain", "--source", "docs", "lions")
+	if want := "== " + day + " document sea%20lion sea%20lion\nSea lions share the rock.\n\n"; out != want {
+		t.Fatalf("plain space:\n%q\nwant\n%q", out, want)
+	}
+	_, out, _ = run.runExit("query", "--plain", "--source", "docs", "otters")
+	if want := "== " + day + " document a%0Ab a%0Ab\nOtters cross a newline id.\n\n"; out != want {
+		t.Fatalf("plain newline:\n%q\nwant\n%q", out, want)
+	}
+}

@@ -224,7 +224,7 @@ func emitCompactQuery(result mousa.QueryResult, plain bool) error {
 			fmt.Fprintf(out, "no match: %s\n\n", strings.Join(reply.NoMatch, " "))
 		}
 		for _, p := range reply.Passages {
-			fmt.Fprintln(out, "==", cmp.Or(p.Date, "-"), p.Kind, cmp.Or(p.Path, "-"), cmp.Or(p.Note, p.Item))
+			fmt.Fprintln(out, "==", cmp.Or(p.Date, "-"), p.Kind, readIdentity(p.Path), readIdentity(cmp.Or(p.Note, p.Item)))
 			fmt.Fprintf(out, "%s\n\n", strings.TrimRight(p.Text, "\n"))
 		}
 		return out.Flush()

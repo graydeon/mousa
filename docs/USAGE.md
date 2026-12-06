@@ -67,7 +67,9 @@ mousa -store memory.sqlite stats | awk '$1 == 0 && $5 == "live" && $6 == "notes"
 ```
 
 `query --plain` prints each passage as a line `== date kind path id`, then its
-text and a blank line. A document imported with a source time shows that date.
+text and a blank line. Path and id escape spaces, controls, and percent signs
+the same way `stats` does, so each stays one field. A document imported with
+a source time shows that date.
 
 ## Read activity
 
