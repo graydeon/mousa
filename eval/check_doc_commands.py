@@ -102,6 +102,7 @@ def usage_option_sections(usage):
         "query options": "query",
         "sync options": "sync",
         "directory sync options": "directory sync",
+        "operation reasons": "operation reasons",
     }
     for line in usage.splitlines():
         heading = next((name for prefix, name in headings.items() if line.startswith(prefix)), None)
@@ -144,6 +145,8 @@ def check(binary, paths):
                     errors.append(f"{path}: {invocation}: command {command!r} absent from usage")
                     continue
                 command_usage = "\n".join(commands[command])
+                if command != "version":
+                    command_usage += "\n" + "\n".join(sections.get("operation reasons", []))
                 if command == "query":
                     command_usage += "\n" + "\n".join(sections.get("query", []))
                 elif command == "sync":
