@@ -3,7 +3,9 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,16 +22,38 @@ import (
 //
 // Times are Unix seconds, 0 for never. state is live, hidden, superseded or
 // retired. id is the note ID for a note and the item ID otherwise.
-func statsCommand(ctx context.Context, storePath string, args []string) error {
+func statsCommand(ctx context.Context, storePath string, client *nativeClient, args []string) error {
 	flags := newCommandFlags("stats")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
 		return usageError{"stats takes no arguments"}
+	}
+	if client != nil {
+		result, err := client.get(ctx, "/v1/stats")
+		if err != nil {
+			return err
+		}
+		var reply struct{ Lines []string }
+		if err := json.Unmarshal(result, &reply); err != nil {
+			return err
+		}
+		for _, line := range reply.Lines {
+			fmt.Println(line)
+		}
+		return nil
 	}
 	store, err := sqlite.OpenReadOnly(ctx, storePath)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
+	out := bufio.NewWriter(os.Stdout)
+	if err := writeStats(ctx, store, out); err != nil {
+		return err
+	}
+	return out.Flush()
+}
+
+func writeStats(ctx context.Context, store *sqlite.Store, out io.Writer) error {
 	type key struct {
 		source mousa.SourceID
 		item   string
@@ -71,7 +95,6 @@ func statsCommand(ctx context.Context, storePath string, args []string) error {
 	if err != nil {
 		return err
 	}
-	out := bufio.NewWriter(os.Stdout)
 	for _, item := range states {
 		state := "live"
 		switch {
@@ -87,9 +110,11 @@ func statsCommand(ctx context.Context, storePath string, args []string) error {
 			id = item.NoteID
 		}
 		r, w := reads[readIdentity(item.ItemID)], writes[key{item.SourceID, item.ItemID}]
-		fmt.Fprintln(out, r.n, r.last, w.n, w.last, state, readIdentity(item.Source), readIdentity(id), readIdentity(item.Path))
+		if _, err := fmt.Fprintln(out, r.n, r.last, w.n, w.last, state, readIdentity(item.Source), readIdentity(id), readIdentity(item.Path)); err != nil {
+			return err
+		}
 	}
-	return out.Flush()
+	return nil
 }
 
 // readLogCounts calls seen for each well-formed line of one read log.

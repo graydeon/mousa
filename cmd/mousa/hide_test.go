@@ -78,4 +78,8 @@ func TestHideAndStats(t *testing.T) {
 	if code != 0 || !strings.Contains(served, "hidden/keep") {
 		t.Fatalf("served hide: %d %s %s", code, served, stderr)
 	}
+	code, served, stderr = runEndpoint(t, d.url, token, "", "stats")
+	if code != 0 || !strings.Contains(served, " hidden notes "+kept["id"].(string)+" hidden/keep\n") || strings.Count(served, "\n") != 4 {
+		t.Fatalf("served stats: %d %q %s", code, served, stderr)
+	}
 }

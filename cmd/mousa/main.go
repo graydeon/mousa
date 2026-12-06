@@ -71,7 +71,7 @@ func main() {
 		case "verify":
 			fmt.Fprintln(os.Stderr, "mousa: verify runs locally with -store")
 			os.Exit(2)
-		case "query", "remember", "sync", "move", "hide":
+		case "query", "remember", "sync", "move", "hide", "stats":
 			var clientErr error
 			client, clientErr = newNativeClient(*endpoint, config)
 			if clientErr != nil {
@@ -79,7 +79,7 @@ func main() {
 				os.Exit(1)
 			}
 		default:
-			fmt.Fprintf(os.Stderr, "mousa: a served store supports only query, remember, sync --source or sync <dir>, move; use -store for %s\n", command)
+			fmt.Fprintf(os.Stderr, "mousa: a served store supports only query, remember, sync --source or sync <dir>, move, hide and stats; use -store for %s\n", command)
 			os.Exit(2)
 		}
 	}
@@ -110,7 +110,7 @@ func main() {
 	case "withdraw":
 		err = withdrawCommand(ctx, *storePath, rest)
 	case "stats":
-		err = statsCommand(ctx, *storePath, rest)
+		err = statsCommand(ctx, *storePath, client, rest)
 	case "hide":
 		err = hideCommand(ctx, *storePath, client, rest)
 	case "serve":
