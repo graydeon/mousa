@@ -238,6 +238,30 @@ class TestCollect(unittest.TestCase):
         self.assertEqual(self.collect("f").returncode, 0)
         self.assertEqual(self.logs("f"), "first\nrotated\nshort\n")
 
+    def test_file_tail_same_inode_on_different_device_rereads_from_zero(self):
+        path = self.dir / "tail.log"
+        path.write_text("replacement\n")
+        info = path.stat()
+        helper = COLLECT.parent / "bin/file-tail"
+        self.write(f"f 1s '{helper} - {path}'\n")
+        folder = self.root / "f"
+        folder.mkdir(parents=True)
+        (folder / "cursor").write_text("1\n")
+        (folder / "source-cursor").write_text(f"{info.st_dev + 1}:{info.st_ino}:4\n")
+
+        result = self.collect("f")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.logs("f"), "replacement\n")
+        self.assertEqual((folder / "source-cursor").read_text(),
+                         f"{info.st_dev}:{info.st_ino}:{info.st_size}\n")
+
+        with path.open("a") as out:
+            out.write("appended\n")
+        (folder / "cursor").write_text("1\n")
+        self.assertEqual(self.collect("f").returncode, 0)
+        self.assertEqual(self.logs("f"), "replacement\nappended\n")
+
     def test_file_tail_one_mib_line_keeps_raw_exact(self):
         path = self.dir / "large.log"
         line = b"x" * (1024 * 1024) + b"\n"
@@ -387,6 +411,7 @@ raise SystemExit(collect.main(["--config", sys.argv[1], "--root", sys.argv[2], *
         with path.open("ab") as out:
             out.write(b"\n\n\n")
         self.root.joinpath("f/cursor").write_text("1\n")
+        self.root.joinpath("f/source-cursor").write_text(f"{path.stat().st_ino}:{len(first)}\n")
         self.assertEqual(self.collect("f").returncode, 0)
         raw = gzip.decompress(b"".join(p.read_bytes() for p in sorted((self.root / "f").glob("*.raw.gz"))))
         self.assertEqual(raw, first + b"\n\n\n")
