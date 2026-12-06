@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import gzip
+import json
 import shutil
 import subprocess
 import sys
@@ -58,6 +59,53 @@ class TestCollect(unittest.TestCase):
         flag.unlink()
         self.assertEqual(self.collect().returncode, 0)
         self.assertEqual(self.logs("f"), "partial 50\n")
+
+    @unittest.skipUnless(shutil.which("jq"), "Loki helper needs jq")
+    def test_loki_page_failure_discards_partial_window(self):
+        page = self.dir / "page.json"
+        page.write_text(json.dumps({"status": "success", "data": {"result": [{
+            "values": [[str(50_000_000_000 + i), "first page"] for i in range(5000)],
+        }]}}))
+        curl = self.dir / "curl"
+        curl.write_text(f'#!/bin/sh\ncase " $* " in\n'
+                        f'  *" start=50000000000 "*) cat {page};;\n'
+                        '  *) exit 22;;\nesac\n')
+        curl.chmod(0o755)
+        helper = COLLECT.parent / "bin/loki"
+        self.write(f"loki 1s 'PATH={self.dir}:$PATH {helper} demo'\n")
+        folder = self.root / "loki"
+        folder.mkdir(parents=True)
+        (folder / "cursor").write_text("50\n")
+
+        result = self.collect("loki")
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((folder / "cursor").read_text(), "50\n")
+        self.assertEqual(self.logs("loki"), "")
+        self.assertEqual(list(folder.glob("*.raw.gz")), [])
+
+    def test_docker_source_failures_hold_cursor_for_retry(self):
+        docker = self.dir / "docker"
+        docker.write_text('#!/bin/sh\ncase "$1" in\n'
+                          '  ps) [ "$FAIL_DOCKER" != ps ] && printf "%s\\n" one two;;\n'
+                          '  logs) [ "$FAIL_DOCKER:$7" != logs:two ] && printf "entry\\n";;\n'
+                          'esac\n')
+        docker.chmod(0o755)
+        helper = COLLECT.parent / "bin/docker-logs"
+        folder = self.root / "containers"
+        folder.mkdir(parents=True)
+        (folder / "cursor").write_text("50\n")
+        for failure in ("ps", "logs"):
+            with self.subTest(failure=failure):
+                self.write(f"containers 1s 'PATH={self.dir}:$PATH FAIL_DOCKER={failure} {helper}'\n")
+                result = self.collect("containers")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual((folder / "cursor").read_text(), "50\n")
+                self.assertEqual(self.logs("containers"), "")
+                self.assertEqual(list(folder.glob("*.raw.gz")), [])
+        self.write(f"containers 1s 'PATH={self.dir}:$PATH {helper}'\n")
+        self.assertEqual(self.collect("containers").returncode, 0)
+        self.assertEqual(self.logs("containers"), "one entry\ntwo entry\n")
 
     def test_source_cursor_is_saved_and_passed_back(self):
         self.write("j 1s 'echo \"after=$CURSOR\"; echo \"-- cursor: s=1;i=$((${#CURSOR} + 1))\"'\n")
