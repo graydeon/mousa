@@ -1,10 +1,10 @@
 #!/bin/sh
-# file-tail HOST PATH [RUNNER...]: HOST ("-" for this machine): bytes appended to PATH since the last run, then "-- cursor: inode:offset".
+# file-tail HOST PATH [RUNNER...]: HOST ("-" for this machine): bytes appended to PATH since the last run, then "-- cursor-bytes: inode:offset".
 # RUNNER reaches inside a guest, e.g. "pct exec 9 -- docker exec NAME". A rotated file starts again at 0.
 host=$1 path=$2; shift 2
 inode=${CURSOR%%:*} off=${CURSOR##*:}
 script="set -e; exec 3< $path; meta=\$(stat -L -c \"%i %s\" /proc/self/fd/3); set -- \$meta; off=${off:-0};
 if [ \"\$1\" != \"$inode\" ] || [ \"\$2\" -lt \$off ]; then off=0; fi;
-dd iflag=skip_bytes,count_bytes skip=\$off count=\$((\$2 - off)) status=none <&3; size=\$(stat -L -c %s /proc/self/fd/3); [ \"\$size\" -ge \"\$2\" ] || exit 1; echo; echo \"-- cursor: \$1:\$2\""
+dd iflag=skip_bytes,count_bytes skip=\$off count=\$((\$2 - off)) status=none <&3; size=\$(stat -L -c %s /proc/self/fd/3); [ \"\$size\" -ge \"\$2\" ] || exit 1; echo; echo \"-- cursor-bytes: \$1:\$2\""
 if [ "$host" = - ]; then exec "$@" sh -c "$(printf %s "$script")"; fi
 exec ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$* sh -c '$script'"

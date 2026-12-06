@@ -248,6 +248,131 @@ class TestCollect(unittest.TestCase):
         self.assertEqual(self.logs("clock"), "")
         self.assertNotIn(" clock ", self.runs())
 
+    def test_truncated_window_cursor_fails_only_its_stream(self):
+        for index, value in enumerate((b"", b"123")):
+            with self.subTest(value=value):
+                config = self.dir / f"streams{index}"
+                root = self.dir / f"data{index}"
+                config.write_text("bad 1s 'echo unexpected'\npeer 1s 'echo peer'\n")
+                folder = root / "bad"
+                folder.mkdir(parents=True)
+                folder.joinpath("cursor").write_bytes(value)
+                result = subprocess.run(
+                    [sys.executable, str(COLLECT), "--config", str(config), "--root", str(root)],
+                    capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(folder.joinpath("cursor").read_bytes(), value)
+                self.assertIn("invalid window cursor", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual("".join(p.read_text() for p in (root / "peer").glob("*.log")), "peer\n")
+                self.assertIn(" peer ok ", "".join(p.read_text() for p in root.glob("runs-????-??.log")))
+                self.assertRegex((root / "CATALOG").read_text(), r"\nbad 1s invalid ")
+
+    def test_truncated_source_cursor_fails_only_its_stream(self):
+        self.write("bad 1s 'echo unexpected'\npeer 1s 'echo peer'\n")
+        folder = self.root / "bad"
+        folder.mkdir(parents=True)
+        folder.joinpath("cursor").write_text("50\n")
+        folder.joinpath("source-cursor").write_bytes(b"inode:4")
+        result = self.collect()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(folder.joinpath("cursor").read_text(), "50\n")
+        self.assertEqual(folder.joinpath("source-cursor").read_bytes(), b"inode:4")
+        self.assertEqual(list(folder.glob("*.log")), [])
+        self.assertIn("invalid source cursor", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.logs("peer"), "peer\n")
+        self.assertIn(" peer ok ", self.runs())
+
+    def enospc_collect(self, target_fragments, modes, *names):
+        script = f'''
+import builtins, errno, sys
+sys.path.insert(0, {str(COLLECT.parent)!r})
+import collect
+real_open = builtins.open
+class PartialWrite:
+    def __init__(self, path, mode):
+        self.backing = real_open(path, mode)
+    def __enter__(self):
+        return self
+    def __exit__(self, kind, error, traceback):
+        self.backing.close()
+    def write(self, data):
+        self.backing.write(data[:4])
+        self.backing.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+def fake_open(path, mode="r", *args, **kwargs):
+    name = str(path)
+    if mode in {modes!r} and any(fragment in name for fragment in {target_fragments!r}):
+        return PartialWrite(path, mode)
+    return real_open(path, mode, *args, **kwargs)
+builtins.open = fake_open
+raise SystemExit(collect.main(["--config", sys.argv[1], "--root", sys.argv[2], *sys.argv[3:]]))
+'''
+        return subprocess.run(
+            [sys.executable, "-c", script, str(self.config), str(self.root), *names],
+            capture_output=True, text=True)
+
+    def test_append_enospc_rolls_back_prior_outputs_and_peer_runs(self):
+        self.write("full 1s 'echo new capture'\npeer 1s 'echo peer'\n")
+        folder = self.root / "full"
+        folder.mkdir(parents=True)
+        folder.joinpath("cursor").write_text("50\n")
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        raw_path = folder / f"{day}.raw.gz"
+        text_path = folder / f"{day}.log"
+        old_raw = gzip.compress(b"old raw\n")
+        raw_path.write_bytes(old_raw)
+        text_path.write_text("old text\n")
+        result = self.enospc_collect([str(text_path)], {"a"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("No space left on device", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(raw_path.read_bytes(), old_raw)
+        self.assertEqual(text_path.read_bytes(), b"old text\n")
+        self.assertEqual(folder.joinpath("cursor").read_text(), "50\n")
+        self.assertFalse(folder.joinpath("source-cursor").exists())
+        self.assertEqual(self.logs("peer"), "peer\n")
+        self.assertIn(" peer ok ", self.runs())
+
+    def test_asked_enospc_preserves_prior_outputs(self):
+        self.write("a ask 'echo replacement'\n")
+        stem = self.root / "a/20260101T000000Z-20260101T010100Z"
+        stem.parent.mkdir(parents=True)
+        old_raw = gzip.compress(b"old raw\n")
+        stem.with_suffix(".raw.gz").write_bytes(old_raw)
+        stem.with_suffix(".log").write_text("old text\n")
+        result = self.enospc_collect([stem.with_suffix(".log").name], {"w"}, "a", "--since", "1767225600", "--until", "1767229260")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(stem.with_suffix(".raw.gz").read_bytes(), old_raw)
+        self.assertEqual(stem.with_suffix(".log").read_bytes(), b"old text\n")
+
+    def test_epoch_zero_until_is_valid(self):
+        self.write("a ask 'echo epoch'\n")
+        result = self.collect("a", "--since", "1969-12-31T23:59:59Z", "--until", "0")
+        self.assertEqual(result.returncode, 0)
+        matches = list((self.root / "a").glob("*-19700101T000000Z.log"))
+        self.assertEqual(1, len(matches))
+        self.assertEqual(matches[0].name, "19691231T235959Z-19700101T000000Z.log")
+
+    def test_file_tail_preserves_partial_line_and_blank_lines(self):
+        path = self.dir / "tail-binary.log"
+        first = b"\xff\x00no newline"
+        path.write_bytes(first)
+        helper = COLLECT.parent / "bin/file-tail"
+        self.write(f"f 1s '{helper} - {path}'\n")
+        self.assertEqual(self.collect("f").returncode, 0)
+        with path.open("ab") as out:
+            out.write(b"\n\n\n")
+        self.root.joinpath("f/cursor").write_text("1\n")
+        self.assertEqual(self.collect("f").returncode, 0)
+        raw = gzip.decompress(b"".join(p.read_bytes() for p in sorted((self.root / "f").glob("*.raw.gz"))))
+        self.assertEqual(raw, first + b"\n\n\n")
+        text = self.logs("f")
+        self.assertNotIn("\x00", text)
+        self.assertEqual(2, text.count("\ufffd"))
+
     def test_bad_config_is_refused(self):
         for line in ("x 5m\n", "X 5m 'echo'\n", "x 0m 'echo'\n", "x 5 'echo'\n", "x 1m a\nx 1m b\n"):
             self.write(line)

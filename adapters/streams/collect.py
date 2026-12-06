@@ -54,6 +54,18 @@ def utc(seconds, fmt="%Y-%m-%dT%H:%M:%SZ"):
     return datetime.fromtimestamp(seconds, timezone.utc).strftime(fmt)
 
 
+def read_cursor(path):
+    try:
+        value = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    if not re.fullmatch(r"-?[0-9]+\n", value):
+        raise ValueError("invalid window cursor (expected Unix seconds followed by a newline)")
+    seconds = int(value)
+    utc(seconds)
+    return seconds
+
+
 def replace(path, text):
     temp = path.with_name(f".{path.name}.tmp")
     temp.write_text(text)
@@ -80,31 +92,78 @@ def run(name, stream, since, until, cursor, timeout):
     _, command, text_filter = stream
     env = dict(os.environ, SINCE=str(since), UNTIL=str(until), CURSOR=cursor, STREAM=name)
     raw = shell(command, env, None, timeout, "command")
-    # A source with its own cursor (journalctl --show-cursor) ends with "-- cursor: X".
+    # A source with its own cursor (journalctl --show-cursor) ends with a cursor marker.
     head, _, tail = raw.rstrip(b"\n").rpartition(b"\n")
-    if tail.startswith(b"-- cursor: "):
+    marker = next((value for value in (b"-- cursor: ", b"-- cursor-bytes: ") if tail.startswith(value)), b"")
+    if marker:
         try:
-            cursor = tail[11:].decode()
+            cursor = tail[len(marker):].decode()
         except UnicodeDecodeError:
             raise RuntimeError("source cursor is not UTF-8") from None
-        head = head.rstrip(b"\n")  # blank lines before the cursor line are dropped
-        raw = head + b"\n" if head else b""
+        if marker == b"-- cursor-bytes: ":
+            raw = head
+        else:
+            head = head.rstrip(b"\n")  # blank lines before the cursor line are dropped
+            raw = head + b"\n" if head else b""
     text = shell(text_filter, env, raw, timeout, "text filter") if text_filter else raw
-    text, _ = scrub(text.decode("utf-8", "replace"))
+    text, _ = scrub(text.decode("utf-8", "replace").replace("\x00", "\ufffd"))
     if text and not text.endswith("\n"):
         text += "\n"
     return raw, text, cursor
 
 
+def rollback_outputs(states, touched):
+    for path in touched:
+        size = states[path]
+        try:
+            if size is None:
+                path.unlink(missing_ok=True)
+            else:
+                with path.open("r+b") as out:
+                    out.truncate(size)
+        except OSError as error:
+            print(f"{path}: rollback failed: {error}", file=sys.stderr)
+
+
 def keep(folder, stem, raw, text, mode):
     raw_path = folder / f"{stem}.raw.gz"
     text_path = folder / f"{stem}.log"
-    if raw or (mode == "w" and raw_path.exists()):
-        with gzip.open(raw_path, mode + "b") as out:
-            out.write(raw)
-    if text or (mode == "w" and text_path.exists()):
-        with open(text_path, mode) as out:
-            out.write(text)
+    outputs = [(path, data, opener, suffix)
+               for path, data, opener, suffix in ((raw_path, raw, gzip.open, "b"), (text_path, text, open, ""))
+               if data or (mode == "w" and path.exists())]
+    if mode == "a":
+        states = {}
+        for path, _, _, _ in outputs:
+            try:
+                states[path] = path.stat().st_size
+            except FileNotFoundError:
+                states[path] = None
+        touched = []
+        try:
+            for path, data, opener, suffix in outputs:
+                touched.append(path)
+                with opener(path, mode + suffix) as out:
+                    out.write(data)
+        except OSError:
+            rollback_outputs(states, touched)
+            raise
+        return
+
+    staged = []
+    try:
+        for path, data, opener, suffix in outputs:
+            temp = path.with_name(f".{path.name}.tmp")
+            staged.append((temp, path))
+            with opener(temp, "w" + suffix) as out:
+                out.write(data)
+        for temp, path in staged:
+            os.replace(temp, path)
+    finally:
+        for temp, _ in staged:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError as error:
+                print(f"{temp}: cleanup failed: {error}", file=sys.stderr)
 
 
 def compress(root, now, days):
@@ -126,9 +185,14 @@ def catalog(root, streams):
         cursor = folder / "cursor"
         last = folder / "last"
         logs = list(folder.glob("*.log")) + list(folder.glob("*.log.gz"))
+        try:
+            previous = read_cursor(cursor)
+            last_until = utc(previous) if previous is not None else "-"
+        except (OSError, ValueError, OverflowError):
+            last_until = "invalid"
         lines.append(" ".join((
             name, "ask" if every == "ask" else f"{every}s",
-            utc(int(cursor.read_text())) if cursor.exists() else "-",
+            last_until,
             str(len(logs)), str(sum(p.stat().st_size for p in logs)),
             "/".join(last.read_text().split()[2::-2]) if last.exists() else "-",
         )) + "\n")
@@ -165,18 +229,29 @@ def main(argv):
     for name in args.names or streams:
         every = streams[name][0]
         folder = root / name
-        folder.mkdir(exist_ok=True)
+        try:
+            folder.mkdir(exist_ok=True)
+        except OSError as error:
+            print(f"{name}: {error}", file=sys.stderr)
+            failed = True
+            continue
         cursor = folder / "cursor"
         source_cursor = folder / "source-cursor"
         asked = args.since is not None
         if asked:
-            since, until = args.since, args.until or now
+            since, until = args.since, (args.until if args.until is not None else now)
         elif every == "ask" and not args.names:
             continue
         else:
             until = now
-            if cursor.exists():
-                since = int(cursor.read_text())
+            try:
+                previous = read_cursor(cursor)
+            except (OSError, ValueError, OverflowError) as error:
+                print(f"{name}: {error}", file=sys.stderr)
+                failed = True
+                continue
+            if previous is not None:
+                since = previous
             elif every == "ask":
                 print(f"{name}: an ask stream needs --since", file=sys.stderr)
                 failed = True
@@ -192,14 +267,14 @@ def main(argv):
             continue
         started = time.monotonic()
         try:
-            saved = "" if asked or not source_cursor.exists() else source_cursor.read_text().strip()
+            if asked or not source_cursor.exists():
+                saved = ""
+            else:
+                saved = source_cursor.read_text(encoding="utf-8")
+                if not saved.endswith("\n") or not saved[:-1].strip() or "\n" in saved[:-1]:
+                    raise ValueError("invalid source cursor (expected one nonempty line)")
+                saved = saved.strip()
             raw, text, new_cursor = run(name, streams[name], since, until, saved, args.timeout)
-        except (OSError, RuntimeError) as error:
-            print(f"{name}: {error}", file=sys.stderr)
-            status, raw, text = "fail", b"", ""
-            failed = True
-        else:
-            status = "ok"
             if asked:  # A window asked for by hand is its own file, so asking again replaces it.
                 keep(folder, f"{utc(since, '%Y%m%dT%H%M%SZ')}-{utc(until, '%Y%m%dT%H%M%SZ')}", raw, text, "w")
             else:
@@ -207,13 +282,31 @@ def main(argv):
                 if new_cursor != saved:
                     replace(source_cursor, f"{new_cursor}\n")
                 replace(cursor, f"{until}\n")
+        except (OSError, RuntimeError, ValueError) as error:
+            print(f"{name}: {error}", file=sys.stderr)
+            status, raw, text = "fail", b"", ""
+            failed = True
+        else:
+            status = "ok"
         line = (f"{utc(now)} {name} {status} {utc(since)} {utc(until)} "
                 f"{text.count(chr(10))} {len(raw)} {time.monotonic() - started:.1f}\n")
-        with open(root / f"runs-{utc(now, '%Y-%m')}.log", "a") as out:
-            out.write(line)
-        replace(folder / "last", line)
-    compress(root, now, args.gzip_after)
-    catalog(root, streams)
+        try:
+            with open(root / f"runs-{utc(now, '%Y-%m')}.log", "a") as out:
+                out.write(line)
+            replace(folder / "last", line)
+        except OSError as error:
+            print(f"{name}: {error}", file=sys.stderr)
+            failed = True
+    try:
+        compress(root, now, args.gzip_after)
+    except OSError as error:
+        print(f"compress: {error}", file=sys.stderr)
+        failed = True
+    try:
+        catalog(root, streams)
+    except OSError as error:
+        print(f"catalog: {error}", file=sys.stderr)
+        failed = True
     return int(failed)
 
 
