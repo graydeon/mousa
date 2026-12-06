@@ -426,6 +426,7 @@ type nativeQuery struct {
 	BudgetBytes       uint64      `json:"budget_bytes,omitzero"`
 	Limit             int         `json:"limit,omitzero"`
 	IncludeSuperseded bool        `json:"include_superseded,omitempty"`
+	IncludeHidden     bool        `json:"include_hidden,omitempty"`
 }
 
 type nativeNote struct {
@@ -545,6 +546,7 @@ func (s *nativeService) handleQuery(ctx context.Context, principal string, store
 		Budget:            mousa.Budget{Unit: mousa.BudgetBytes, Limit: budget},
 		Limit:             request.Limit,
 		IncludeSuperseded: request.IncludeSuperseded,
+		IncludeHidden:     request.IncludeHidden,
 	}, principal)
 	if err != nil {
 		return nil, err

@@ -10,7 +10,7 @@ import (
 	"github.com/graydeon/mousa/internal/mousa"
 )
 
-func searchScopedLexical(ctx context.Context, q queryer, quoted []string, sources []mousa.SourceID, limit int, collection, includeSuperseded bool) ([]LexicalCandidate, *mousa.BM25Stats, error) {
+func searchScopedLexical(ctx context.Context, q queryer, quoted []string, sources []mousa.SourceID, limit int, collection, includeSuperseded, includeHidden bool) ([]LexicalCandidate, *mousa.BM25Stats, error) {
 	expression := strings.Join(quoted, " OR ")
 	if err := validateLexicalQuery(expression, limit); err != nil {
 		return nil, nil, err
@@ -47,7 +47,7 @@ func searchScopedLexical(ctx context.Context, q queryer, quoted []string, source
 	}()
 	top := make([]lexicalRankRow, 0, limit)
 	for _, scope := range scopes {
-		hits, err := shardLexicalHits(ctx, q, scope, expression, limit, collection, includeSuperseded)
+		hits, err := shardLexicalHits(ctx, q, scope, expression, limit, collection, includeSuperseded, includeHidden)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -105,7 +105,7 @@ func searchScopedLexical(ctx context.Context, q queryer, quoted []string, source
 	return winners, stats, nil
 }
 
-func shardLexicalHits(ctx context.Context, q queryer, scope lexicalScope, expression string, limit int, collection, includeSuperseded bool) ([]lexicalRankRow, error) {
+func shardLexicalHits(ctx context.Context, q queryer, scope lexicalScope, expression string, limit int, collection, includeSuperseded, includeHidden bool) ([]lexicalRankRow, error) {
 	table := scope.table()
 	query := `WITH hits AS MATERIALIZED (
 		SELECT f.rowid, f.rank AS score
@@ -127,6 +127,12 @@ func shardLexicalHits(ctx context.Context, q queryer, scope lexicalScope, expres
 		    WHERE item.source_id = ?6
 		      AND item.representation_id = s.representation_id AND item.active = 1
 		  ))
+		  AND (?8 = 1 OR NOT EXISTS (
+		    SELECT 1 FROM local_items AS item
+		    WHERE item.source_id = ?6
+		      AND item.representation_id = s.representation_id AND item.active = 1
+		      AND substr(item.path,1,7) = 'hidden/'
+		  ))
 		ORDER BY f.rank, f.rowid
 		LIMIT ?5
 	)
@@ -135,7 +141,7 @@ func shardLexicalHits(ctx context.Context, q queryer, scope lexicalScope, expres
 	JOIN ` + table + ` AS shard ON shard.rowid = hits.rowid
 	LEFT JOIN ` + table + `_docsize AS d ON d.id = hits.rowid
 	ORDER BY hits.score, hits.rowid`
-	rows, err := q.QueryContext(ctx, query, expression, scope.id, collection, includeSuperseded, limit, scope.sources[0][:], len(scope.sources) == 1)
+	rows, err := q.QueryContext(ctx, query, expression, scope.id, collection, includeSuperseded, limit, scope.sources[0][:], len(scope.sources) == 1, includeHidden)
 	if err != nil {
 		return nil, lexicalQueryError(ctx, err)
 	}

@@ -31,6 +31,7 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 	limit := flags.Int("limit", 0, fmt.Sprintf("maximum passages; default %d, range 1 to %d", mousa.DefaultQueryLimit, mousa.MaxQueryCandidates))
 	mode := flags.String("mode", string(mousa.QueryLexical), "query mode: lexical")
 	includeSuperseded := flags.Bool("include-superseded", false, "include passages whose notes were superseded")
+	includeHidden := flags.Bool("include-hidden", false, "also search items under hidden/")
 	full := flags.Bool("full", false, "show passage metadata")
 	positional, err := parseQueryFlags(flags, args)
 	why := commandWhy(flags)
@@ -47,7 +48,7 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 		return usageError{"query requires a source and query text"}
 	}
 	if client != nil {
-		return runEndpointQuery(ctx, client, externalSources, *collection, *budget, *limit, *includeSuperseded, *full, positional, why)
+		return runEndpointQuery(ctx, client, externalSources, *collection, *budget, *limit, *includeSuperseded, *includeHidden, *full, positional, why)
 	}
 	var sources []mousa.SourceID
 	for _, external := range externalSources {
@@ -87,6 +88,7 @@ func queryCommand(ctx context.Context, storePath string, client *nativeClient, a
 		Budget:            mousa.Budget{Unit: mousa.BudgetBytes, Limit: *budget},
 		Limit:             *limit,
 		IncludeSuperseded: *includeSuperseded,
+		IncludeHidden:     *includeHidden,
 	})
 	if err != nil {
 		return err
@@ -131,7 +133,7 @@ func parseQueryFlags(flags *flag.FlagSet, args []string) ([]string, error) {
 
 // runEndpointQuery sends the query to the served store. Directory scopes have
 // no external identifier and stay offline.
-func runEndpointQuery(ctx context.Context, client *nativeClient, externalSources []string, collection string, budget uint64, limit int, includeSuperseded, full bool, positional []string, why string) error {
+func runEndpointQuery(ctx context.Context, client *nativeClient, externalSources []string, collection string, budget uint64, limit int, includeSuperseded, includeHidden, full bool, positional []string, why string) error {
 	scope := nativeScope{Collection: collection}
 	switch {
 	case collection != "" || len(externalSources) != 0:
@@ -151,6 +153,7 @@ func runEndpointQuery(ctx context.Context, client *nativeClient, externalSources
 		Scope:        scope, Text: positional[len(positional)-1], BudgetBytes: budget,
 		Limit:             limit,
 		IncludeSuperseded: includeSuperseded,
+		IncludeHidden:     includeHidden,
 	})
 	if err != nil {
 		return err

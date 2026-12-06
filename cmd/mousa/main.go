@@ -206,6 +206,7 @@ query options (before positional arguments):
   --limit <1-200>            maximum passages; default 10, range 1 to 200
   --mode lexical             query mode; only lexical is available
   --include-superseded       include passages whose notes were superseded
+  --include-hidden           also search items moved under hidden/
 
 sync options (before positional arguments):
   --segment-policy fixed-v1|passage-v1

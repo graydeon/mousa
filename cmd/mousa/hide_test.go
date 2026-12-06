@@ -13,8 +13,6 @@ import (
 func TestHideAndStats(t *testing.T) {
 	run, _ := setup(t)
 	t.Setenv("MOUSA_HARNESS", "fixture-harness")
-	run.run(false, "access", "--source", "notes", "--create", "allow")
-	run.run(false, "access", "--source", "docs", "--create", "allow")
 	_, kept := run.run(false, "remember", "--source", "notes", "--path", "keep", "Kept juniper note.")
 	_, gone := run.run(false, "remember", "--source", "notes", "--path", "old/stale", "Stale juniper note.")
 	run.runInput(record("plan", "Juniper plan document.")+"\n"+record("keep", "Juniper keep document.")+"\n", false, "sync", "--source", "docs")
@@ -32,24 +30,36 @@ func TestHideAndStats(t *testing.T) {
 	}
 	run.run(true, "hide", "--source", "notes")
 	run.run(true, "hide", "--source", "docs", "missing")
+	out, _ := run.run(false, "query", "--source", "notes", "juniper")
+	if strings.Contains(out, "Stale juniper") || !strings.Contains(out, "Kept juniper") {
+		t.Fatalf("hidden note still searched: %s", out)
+	}
+	out, _ = run.run(false, "query", "--source", "docs", "juniper")
+	if strings.Contains(out, "plan document") || !strings.Contains(out, "keep document") {
+		t.Fatalf("hidden document still searched: %s", out)
+	}
+	out, _ = run.run(false, "query", "--include-hidden", "--source", "docs", "juniper")
+	if !strings.Contains(out, "plan document") {
+		t.Fatalf("--include-hidden left out the hidden document: %s", out)
+	}
 	run.run(false, "verify")
 	entries := activityEntries(activityPage(t, run, 0))
 	requireActivityWhy(t, entries, "stale juniper", "moved", "fixture-harness")
 	requireActivityWhy(t, entries, "stale plan", "moved", "fixture-harness")
 
-	out, err := exec.Command(run.binary, "-store", run.store, "stats").Output()
+	stats, err := exec.Command(run.binary, "-store", run.store, "stats").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{ // id -> "reads writes state source path"
-		kept["id"].(string): "0 1 live notes keep",
+		kept["id"].(string): "1 1 live notes keep",
 		gone["id"].(string): "0 1 hidden notes hidden/old/stale",
-		"plan":              "1 1 hidden docs hidden/plan",
-		"keep":              "1 1 live docs keep",
+		"plan":              "2 1 hidden docs hidden/plan",
+		"keep":              "3 1 live docs keep",
 	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	lines := strings.Split(strings.TrimSpace(string(stats)), "\n")
 	if len(lines) != len(want) {
-		t.Fatalf("stats lines: %q", out)
+		t.Fatalf("stats lines: %q", stats)
 	}
 	for _, line := range lines {
 		f := strings.Fields(line)
@@ -62,7 +72,7 @@ func TestHideAndStats(t *testing.T) {
 	}
 
 	config := filepath.Join(t.TempDir(), "principals.json")
-	token := addTestAgent(t, run, config, "keeper", "--all")
+	token := addTestAgent(t, run, config, "keeper")
 	d := startDaemon(t, run.store, config)
 	code, served, stderr := runEndpoint(t, d.url, token, "", "hide", "--source", "notes", "--why", "served hide", kept["id"].(string))
 	if code != 0 || !strings.Contains(served, "hidden/keep") {

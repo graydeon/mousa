@@ -32,6 +32,8 @@ type QueryRequest struct {
 	Budget            Budget
 	Limit             int
 	IncludeSuperseded bool
+	// IncludeHidden also searches items under HiddenPrefix.
+	IncludeHidden bool
 	// Nil is the store owner. Otherwise a caller grant must cover the scope.
 	PermittedSources map[SourceID]bool
 }
