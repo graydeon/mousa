@@ -131,7 +131,8 @@ letters, digits, `.`, `_` and `-`, or is the item's own ID. A prefix move or
 `hide` moves notes or items under `hidden/`, keeping their text and old path
 after the prefix. Query leaves `hidden/` out unless `--include-hidden`. Pass
 note IDs or item IDs, `-` to read IDs from stdin, or `--prefix P/`. Move an
-item back to its old path to unhide it.
+item back to its old path to unhide it. IDs on stdin are read as `stats` prints
+them, with `%20` for a space and `%25` for a percent sign.
 
 `notes export` and `query` count as reads, so this example stores a new note first.
 An empty id list makes `hide` exit 2.

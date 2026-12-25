@@ -222,3 +222,31 @@ func TestHideDocumentNames(t *testing.T) {
 	run.run(true, "hide", "--source", "docs", "--prefix", "/")
 	run.run(false, "verify")
 }
+
+// The documented stats | awk | hide pipeline works for any item ID.
+func TestHideReadsIDsAsStatsPrintsThem(t *testing.T) {
+	run, _ := setup(t)
+	ids := []string{"my file.md", "50%25.md", "ok.md"}
+	var input, piped strings.Builder
+	for _, id := range ids {
+		input.WriteString(record(id, "Harbor text of "+id) + "\n")
+	}
+	run.runInput(input.String(), false, "sync", "--source", "docs")
+	_, stats, _ := run.runExit("stats")
+	for line := range strings.Lines(stats) {
+		piped.WriteString(strings.Fields(line)[6] + "\n")
+	}
+	if _, hid := run.runInput(piped.String(), false, "hide", "--source", "docs", "-"); len(hid["moved"].([]any)) != len(ids) {
+		t.Fatalf("hide moved %v, want %d items", hid, len(ids))
+	}
+}
+
+// A failure names the ID and says that the ones before it are done.
+func TestHideNamesTheFailingID(t *testing.T) {
+	run, _ := setup(t)
+	run.runInput(record("ok.md", "Harbor text.")+"\n", false, "sync", "--source", "docs")
+	stderr, _ := run.run(true, "hide", "--source", "docs", "ok.md", "nosuch")
+	if !strings.Contains(stderr, `hide "nosuch"`) || !strings.Contains(stderr, "1 in all, are hidden") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}

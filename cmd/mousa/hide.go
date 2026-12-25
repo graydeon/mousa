@@ -2,9 +2,12 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"strings"
 
@@ -14,7 +17,8 @@ import (
 
 // hideCommand moves notes or document items under the hidden/ path, which
 // query leaves out unless asked. Text and history stay; moving an item back
-// unhides it. IDs come as arguments or, with "-", one per line on stdin. A
+// unhides it. IDs come as arguments or, with "-", one per line on stdin, where
+// they may be percent-escaped as stats prints them. A
 // lowercase SHA-256 names a note, or a document item when no such note exists;
 // anything else names a document item.
 func hideCommand(ctx context.Context, storePath string, client *nativeClient, args []string) error {
@@ -30,6 +34,9 @@ func hideCommand(ctx context.Context, storePath string, client *nativeClient, ar
 		lines := bufio.NewScanner(os.Stdin)
 		for lines.Scan() {
 			if id := strings.TrimSpace(lines.Text()); id != "" {
+				if plain, err := url.PathUnescape(id); err == nil {
+					id = plain
+				}
 				ids = append(ids, id)
 			}
 		}
@@ -85,7 +92,7 @@ func hideCommand(ctx context.Context, storePath string, client *nativeClient, ar
 		}
 	}
 	moved := []mousa.PathMoveEntry{}
-	for _, request := range requests {
+	for i, request := range requests {
 		entries, err := move(request)
 		var served *nativeRequestError
 		if err != nil && request.Note != "" && (sqlite.IsCode(err, sqlite.CodeNotFound) || errors.As(err, &served) && served.code == "source_denied") {
@@ -94,6 +101,10 @@ func hideCommand(ctx context.Context, storePath string, client *nativeClient, ar
 			entries, err = move(nativeMove{Item: request.Note})
 		}
 		if err != nil {
+			err = fmt.Errorf("hide %q: %w", cmp.Or(request.Prefix, request.Note, request.Item), err)
+			if i > 0 {
+				err = fmt.Errorf("%w; the IDs before it, %d in all, are hidden", err, i)
+			}
 			return err
 		}
 		moved = append(moved, entries...)
