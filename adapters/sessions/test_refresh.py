@@ -139,6 +139,14 @@ class TestRefresh(unittest.TestCase):
         })
         self.write_jsonl(path, [meta, *messages])
 
+    def test_no_sources_says_that_nothing_was_written(self):
+        shutil.rmtree(self.root / "home")
+        shutil.rmtree(self.claude)
+        result = self.refresh(default_claude=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("no agent sessions found", result.stderr)
+        self.assertFalse(self.tree.exists())
+
     def test_reader_failure_does_not_stop_other_harnesses(self):
         self.claude_file.mkdir()  # Claude's glob includes the name; opening a directory fails
         result = self.refresh()

@@ -180,6 +180,9 @@ def main(argv):
         if tree.is_relative_to(resolved) or resolved.is_relative_to(tree):
             parser.error(f"tree overlaps {harness} source: {resolved}")
         active.append((harness, script, root, resolved, raw_suffix, override is not None))
+    if not active and not failed:
+        print("no agent sessions found, so nothing was written; name a folder with an option"
+              " such as --claude-code-root DIR", file=sys.stderr)
 
     for harness, script, source, resolved, raw_suffix, override in active:
         try:
