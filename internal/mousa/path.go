@@ -5,22 +5,43 @@ import (
 	"crypto/sha256"
 	"errors"
 	"regexp"
+	"strings"
 )
 
 // DefaultNotePath is where a note lives until it is moved.
 const DefaultNotePath = "unsorted"
 
-// pathPattern is a slash-delimited path of lowercase segments. Document items
-// created before paths existed keep their literal item ID instead; that
-// exception is checked where the item ID is known, never by this pattern.
+// pathPattern is a slash-delimited path of lowercase segments. A document
+// item stored without a path keeps its literal item ID instead; ValidItemPath
+// checks that exception where the item ID is known, never this pattern.
 var pathPattern = regexp.MustCompile(`^[a-z0-9_][a-z0-9._-]*(/[a-z0-9_][a-z0-9._-]*)*$`)
 
 const maxPathBytes = 256
 
 // ValidPath reports whether path is a store path: lowercase ASCII segments of
-// letters, digits, '.', '_' and '-' joined by single slashes.
+// letters, digits, '.', '_' and '-' joined by single slashes. ValidItemPath
+// adds the locations derived from an item ID.
 func ValidPath(path string) bool {
 	return len(path) <= maxPathBytes && pathPattern.MatchString(path)
+}
+
+// ValidItemPath reports whether path can hold the item. A document stored
+// without a path sits at its literal item ID, which need not be a valid path.
+// Hiding it or moving its prefix keeps that ID, or its end after a slash,
+// below a valid path.
+func ValidItemPath(path, itemID string) bool {
+	if path == "" {
+		return false
+	}
+	if ValidPath(path) || path == itemID {
+		return true
+	}
+	for tail, more := itemID, true; more; _, tail, more = strings.Cut(tail, "/") {
+		if above, ok := strings.CutSuffix(path, "/"+tail); ok && tail != "" && ValidPath(above) {
+			return true
+		}
+	}
+	return false
 }
 
 // LogKindPathMove names the path-move record kind in the store log.
@@ -115,12 +136,10 @@ func (move PathMove) validate() error {
 		if i > 0 && entry.ItemID <= move.Records[i-1].ItemID {
 			return errors.New("path move records are not sorted unique item ids")
 		}
-		if !ValidPath(entry.NewPath) {
+		if !ValidItemPath(entry.NewPath, entry.ItemID) {
 			return errors.New("path move record has an invalid destination path")
 		}
-		// An item's pre-path location is its literal item ID, which need not
-		// be a valid path; every other old location is one.
-		if !ValidPath(entry.OldPath) && entry.OldPath != entry.ItemID {
+		if !ValidItemPath(entry.OldPath, entry.ItemID) {
 			return errors.New("path move record has an invalid old path")
 		}
 		if entry.OldPath == entry.NewPath {

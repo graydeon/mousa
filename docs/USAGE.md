@@ -122,12 +122,14 @@ mousa -store restored.sqlite notes import --source notes < notes.jsonl
 ```
 
 Use `move` with `--note`, `--item`, or `--prefix` and a destination
-`--to`. Prefixes and their destinations end in `/`.
+`--to`. Prefixes and their destinations end in `/`. A destination uses lowercase
+letters, digits, `.`, `_` and `-`, or is the item's own ID. A prefix move or
+`hide` keeps the rest of a name as it is, such as `hidden/docs/README.md`.
 
 `hide` moves notes or items under `hidden/`, keeping their text and old path
 after the prefix. Query leaves `hidden/` out unless `--include-hidden`. Pass
 note IDs or item IDs, `-` to read IDs from stdin, or `--prefix P/`. Move an
-item back to unhide it.
+item back to its old path to unhide it.
 
 `notes export` and `query` count as reads, so this example stores a new note first.
 An empty id list makes `hide` exit 2.

@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
@@ -23,7 +24,7 @@ func localItemLocation(ctx context.Context, q queryer, sourceID mousa.SourceID, 
 	if err := q.QueryRowContext(ctx, `SELECT path, coalesce(activation_seq, 0) FROM local_items WHERE source_id = ? AND item_id = ?`, sourceID[:], itemID).Scan(&path, &activationSeq); err != nil {
 		return "", 0, readError("get local item path", err)
 	}
-	if !validStoredPath(path, itemID) {
+	if !mousa.ValidItemPath(path, itemID) {
 		return "", 0, integrity("get local item path", "invalid item path projection")
 	}
 	return path, activationSeq, nil
@@ -59,7 +60,7 @@ func moveEntries(ctx context.Context, q queryer, sourceID mousa.SourceID, select
 			}
 			to = strings.TrimSuffix(selector.To, "/") + "/" + rest
 		}
-		if !mousa.ValidPath(to) {
+		if !mousa.ValidItemPath(to, itemID) {
 			return wrap(CodeInvalidRecord, "move", fmt.Errorf("destination %q is not a valid path", to))
 		}
 		if old != to {
@@ -92,7 +93,7 @@ func moveEntries(ctx context.Context, q queryer, sourceID mousa.SourceID, select
 	default:
 		rows, err := q.QueryContext(ctx, `SELECT item_id, path FROM local_items
 			WHERE source_id = ? AND substr(path, 1, ?) = ? ORDER BY item_id`,
-			sourceID[:], len(selector.Prefix), selector.Prefix)
+			sourceID[:], utf8.RuneCountInString(selector.Prefix), selector.Prefix)
 		if err != nil {
 			return nil, classify("resolve move prefix", err)
 		}
@@ -316,7 +317,7 @@ func verifyPathHeads(ctx context.Context, q queryer, histories pathHistories) er
 			return integrity("verify item paths", "invalid item identity projection")
 		}
 		sourceID := mousa.SourceID(source)
-		if !validStoredPath(path, item) {
+		if !mousa.ValidItemPath(path, item) {
 			return integrity("verify item paths", "item path is not a valid path")
 		}
 		if head, known := histories[sourceID][item].pathAtSeq(math.MaxUint64); known && head != path {
@@ -386,16 +387,17 @@ func (store *Store) Move(ctx context.Context, sourceID mousa.SourceID, selector 
 		return nil, wrap(CodeInvalidRecord, "move", errors.New("choose exactly one of note, item or prefix, and a destination or hide"))
 	}
 	if selector.Hide {
-		if selector.Prefix != "" && (!strings.HasSuffix(selector.Prefix, "/") || !mousa.ValidPath(strings.TrimSuffix(selector.Prefix, "/"))) {
-			return nil, wrap(CodeInvalidRecord, "move", errors.New("a prefix needs a valid path ending in /"))
+		// The prefix only selects stored paths, which may hold item IDs.
+		if selector.Prefix != "" && (!strings.HasSuffix(selector.Prefix, "/") || selector.Prefix == "/") {
+			return nil, wrap(CodeInvalidRecord, "move", errors.New("a prefix needs a path ending in /"))
 		}
 	} else if selector.Prefix != "" {
 		old, ok := strings.CutSuffix(selector.Prefix, "/")
 		to, okTo := strings.CutSuffix(selector.To, "/")
-		if !ok || !okTo || old == "" || to == "" || !mousa.ValidPath(old) || !mousa.ValidPath(to) {
-			return nil, wrap(CodeInvalidRecord, "move", errors.New("prefix moves need a valid path ending in / on both sides"))
+		if !ok || !okTo || old == "" || !mousa.ValidPath(to) {
+			return nil, wrap(CodeInvalidRecord, "move", errors.New("prefix moves need a path ending in / on both sides, and a valid destination"))
 		}
-	} else if !mousa.ValidPath(selector.To) {
+	} else if !mousa.ValidItemPath(selector.To, selector.ItemID) {
 		return nil, wrap(CodeInvalidRecord, "move", errors.New("destination path is not a valid path"))
 	}
 	var entries []mousa.PathMoveEntry

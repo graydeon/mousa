@@ -99,7 +99,7 @@ func getLocalItem(ctx context.Context, q queryer, sourceID mousa.SourceID, itemI
 	if err := q.QueryRowContext(ctx, `SELECT representation_id, active, path FROM local_items WHERE source_id = ? AND item_id = ?`, sourceID[:], itemID).Scan(&raw, &active, &path); err != nil {
 		return LocalItem{}, readError("get local item", err)
 	}
-	if len(raw) != len(mousa.RepresentationID{}) || active < 0 || active > 1 || !validStoredPath(path, itemID) {
+	if len(raw) != len(mousa.RepresentationID{}) || active < 0 || active > 1 || !mousa.ValidItemPath(path, itemID) {
 		return LocalItem{}, integrity("get local item", "invalid current-item projection")
 	}
 	item := LocalItem{Active: active == 1, Path: path}
@@ -129,12 +129,6 @@ func getLocalItem(ctx context.Context, q queryer, sourceID mousa.SourceID, itemI
 		return LocalItem{}, integrity("get local item", "item identity disagrees with observation")
 	}
 	return item, nil
-}
-
-// validStoredPath accepts a path or the compatibility exception: an item
-// created before paths existed keeps its literal item ID as its location.
-func validStoredPath(path, itemID string) bool {
-	return path != "" && (mousa.ValidPath(path) || path == itemID)
 }
 
 // ActivateLocalItem atomically replaces the prior index rows and current pointer.
@@ -377,7 +371,7 @@ func (store *Store) WritableLocalItemIDs(ctx context.Context, _ string, source m
 		if err := rows.Scan(&item, &path); err != nil {
 			return nil, classify("scan writable item", err)
 		}
-		if !validStoredPath(path, item) {
+		if !mousa.ValidItemPath(path, item) {
 			return nil, integrity("list writable items", "invalid item path projection")
 		}
 		items = append(items, item)

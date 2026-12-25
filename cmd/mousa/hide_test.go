@@ -160,3 +160,65 @@ func TestStatsMarksWithdrawnSources(t *testing.T) {
 		t.Fatalf("stats = %q", stats)
 	}
 }
+
+// TestHideDocumentNames hides, moves and unhides documents that sit at an item
+// ID no explicit path could use: uppercase, spaces and accents.
+func TestHideDocumentNames(t *testing.T) {
+	run, _ := setup(t)
+	ids := []string{"docs/README.md", "docs/My Notes/two.md", "docs/caf\u00e9.md", "\u00c9t\u00e9/plan.md", "docs/plain.md"}
+	var input strings.Builder
+	for _, id := range ids {
+		input.WriteString(record(id, "Harbor text of "+id) + "\n")
+	}
+	run.runInput(input.String(), false, "sync", "--source", "docs")
+	found := func() int {
+		_, report := run.run(false, "query", "--full", "--source", "docs", "harbor")
+		return len(hits(report))
+	}
+	newPaths := func(report map[string]any) (paths []string) {
+		for _, entry := range report["moved"].([]any) {
+			paths = append(paths, entry.(map[string]any)["new_path"].(string))
+		}
+		slices.Sort(paths)
+		return paths
+	}
+	for _, id := range ids[:4] {
+		_, hid := run.run(false, "hide", "--source", "docs", id)
+		if got := newPaths(hid); !slices.Equal(got, []string{"hidden/" + id}) {
+			t.Fatalf("hide %q = %v", id, got)
+		}
+	}
+	if got := found(); got != 1 {
+		t.Fatalf("documents found after hide = %d, want 1", got)
+	}
+	run.run(false, "verify")
+
+	// Moving an item back to its own ID unhides it.
+	for _, id := range ids[:4] {
+		run.run(false, "move", "--source", "docs", "--item", id, "--to", id)
+	}
+	if got := found(); got != len(ids) {
+		t.Fatalf("documents found after unhide = %d, want %d", got, len(ids))
+	}
+
+	_, hid := run.run(false, "hide", "--source", "docs", "--prefix", "docs/")
+	if got := newPaths(hid); len(got) != 4 {
+		t.Fatalf("hide docs/ = %v, want 4 items", got)
+	}
+	_, hid = run.run(false, "hide", "--source", "docs", "--prefix", "\u00c9t\u00e9/")
+	if got := newPaths(hid); !slices.Equal(got, []string{"hidden/\u00c9t\u00e9/plan.md"}) {
+		t.Fatalf("hide accented prefix = %v", got)
+	}
+	_, moved := run.run(false, "move", "--source", "docs", "--prefix", "hidden/docs/", "--to", "shelf/")
+	want := []string{"shelf/My Notes/two.md", "shelf/README.md", "shelf/caf\u00e9.md", "shelf/plain.md"}
+	if got := newPaths(moved); !slices.Equal(got, want) {
+		t.Fatalf("prefix move = %v, want %v", got, want)
+	}
+	// A destination the user makes up still has to be a valid path.
+	for _, to := range []string{"Shelf/README.md", "docs/plain.md/", "docs/Other.md"} {
+		run.run(true, "move", "--source", "docs", "--item", "docs/README.md", "--to", to)
+	}
+	run.run(true, "move", "--source", "docs", "--prefix", "shelf/", "--to", "Shelf/")
+	run.run(true, "hide", "--source", "docs", "--prefix", "/")
+	run.run(false, "verify")
+}
