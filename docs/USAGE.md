@@ -147,6 +147,11 @@ has a line `conflicts: ID...` between the header and the text. Path and id
 escape spaces, controls, and percent signs the same way `stats` does, so each
 stays one field. A document imported with a source time shows that time.
 
+A query ranks by every word it holds. When a very long question meets a very
+large source, ranking leaves out the words that cost the most and say the least:
+words in at least half of the stored segments, then repeats, then the most common
+words left.
+
 ## Read activity
 
 Pass `--why` to attach a reason to a write or a release of text. Local

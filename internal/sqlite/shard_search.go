@@ -10,9 +10,73 @@ import (
 	"github.com/graydeon/mousa/internal/mousa"
 )
 
+// maxLexicalWork bounds the scoring of one query text: matched postings times
+// query terms, which is how FTS5's ranking cost grows. It sits well above an
+// ordinary question on a large source.
+const maxLexicalWork = 60_000_000
+
+// affordableTerms returns the terms to rank by, and their statistics. A query
+// within maxLexicalWork keeps every term. Beyond it, the terms that matter
+// least go first: words in at least half of the segments, which BM25 gives no
+// weight, then repeats, then the most common word left. The last matching word
+// always stays.
+func affordableTerms(quoted []string, stats *mousa.BM25Stats) ([]string, *mousa.BM25Stats) {
+	var matched uint64
+	for _, count := range stats.Frequencies {
+		matched += count
+	}
+	if matched*uint64(len(quoted)) <= maxLexicalWork {
+		return quoted, stats
+	}
+	terms := make([]string, 0, len(quoted))
+	kept := &mousa.BM25Stats{Documents: stats.Documents, Tokens: stats.Tokens}
+	matching := map[string]bool{}
+	for i, term := range quoted {
+		if stats.Frequencies[i] != 0 {
+			matching[term] = true
+			terms = append(terms, term)
+			kept.Frequencies = append(kept.Frequencies, stats.Frequencies[i])
+		}
+	}
+	remove := func(drop func(i int) bool) {
+		n := 0
+		for i, term := range terms {
+			if drop(i) {
+				matched -= kept.Frequencies[i]
+				continue
+			}
+			terms[n], kept.Frequencies[n] = term, kept.Frequencies[i]
+			n++
+		}
+		terms, kept.Frequencies = terms[:n], kept.Frequencies[:n]
+	}
+	repeats := true
+	for matched*uint64(len(terms)) > maxLexicalWork && (repeats || len(matching) > 1) {
+		common := 0
+		for i, count := range kept.Frequencies {
+			if count > kept.Frequencies[common] {
+				common = i
+			}
+		}
+		if repeats && (len(matching) == 1 || kept.Frequencies[common] < stats.Documents-stats.Documents/2) {
+			repeats = false
+			seen := map[string]bool{}
+			remove(func(i int) bool {
+				again := seen[terms[i]]
+				seen[terms[i]] = true
+				return again
+			})
+			continue
+		}
+		word := terms[common]
+		delete(matching, word)
+		remove(func(i int) bool { return terms[i] == word })
+	}
+	return terms, kept
+}
+
 func searchScopedLexical(ctx context.Context, q queryer, quoted []string, sources []mousa.SourceID, limit int, collection, includeSuperseded, includeHidden bool) ([]LexicalCandidate, *mousa.BM25Stats, error) {
-	expression := strings.Join(quoted, " OR ")
-	if err := validateLexicalQuery(expression, limit); err != nil {
+	if err := validateLexicalQuery(strings.Join(quoted, " OR "), limit); err != nil {
 		return nil, nil, err
 	}
 	stats := &mousa.BM25Stats{Frequencies: make([]uint64, len(quoted))}
@@ -30,10 +94,12 @@ func searchScopedLexical(ctx context.Context, q queryer, quoted []string, source
 	if err != nil {
 		return nil, nil, err
 	}
+	terms, termStats := affordableTerms(quoted, stats)
+	expression := strings.Join(terms, " OR ")
 
 	var idf []float64
 	if len(scopes) > 1 {
-		idf, err = stats.IDF()
+		idf, err = termStats.IDF()
 		if err != nil {
 			return nil, nil, integrity("score lexical candidates", err.Error())
 		}
@@ -63,11 +129,11 @@ func searchScopedLexical(ctx context.Context, q queryer, quoted []string, source
 			if err != nil {
 				return nil, nil, err
 			}
-			if phrases, err = scratch.phrases(ctx, quoted); err != nil {
+			if phrases, err = scratch.phrases(ctx, terms); err != nil {
 				return nil, nil, err
 			}
 		}
-		if err := scratch.rescore(ctx, stats, idf, phrases, hits); err != nil {
+		if err := scratch.rescore(ctx, termStats, idf, phrases, hits); err != nil {
 			return nil, nil, err
 		}
 		top = append(top, hits...)
