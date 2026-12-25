@@ -37,6 +37,58 @@
 {"in": "curl -d \"{\\\"password\\\":\\\"fake pass\\\"}\" https://h.test/api", "want": "curl -d \"{\\\"password\\\":\\\"[REDACTED:assignment]\\\"}\" https://h.test/api"}
 {"in": "{\\\\\\\"client_secret\\\\\\\":\\\\\\\"fakepass\\\\\\\",\\\\\\\"n\\\\\\\":1}", "want": "{\\\\\\\"client_secret\\\\\\\":\\\\\\\"[REDACTED:assignment]\\\\\\\",\\\\\\\"n\\\\\\\":1}"}
 {"in": "{\\\"password\\\": \\\"fakepa", "want": "{\\\"password\\\": \\\"[REDACTED:assignment]"}
+{"in": "curl --user fake:fakepass https://h.test", "want": "curl --user [REDACTED:curl-user] https://h.test"}
+{"in": "curl -s --user 'fake:fake pass' https://h.test | jq .", "want": "curl -s --user [REDACTED:curl-user] https://h.test | jq ."}
+{"in": "curl --user=fake:fakepass https://h.test", "want": "curl --user=[REDACTED:curl-user] https://h.test"}
+{"in": "curl -s --user='fake:fake pass' https://h.test | jq .", "want": "curl -s --user=[REDACTED:curl-user] https://h.test | jq ."}
+{"in": "curl --proxy-user fake:fakepass https://h.test", "want": "curl --proxy-user [REDACTED:curl-user] https://h.test"}
+{"in": "curl -s --proxy-user 'fake:fake pass' https://h.test | jq .", "want": "curl -s --proxy-user [REDACTED:curl-user] https://h.test | jq ."}
+{"in": "curl -U fake:fakepass https://h.test", "want": "curl -U [REDACTED:curl-user] https://h.test"}
+{"in": "curl -s -U 'fake:fake pass' https://h.test | jq .", "want": "curl -s -U [REDACTED:curl-user] https://h.test | jq ."}
+{"in": "curl -su fake:fakepass https://h.test", "want": "curl -su [REDACTED:curl-user] https://h.test"}
+{"in": "curl -s -su 'fake:fake pass' https://h.test | jq .", "want": "curl -s -su [REDACTED:curl-user] https://h.test | jq ."}
+{"in": "curl -sSfu fake:fakepass https://h.test", "want": "curl -sSfu [REDACTED:curl-user] https://h.test"}
+{"in": "curl -s -sSfu 'fake:fake pass' https://h.test | jq .", "want": "curl -s -sSfu [REDACTED:curl-user] https://h.test | jq ."}
+{"in": "curl -ufake:fakepass https://h.test", "want": "curl -u[REDACTED:curl-user] https://h.test"}
+{"in": "curl -s -u'fake:fake pass' https://h.test | jq .", "want": "curl -s -u[REDACTED:curl-user] https://h.test | jq ."}
+{"in": "curl -u fake:fakepass https://h.test", "want": "curl -u [REDACTED:curl-user] https://h.test"}
+{"in": "curl -s -u 'fake:fake pass' https://h.test | jq .", "want": "curl -s -u [REDACTED:curl-user] https://h.test | jq ."}
+{"in": "curl --user \\\n  fake:fakepass https://h.test", "want": "curl --user \\\n  [REDACTED:curl-user] https://h.test"}
+{"in": "curl -s --user \\\n  'fake:fake pass' https://h.test | jq .", "want": "curl -s --user \\\n  [REDACTED:curl-user] https://h.test | jq ."}
+{"in": "curl --user \"fake:fake \\\"pass\" -o out u", "want": "curl --user [REDACTED:curl-user] -o out u"}
+{"in": "curl -u fake:'fake pass' u", "want": "curl -u [REDACTED:curl-user] u"}
+{"in": "curl -u \"$USER\":\"fake pass\" u", "want": "curl -u [REDACTED:curl-user] u"}
+{"in": "curl -u fake:fake\\ pass u", "want": "curl -u [REDACTED:curl-user] u"}
+{"in": "curl -U fake:fakepass -u fake:fakepass2 u", "want": "curl -U [REDACTED:curl-user] -u [REDACTED:curl-user] u"}
+{"in": "curl -d 'a|b;c && d' -u fake:fakepass u", "want": "curl -d 'a|b;c && d' -u [REDACTED:curl-user] u"}
+{"in": "curl -d '{\n  \"a\": 1\n}' -u fake:fakepass u", "want": "curl -d '{\n  \"a\": 1\n}' -u [REDACTED:curl-user] u"}
+{"in": "curl https://h.test?a=1&b=2 -u fake:fakepass", "want": "curl https://h.test?a=1&b=2 -u [REDACTED:curl-user]"}
+{"in": "curl $(cat url | head -1) -u fake:fakepass", "want": "curl $(cat url | head -1) -u [REDACTED:curl-user]"}
+{"in": "curl -H'A: b' -u fake:fakepass|sort -u file", "want": "curl -H'A: b' -u [REDACTED:curl-user]|sort -u file"}
+{"in": "bash -c 'curl -u fake:fakepass' && sort -u 'a b'", "want": "bash -c 'curl -u [REDACTED:curl-user]' && sort -u 'a b'"}
+{"in": "{\"command\":\"curl --user \\\"fake:fake pass\\\" u\",\"n\":1}", "want": "{\"command\":\"curl --user [REDACTED:curl-user] u\",\"n\":1}"}
+{"in": "curl u; curl -su fake:fakepass u; id -u root", "want": "curl u; curl -su [REDACTED:curl-user] u; id -u root"}
+{"in": "r.Header.Set(\"Authorization\", \"Basic ZmFrZTpmYWtlcGFzcw==\")", "want": "r.Header.Set(\"Authorization\", \"Basic [REDACTED:authorization]\")"}
+{"in": "req.add_header('Authorization', 'token 0123456789abcdef0123456789abcdef01234567')", "want": "req.add_header('Authorization', 'token [REDACTED:authorization]')"}
+{"in": "{\"command\":\"curl -u \\\"fake:fakepa", "want": "{\"command\":\"curl -u [REDACTED:curl-user]"}
+{"in": "{\"command\":\"curl -u \\\"fake:fa\\\\\\\"ke pass\\\" u\"}", "want": "{\"command\":\"curl -u [REDACTED:curl-user] u\"}"}
+{"in": "curl --user-agent fake:agent https://h.test", "want": "curl --user-agent fake:agent https://h.test"}
+{"in": "curl -A fake:agent https://h.test", "want": "curl -A fake:agent https://h.test"}
+{"in": "curl -XPUT https://h.test", "want": "curl -XPUT https://h.test"}
+{"in": "curl -X PUT https://h.test", "want": "curl -X PUT https://h.test"}
+{"in": "curl -Fuser=fake https://h.test", "want": "curl -Fuser=fake https://h.test"}
+{"in": "curl -d user=fake https://h.test", "want": "curl -d user=fake https://h.test"}
+{"in": "curl -o out-u https://h.test", "want": "curl -o out-u https://h.test"}
+{"in": "curl -s https://h.test | sort -u file", "want": "curl -s https://h.test | sort -u file"}
+{"in": "curl -s https://h.test 2>&1 | sort -u file", "want": "curl -s https://h.test 2>&1 | sort -u file"}
+{"in": "curl -s https://h.test && journalctl -u nginx", "want": "curl -s https://h.test && journalctl -u nginx"}
+{"in": "curl -s https://h.test; journalctl -u nginx", "want": "curl -s https://h.test; journalctl -u nginx"}
+{"in": "curl -s \"https://h.test\" && journalctl -u nginx \"x\"", "want": "curl -s \"https://h.test\" && journalctl -u nginx \"x\""}
+{"in": "bash -c \"curl -s u\" && ssh h.test \"sort -u file\"", "want": "bash -c \"curl -s u\" && ssh h.test \"sort -u file\""}
+{"in": "curl -s \\\n  https://h.test |\n  sort -u file", "want": "curl -s \\\n  https://h.test |\n  sort -u file"}
+{"in": "w.Header().Set(\"Access-Control-Allow-Headers\", \"Authorization, Content-Type\")", "want": "w.Header().Set(\"Access-Control-Allow-Headers\", \"Authorization, Content-Type\")"}
+{"in": "names := []string{\"Authorization\", \"Content-Type\"}", "want": "names := []string{\"Authorization\", \"Content-Type\"}"}
+{"in": "r.Header.Set(\"Authorization\", \"Basic \"+encoded)", "want": "r.Header.Set(\"Authorization\", \"Basic \"+encoded)"}
 {"in": "The Authorization header carries the credential; Basic and token are schemes.", "want": "The Authorization header carries the credential; Basic and token are schemes."}
 {"in": "Missing Authorization header, see the authorization section: it lists the schemes.", "want": "Missing Authorization header, see the authorization section: it lists the schemes."}
 {"in": "headers = {\"Authorization\": \"\" + value}", "want": "headers = {\"Authorization\": \"\" + value}"}

@@ -27,15 +27,26 @@ var (
 	// line takes the whole line, then come "..." and '...', where the quote opens
 	// before the name or before the value. Anything else stops at the next quote that
 	// does not open a parameter (token="...") or, inside a string, at an escaped \r
-	// or \n.
+	// or \n. Last is a call that passes the name and the value: Set("Authorization",
+	// "Basic ...").
 	authorization = lazy(`(?im)^([ \t]*` + authName + `\s*:\s*)[^\r\n]+` +
 		`|((?:^|[^\\])"[A-Za-z0-9_-]*` + authName + `[ \t]*:[ \t]*|` + authKey + `\s*:\s*[bf]?"|` + authName + `\\*["']\s*:\s*[bf]?"[ \t]*)` +
 		`(?:` + inDouble + `|[^"\\ \t\r\n])(?:` + inDouble + `|[^"\\\r\n])*` +
 		`|((?:^|[^\\])'[A-Za-z0-9_-]*` + authName + `[ \t]*:[ \t]*|` + authKey + `\s*:\s*[bf]?'|` + authName + `\\*["']\s*:\s*[bf]?'[ \t]*)[^' \t\r\n][^'\r\n]*` +
 		`|(` + authKey + `[ \t]*:[ \t]*(?:\\+["']|` + "`" + `)?)` +
-		`(?:` + unquoted + `|[^"'` + "`" + `\\ \t\r\n])(?:` + unquoted + `|[^"'` + "`" + `\\\r\n])*`)
-	bearer     = lazy(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+`)
-	curlUser   = lazy(`(?i)(\bcurl\b(?:[^\r\n]|\\\r?\n)*?\s-u(?:\s|\\\r?\n)+)([^\s]+)`)
+		`(?:` + unquoted + `|[^"'` + "`" + `\\ \t\r\n])(?:` + unquoted + `|[^"'` + "`" + `\\\r\n])*` +
+		`|(` + authName + `\\*["']\s*,\s*\\*["'](?:Basic|Digest|Token)[ \t]+)[^"'\\\s][^"'\\\r\n]*`)
+	bearer = lazy(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+`)
+	// A curl command runs to an unquoted | ; & or line end. A quote opens after a
+	// blank or =, or before a word; any other quote closes one opened earlier.
+	curlCommand = lazy(`\b(?i:curl)\b(?:[^|;&\\\r\n"' \t=$]+` +
+		`|[ \t=]"(?:[^"\\]|\\[\s\S])*"|[ \t=]'[^']*'` +
+		`|"[^\s"\\|;&,)}\]](?:[^"\\\r\n]|\\.)*"|'[^\s'|;&,)}\]][^'\r\n]*'` +
+		`|` + subshell + `|\\\r?\n|\\[^\r\n]|&[^\s&]|[^|;&\\\r\n])*`)
+	// Only flags that take no argument can come before the u in one word: -XPUT
+	// and -Fuser=x are not logins.
+	curlUser = lazy(`(\s(?:-[#012346aBfgGiIjJklLMnNOpqRsSvVZ]*[uU]|--(?:proxy-)?user(?:=|\s|\\\r?\n))(?:\s|\\\r?\n)*)` +
+		`(?:` + quoted + `(?:` + curlWord + `)*|(?:\\*["'])?(?:` + curlWord + `)+)`)
 	cliSecret  = lazy(`(?i)(--` + key + `)(\s+)(\S+)`)
 	assignment = lazy(`(?i)(["']?` + key + `(?:\\*["'])?\s*[:=]\s*)(?:(\\+")((?:[^"\\\r\n]|\\+[^"\\\r\n])+)|"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"',}\]\r\n]+))`)
 	shell      = lazy(`(?i)\b([A-Za-z_]*(?:AUTH|TOKEN|SECRET|PASS|KEY)[A-Za-z_]*=)(['"]?)([^'"\s]{8,})`)
@@ -50,9 +61,11 @@ const (
 	// The dotless i matches what Python's case folding accepts.
 	authName = `Author[iı]zat[iı]on`
 	authKey  = authName + `(?:\\*["'])?`
-	subshell = `\$\([^)\r\n]*\)`
+	subshell = `\$\([^()\r\n]*\)`
 	inDouble = `\\[^nr\r\n]|` + subshell
 	unquoted = `\\[^"'nr\r\n]|` + subshell + `|[A-Za-z]=\\*["'][^"'\s,;)}\]\\][^"'\r\n]*["']`
+	quoted   = `(?:"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|\\"(?:[^"\\\r\n]|\\{3}"|\\+[^"\\\r\n])*\\"|\\+"(?:[^"\\\r\n]|\\+[^"\\\r\n])*\\+")`
+	curlWord = `:` + quoted + `|` + subshell + `|\\[^"'\r\n]|\\?["'][^\s"'\\|;&,)}\]]|[^\s"'\\]`
 )
 
 var providers = []struct {
@@ -167,13 +180,10 @@ func secrets(text string) string {
 		}
 		return g[1] + g[2] + ":" + Marker + "url-password]@"
 	})
-	text = authorization().ReplaceAllString(text, "${1}${2}${3}${4}"+Marker+"authorization]")
+	text = authorization().ReplaceAllString(text, "${1}${2}${3}${4}${5}"+Marker+"authorization]")
 	text = bearer().ReplaceAllString(text, "${1}"+Marker+"bearer-token]")
-	text = replace(curlUser(), text, func(g []string) string {
-		if strings.HasPrefix(g[2], Marker) || g[2] == `\` {
-			return g[0]
-		}
-		return g[1] + Marker + "curl-user]"
+	text = curlCommand().ReplaceAllStringFunc(text, func(command string) string {
+		return curlUser().ReplaceAllString(command, "${1}"+Marker+"curl-user]")
 	})
 	text = replace(cliSecret(), text, func(g []string) string {
 		if strings.HasPrefix(g[3], "--") {

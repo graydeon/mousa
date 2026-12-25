@@ -15,9 +15,10 @@ URL_USERINFO_RE = re.compile(r"\b([a-z][a-z0-9+.-]*://)([^\s/@:]*):(?!\[REDACTED
 # takes the whole line, then come "..." and '...', where the quote opens before the
 # name or before the value. Anything else stops at the next quote that does not
 # open a parameter (token="...") or, inside a string, at an escaped \r or \n.
+# Last is a call that passes the name and the value: Set("Authorization", "Basic ...").
 AUTH_NAME = r"[A-Za-z0-9_-]*Authorization"
 AUTH_KEY = r"Authorization(?:\\*[\"'])?"
-SUBSHELL = r"\$\([^)\r\n]*\)"
+SUBSHELL = r"\$\([^()\r\n]*\)"
 IN_DOUBLE = rf"\\[^nr\r\n]|{SUBSHELL}"
 UNQUOTED = rf"\\[^\"'nr\r\n]|{SUBSHELL}|[A-Za-z]=\\*[\"'][^\"'\s,;)}}\]\\][^\"'\r\n]*[\"']"
 AUTH_RE = re.compile(
@@ -26,11 +27,27 @@ AUTH_RE = re.compile(
     rf"(?:{IN_DOUBLE}|[^\"\\ \t\r\n])(?:{IN_DOUBLE}|[^\"\\\r\n])*"
     rf"|((?:^|[^\\])'{AUTH_NAME}[ \t]*:[ \t]*|{AUTH_KEY}\s*:\s*[bf]?'|Authorization\\*[\"']\s*:\s*[bf]?'[ \t]*)[^' \t\r\n][^'\r\n]*"
     rf"|({AUTH_KEY}[ \t]*:[ \t]*(?:\\+[\"']|`)?)"
-    rf"(?:{UNQUOTED}|[^\"'`\\ \t\r\n])(?:{UNQUOTED}|[^\"'`\\\r\n])*",
+    rf"(?:{UNQUOTED}|[^\"'`\\ \t\r\n])(?:{UNQUOTED}|[^\"'`\\\r\n])*"
+    r"|(Authorization\\*[\"']\s*,\s*\\*[\"'](?:Basic|Digest|Token)[ \t]+)[^\"'\\\s][^\"'\\\r\n]*",
     re.IGNORECASE | re.MULTILINE,
 )
 BEARER_RE = re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
-CURL_USER_RE = re.compile(r"(?i)(\bcurl\b(?:[^\r\n]|\\\r?\n)*?\s-u(?:\s|\\\r?\n)+)(?!\[REDACTED:|\\(?:\s|\Z))[^\s]+")
+# A curl command runs to an unquoted | ; & or line end. A quote opens after a
+# blank or =, or before a word; any other quote closes one opened earlier.
+CURL_COMMAND_RE = re.compile(
+    r"\b(?i:curl)\b(?:[^|;&\\\r\n\"' \t=$]+"
+    r"|[ \t=]\"(?:[^\"\\]|\\[\s\S])*\"|[ \t=]'[^']*'"
+    r"|\"[^\s\"\\|;&,)}\]](?:[^\"\\\r\n]|\\.)*\"|'[^\s'|;&,)}\]][^'\r\n]*'"
+    rf"|{SUBSHELL}|\\\r?\n|\\[^\r\n]|&[^\s&]|[^|;&\\\r\n])*"
+)
+QUOTED = r"(?:\"(?:[^\"\\\r\n]|\\.)*\"|'[^'\r\n]*'|\\\"(?:[^\"\\\r\n]|\\{3}\"|\\+[^\"\\\r\n])*\\\"|\\+\"(?:[^\"\\\r\n]|\\+[^\"\\\r\n])*\\+\")"
+CURL_WORD = rf":{QUOTED}|{SUBSHELL}|\\[^\"'\r\n]|\\?[\"'][^\s\"'\\|;&,)}}\]]|[^\s\"'\\]"
+# Only flags that take no argument can come before the u in one word: -XPUT and
+# -Fuser=x are not logins.
+CURL_USER_RE = re.compile(
+    r"(\s(?:-[#012346aBfgGiIjJklLMnNOpqRsSvVZ]*[uU]|--(?:proxy-)?user(?:=|\s|\\\r?\n))(?:\s|\\\r?\n)*)"
+    rf"(?:{QUOTED}(?:{CURL_WORD})*|(?:\\*[\"'])?(?:{CURL_WORD})+)"
+)
 
 KEY = r"(?:password|passwd|pwd|secret|token|token[_-]?id|api[_-]?key|access[_-]?key|client[_-]?secret)"
 ASSIGNMENT_RE = re.compile(
@@ -90,6 +107,15 @@ def _assignment_repl(match):
     return match.group("prefix") + redacted
 
 
+def _curl_redactions(text, count):
+    def repl(match):
+        nonlocal count
+        command, count = _replace_match(CURL_USER_RE, r"\1[REDACTED:curl-user]", match.group(0), count)
+        return command
+
+    return CURL_COMMAND_RE.sub(repl, text), count
+
+
 def _entropy_redactions(text, count):
     def repl(match):
         nonlocal count
@@ -116,11 +142,11 @@ def scrub(text):
         text, count = _replace_match(SLACK_WEBHOOK_RE, "[REDACTED:slack-webhook]", text, count)
     if "://" in text and "@" in text:
         text, count = _replace_match(URL_USERINFO_RE, r"\1\2:[REDACTED:url-password]@", text, count)
-    if ":" in text:
-        text, count = _replace_match(AUTH_RE, r"\1\2\3\4[REDACTED:authorization]", text, count)
+    if ":" in text or "," in text:
+        text, count = _replace_match(AUTH_RE, r"\1\2\3\4\5[REDACTED:authorization]", text, count)
     text, count = _replace_match(BEARER_RE, r"\1[REDACTED:bearer-token]", text, count)
     if "-" in text:
-        text, count = _replace_match(CURL_USER_RE, r"\1[REDACTED:curl-user]", text, count)
+        text, count = _curl_redactions(text, count)
     if "--" in text:
         text, count = _replace_match(CLI_SECRET_RE, r"\1\2[REDACTED:assignment]", text, count)
     if "=" in text or ":" in text:
