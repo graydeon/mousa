@@ -4,11 +4,12 @@ When an old error comes back in Claude Code, Mousa shows the agent the fix from
 last time. It finds those fixes in the session logs already on your disk, by
 fixed rules. No model, no API key, no account.
 
-![Terminal recording: mousa init learns a fix from two old sessions, the same error comes back, and the hook prints the command that fixed it](docs/demo.gif)
+![Mousa. Your agent fixed this error before. Beside it, a dithered picture of Mnemosyne, the Greek goddess of memory, develops out of noise.](docs/mousa.gif)
 
 It is for people who use coding agents every day and keep watching them solve
-the same problem again. The recording is `sh docs/demo.sh`: made-up sessions, the
-real program, and a script in place of Claude Code.
+the same problem again. To watch it work without installing anything into
+Claude Code, run `sh docs/demo.sh`: made-up sessions, the real program, and a
+script in place of Claude Code.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/graydeon/mousa/main/install.sh | sh

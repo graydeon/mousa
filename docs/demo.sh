@@ -53,7 +53,7 @@ exit 1
 EOF
 chmod +x "$demo/bin/tidesync"
 
-# With DEMO_PACE=1 the script pauses, for the recording in the README.
+# With DEMO_PACE=1 the script pauses, so a person can follow it.
 pause() { [ -z "${DEMO_PACE:-}" ] || sleep "$1"; }
 note() { printf '\n\033[36m# %s\033[0m\n' "$*"; pause 1.6; }
 show() { printf '\033[1m$ %s\033[0m\n' "$*"; pause 0.8; }
