@@ -183,12 +183,8 @@ func notesCommand(ctx context.Context, storePath string, args []string) error {
 // runNotesImport validates every stdin record before the batch write begins, so
 // a malformed line never becomes a partial import.
 func runNotesImport(ctx context.Context, storePath string, source mousa.Source, why string) error {
-	data, err := readBoundedInput(os.Stdin, 16<<20, "notes import")
-	if err != nil {
-		return err
-	}
 	var notes []sqlite.ExportedNote
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64<<10), maxItemRecordBytes+2)
 	line := 0
 	for scanner.Scan() {

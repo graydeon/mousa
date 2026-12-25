@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"reflect"
@@ -492,5 +493,23 @@ func TestB1NoteSourceTimeDoesNotBackdateLogOrder(t *testing.T) {
 	}
 	if len(items) != 2 || items[1] != "markdown/old.md" {
 		t.Fatalf("imported source time changed append-only ordering: %v", page)
+	}
+}
+
+// An export of any size can be imported again.
+func TestNotesImportTakesALargeExport(t *testing.T) {
+	run, _ := setup(t)
+	const size, count = 4096, 4200
+	var input strings.Builder
+	for i := range count {
+		text := fmt.Sprintf("harbor note %d ", i)
+		text += strings.Repeat("x", size-len(text))
+		fmt.Fprintf(&input, `{"text":%q,"time":%d,"author":"a","origin_system":"x","origin_id":"%d"}`+"\n", text, 1000+i, i)
+	}
+	if input.Len() <= 16<<20 {
+		t.Fatalf("input is only %d bytes", input.Len())
+	}
+	if _, report := run.runInput(input.String(), false, "notes", "import", "--source", "memory"); report["imported"] != float64(count) {
+		t.Fatalf("import = %v", report)
 	}
 }
