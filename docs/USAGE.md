@@ -251,6 +251,15 @@ or point `MOUSA_CONFIG` at the file. Set `token_file` to your token's path.
 {"endpoint":"http://127.0.0.1:8787","token_file":"~/.config/mousa/tokens/{harness}"}
 ```
 
+The hook reads the collection `recall`, which `mousa init` does not create on a
+served store. After `mousa init`, create it once on the store file. The server
+can keep running.
+
+```sh
+mousa -store memory.sqlite collection create recall
+mousa -store memory.sqlite collection add --source memory recall
+```
+
 Set `MOUSA_HARNESS` to select the agent's token when using `{harness}`. Agents
 can then use `query`, `remember`, `sync`, and `move` against the endpoint.
 For a one-off client, `-endpoint` overrides `MOUSA_ENDPOINT` and the configured

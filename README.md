@@ -44,21 +44,30 @@ codex/2026-11/harbor/b2f0.md
 9:Nightly job: connection refused again. Key is [REDACTED:openai-key]
 ```
 
-Your sessions are only read. Run the second command again to pick up new ones.
+A harness you do not use is reported as skipped. Your sessions are only read. Run the second command again to pick up new ones.
 Redaction cannot recognise every secret, so keep the output private.
 
 ## Install the binary
 
 The database, notes and hook need the `mousa` binary: one file, no C compiler
-and no service. With Go 1.25 or later, from the checkout:
+and no service. On Linux (x86-64 or ARM) and Apple silicon, the installer
+downloads the newest release, checks its checksum and puts it in `~/.local/bin`.
+From the checkout:
+
+```sh
+sh install.sh
+```
+
+Or build it with Go 1.25 or later, which takes a minute or two the first time:
 
 ```sh
 mkdir -p "$HOME/.local/bin"
 CGO_ENABLED=0 go build -o "$HOME/.local/bin/mousa" ./cmd/mousa
 ```
 
-Put `$HOME/.local/bin` on your `PATH`. See [releases](docs/RELEASING.md#installing-a-release)
-for prebuilt binaries. Older releases may have different commands.
+Put `$HOME/.local/bin` on your `PATH`. `mousa help` lists every command. See
+[releases](docs/RELEASING.md#installing-a-release) to install a chosen version.
+Older releases may have different commands.
 
 ## Turn on the hook
 
@@ -71,6 +80,16 @@ mousa doctor
 came up at least twice, and installs the hooks. `doctor` checks the store,
 the hooks and the hook latency. `mousa hooks uninstall` removes the hooks.
 [Usage](docs/USAGE.md#set-up-claude-code) lists what `init` reads and writes.
+
+Read what it learned, and add a note of your own for the hook to use:
+
+```sh
+mousa query --plain --collection recall 'connection refused'
+mousa remember --source memory 'harbor-api connection refused on port 5433: the pooler listens on 6432.'
+```
+
+The hook looks only in the collection `recall`, where `init` puts the source
+`memory`. It does not see notes saved under another source.
 
 To watch it work on synthetic data in a temporary home directory, run
 `sh docs/demo.sh` from the checkout. When the old error comes back, the agent
