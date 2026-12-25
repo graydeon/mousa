@@ -37,12 +37,27 @@ func main() {
 	ctx := context.Background()
 	storePath := flag.String("store", "", "Mousa store file")
 	endpoint := flag.String("endpoint", "", "served store base URL instead of -store")
-	flag.Parse()
+	flag.CommandLine.Init("mousa", flag.ContinueOnError)
+	flag.CommandLine.SetOutput(io.Discard)
+	if err := flag.CommandLine.Parse(os.Args[1:]); errors.Is(err, flag.ErrHelp) {
+		fmt.Println(usageText)
+		return
+	} else if err != nil {
+		failUsage(err.Error())
+	}
 	args := flag.Args()
-	if len(args) == 0 || (*storePath != "" && *endpoint != "") {
-		usage()
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, usageText)
+		os.Exit(2)
+	}
+	if *storePath != "" && *endpoint != "" {
+		failUsage("choose -store or -endpoint")
 	}
 	command, rest := args[0], args[1:]
+	if command == "help" || len(rest) != 0 && (rest[0] == "-h" || rest[0] == "-help" || rest[0] == "--help") {
+		fmt.Println(usageText)
+		return
+	}
 	var memoryFlags []string
 	if *storePath != "" {
 		absolute, err := filepath.Abs(*storePath)
@@ -75,7 +90,7 @@ func main() {
 			*storePath = config.Store
 		}
 		if *endpoint == "" && *storePath == "" && !setupCommand(command) {
-			usage()
+			failUsage("no store configured; run mousa init, or name a store file with -store PATH before the command")
 		}
 	}
 	if *endpoint != "" || command == "serve" {
@@ -147,14 +162,12 @@ func main() {
 	case "agent":
 		err = agentCommand(ctx, *storePath, rest)
 	default:
-		fmt.Fprintf(os.Stderr, "mousa: unknown command %q\n", command)
-		usage()
+		failUsage(fmt.Sprintf("unknown command %q", command))
 	}
 	if err != nil {
 		var invalid usageError
 		if errors.As(err, &invalid) {
-			fmt.Fprintf(os.Stderr, "mousa: %v\n", invalid)
-			usage()
+			failUsage(invalid.Error())
 		}
 		fmt.Fprintf(os.Stderr, "mousa: %v\n", err)
 		os.Exit(1)
@@ -166,8 +179,14 @@ func setupCommand(command string) bool {
 	return command == "init" || command == "doctor" || command == "hooks"
 }
 
-func usage() {
-	fmt.Fprintln(os.Stderr, `usage: mousa -store <path> <command> [args]
+// failUsage reports an invalid invocation in two lines. The whole help text
+// would push the reason off the screen.
+func failUsage(reason string) {
+	fmt.Fprintf(os.Stderr, "mousa: %s\nrun 'mousa help' for commands and options\n", reason)
+	os.Exit(2)
+}
+
+const usageText = `usage: mousa -store <path> <command> [args]
        mousa version
        mousa [-endpoint <url>] query|remember|sync|move --source <id>
        mousa [-endpoint <url>] sync <dir>
@@ -200,6 +219,7 @@ commands:
                             add or remove the Claude Code hooks in settings.json
   migrate                     upgrade a schema-11 or schema-12 store in place (offline)
   version                   print this binary's source commit (JSON)
+  help                      print this text
   move <dir> | --source <id> --note ID|--item ID|--prefix P --to DEST
                             relocate one note, one document item, or every
                             item under a path prefix; --prefix and its --to
@@ -272,9 +292,7 @@ directory sync options (before the root argument):
 
 Directory defaults select .md, .markdown, .txt, .rst and skip hidden/generated entries.
 Observed symlinks and .git entries beneath the root are always skipped.
-UTF-8 validity is not secret filtering; scope exclusions deactivate old selected items.`)
-	os.Exit(2)
-}
+UTF-8 validity is not secret filtering; scope exclusions deactivate old selected items.`
 
 // usageError reports an invalid invocation: main exits 2 for it, as it did for
 // the earlier positional-argument checks.
@@ -283,7 +301,7 @@ type usageError struct{ message string }
 func (e usageError) Error() string { return e.message }
 
 // newCommandFlags parses one command's flags. Flag output is discarded because
-// main prints the error and the command usage itself.
+// main prints the error itself.
 func newCommandFlags(name string) *flag.FlagSet {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)

@@ -203,6 +203,44 @@ func TestSigningCommandsRemoved(t *testing.T) {
 	}
 }
 
+// A mistake is answered in two lines, and asking for help is not a mistake.
+func TestUsageErrorsAreShortAndHelpSucceeds(t *testing.T) {
+	run, _ := setup(t)
+	home := t.TempDir()
+	cli := func(args ...string) (int, string, string) {
+		cmd := exec.Command(run.binary, args...)
+		cmd.Env = []string{"HOME=" + home}
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		var exit *exec.ExitError
+		if err := cmd.Run(); err != nil && !errors.As(err, &exit) {
+			t.Fatal(err)
+		}
+		return cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()
+	}
+	for _, tc := range []struct {
+		args   []string
+		reason string
+	}{
+		{[]string{"query", "--source", "notes", "harbor"}, "no store configured; run mousa init"},
+		{[]string{"-store", "x", "-endpoint", "http://127.0.0.1:1", "stats"}, "choose -store or -endpoint"},
+		{[]string{"-stroe", "x", "stats"}, "flag provided but not defined: -stroe"},
+		{[]string{"-store", "x", "qurey"}, `unknown command "qurey"`},
+		{[]string{"-store", "x", "query", "--limt", "3"}, "flag provided but not defined: -limt"},
+	} {
+		code, out, stderr := cli(tc.args...)
+		if code != 2 || out != "" || !strings.Contains(stderr, tc.reason) || strings.Count(stderr, "\n") != 2 {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", tc.args, code, out, stderr)
+		}
+	}
+	for _, args := range [][]string{{"help"}, {"--help"}, {"-h"}, {"query", "--help"}, {"init", "-h"}} {
+		code, out, stderr := cli(args...)
+		if code != 0 || stderr != "" || !strings.HasPrefix(out, "usage: mousa") {
+			t.Errorf("%v: exit %d, stdout %.60q, stderr %.60q", args, code, out, stderr)
+		}
+	}
+}
+
 func TestLocalSliceErrorsAndEdgeCases(t *testing.T) {
 	run, root := setup(t)
 

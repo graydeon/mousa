@@ -111,7 +111,7 @@ func checkServed(ctx context.Context, client *nativeClient, report func(state, n
 	case err == nil:
 		report("ok", "store", "served at "+client.base)
 	case errors.As(err, &failure) && failure.code == "source_denied":
-		report("warn", "store", "served at "+client.base+" but collection recall is missing")
+		report("warn", "store", "served at "+client.base+" but collection recall is missing; see \"Share a store on loopback\" in docs/USAGE.md")
 	default:
 		report("fail", "store", "served at "+client.base+": "+err.Error())
 	}
