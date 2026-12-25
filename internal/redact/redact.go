@@ -51,11 +51,13 @@ var (
 	cliSecret = lazy(`(?i)(--` + key + `(?:\s|\\\r?\n)+)(?:[^\s\\-]|\\\S|-[^\s-])\S*`)
 	// A value in a string that is itself in a string opens with \" and holds \\\" for
 	// a quote of its own; one level deeper these are \\\" and \\\\\\\".
-	assignment = lazy(`(?i)(["']?` + key + `(?:\\*["'])?\s*[:=]\s*)(?:` +
+	// A bare value goes on after , } or ] unless a blank, a quote or the end follows.
+	// A marker comes first and alone, so that it takes no secret after it along.
+	assignment = lazy(`(?i)(["']?` + key + `(?:\\*["'])?\s*[:=]\s*)(?:\\*["']?\[REDACTED:[a-z-]+\]|` +
 		`(\\")(?:[^"\\\r\n]|\\{3}"|\\+[^"\\\r\n])+|(\\{3}")(?:[^"\\\r\n]|\\{7}"|\\+[^"\\\r\n])+|(\\+")(?:[^"\\\r\n]|\\+[^"\\\r\n])+` +
 		`|(\\')(?:[^'\\\r\n]|\\{3}'|\\+[^'\\\r\n])+|(\\+')(?:[^'\\\r\n]|\\+[^'\\\r\n])+` +
 		`|(")(?:(?:[^"\\\r\n]|\\.)+|[^"\r\n]+)"|(')(?:(?:[^'\\\r\n]|\\.)+|[^'\r\n]+)'` +
-		`|(?:\\*[^\s"',}\]\\\r\n])+)`)
+		`|(?:\\*[^\s"',}\]\\\r\n]|[,}\]]+[^\s"',}\]\\\r\n])+)`)
 	shell    = lazy(`(?i)\b([A-Za-z_]*(?:AUTH|TOKEN|SECRET|PASS|KEY)[A-Za-z_]*=)(['"]?)([^'"\s]{8,})`)
 	jwtLike  = lazy(`eyJ[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]*)*`)
 	tokenish = lazy(`[A-Za-z0-9+=_-]{40,}`)

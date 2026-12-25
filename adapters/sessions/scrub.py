@@ -52,12 +52,13 @@ CURL_USER_RE = re.compile(
 KEY = r"(?:password|passwd|pwd|secret|token|token[_-]?id|api[_-]?key|access[_-]?key|client[_-]?secret)"
 # A value in a string that is itself in a string opens with \" and holds \\\" for a
 # quote of its own; one level deeper these are \\\" and seven backslashes.
+# A bare value goes on after , } or ] unless a blank, a quote or the end follows.
 ASSIGNMENT_RE = re.compile(
     rf"([\"']?{KEY}(?:\\*[\"'])?\s*[:=]\s*)(?![\\\"']*\[REDACTED:)(?:"
     r"(\\\")(?:[^\"\\\r\n]|\\{3}\"|\\+[^\"\\\r\n])+|(\\{3}\")(?:[^\"\\\r\n]|\\{7}\"|\\+[^\"\\\r\n])+|(\\+\")(?:[^\"\\\r\n]|\\+[^\"\\\r\n])+"
     r"|(\\')(?:[^'\\\r\n]|\\{3}'|\\+[^'\\\r\n])+|(\\+')(?:[^'\\\r\n]|\\+[^'\\\r\n])+"
     r"|(\")(?:(?:[^\"\\\r\n]|\\.)+|[^\"\r\n]+)\"|(')(?:(?:[^'\\\r\n]|\\.)+|[^'\r\n]+)'"
-    r"|(?:\\*[^\s\"',}\]\\\r\n])+)",
+    r"|(?:\\*[^\s\"',}\]\\\r\n]|[,}\]]+[^\s\"',}\]\\\r\n])+)",
     re.IGNORECASE,
 )
 # The value can be on the next line, after a backslash. An option is no value.

@@ -114,3 +114,9 @@
 {"in": "{\\\"password\\\":\\\"\\\",\\\"user\\\":\\\"fake\\\"}", "want": "{\\\"password\\\":\\\"\\\",\\\"user\\\":\\\"fake\\\"}"}
 {"in": "{\"password\":\"\",\"user\":\"fake\"}", "want": "{\"password\":\"\",\"user\":\"fake\"}"}
 {"in": "{\\\"passwords\\\":\\\"none\\\",\\\"path\\\":\\\"C:\\\\\\\\dir\\\"}", "want": "{\\\"passwords\\\":\\\"none\\\",\\\"path\\\":\\\"C:\\\\\\\\dir\\\"}"}
+{"in": "DB_PASSWORD=abc,hunter2pw", "want": "DB_PASSWORD=[REDACTED:assignment]"}
+{"in": "password: ab}hunter2pw", "want": "password: [REDACTED:assignment]"}
+{"in": "token=ab]cd,,ef next", "want": "token=[REDACTED:assignment] next"}
+{"in": "{password: fakepw, user: bob}", "want": "{password: [REDACTED:assignment], user: bob}"}
+{"in": "[secret=fakepw], [x]", "want": "[secret=[REDACTED:assignment]], [x]"}
+{"in": "token=[REDACTED:assignment],password=fakepw", "want": "token=[REDACTED:assignment],password=[REDACTED:assignment]"}
