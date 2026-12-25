@@ -202,7 +202,7 @@ func retries(failed, passed attempt) (again, changed bool) {
 // effective drops the steps that only print, and cd, which directory covers.
 func effective(steps []cue.Step) []cue.Step {
 	return slices.DeleteFunc(slices.Clone(steps), func(step cue.Step) bool {
-		return len(step.Words) == 0 && slices.Contains([]string{"cd", "echo", "printf", "set", "true", ":", "#"}, step.Raw[0])
+		return len(step.Words) == 0 && slices.Contains([]string{"cd", "echo", "printf", "set", "true", ":"}, step.Raw[0])
 	})
 }
 

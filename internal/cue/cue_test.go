@@ -163,3 +163,22 @@ func TestSteps(t *testing.T) {
 		}
 	}
 }
+
+func TestCommentsAreSkipped(t *testing.T) {
+	for command, want := range map[string]string{
+		"# Let's build\ngo build ./cmd/fee":   "go build",
+		"# Now; then | build\ngo build":       "go build",
+		"cd /w # don't stop\nmake":            "make",
+		"go test ./... # it's slow":           "go test",
+		"curl http://192.0.2.7/#it's && make": "curl",
+		"'#x' y":                              "#x",
+		"# only a comment":                    "",
+	} {
+		if got := PrimaryCommand(command); got != want {
+			t.Errorf("PrimaryCommand(%q) = %q, want %q", command, got, want)
+		}
+	}
+	if got := Words("make a#b # c d\nls"); !reflect.DeepEqual(got, [][]string{{"make", "a#b"}, {"ls"}}) {
+		t.Errorf("Words = %q", got)
+	}
+}

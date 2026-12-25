@@ -202,7 +202,7 @@ func withoutPrefixes(words []string) []string {
 			continue
 		}
 		switch word {
-		case "cd", "pushd", "popd", "export", "unset", "set", "source", ".", "true", ":", "#", "echo", "printf", "sleep", "umask", "ulimit",
+		case "cd", "pushd", "popd", "export", "unset", "set", "source", ".", "true", ":", "echo", "printf", "sleep", "umask", "ulimit",
 			"for", "case", "select", "function", "done", "fi", "esac", "}", "[", "[[":
 			return nil
 		case "sudo", "env", "nice", "nohup", "time", "command", "exec", "stdbuf", "timeout", "then", "do", "if", "elif", "else", "while", "until", "!", "{":
@@ -287,7 +287,7 @@ func Words(command string) [][]string {
 }
 
 // lex is a small shell lexer: quotes and backslashes group characters,
-// and ; & | ( ) and newlines end a command. It expands nothing.
+// ; & | ( ) and newlines end a command, and # starts a comment. It expands nothing.
 func lex(command string) []segment {
 	var segments []segment
 	var current segment
@@ -332,6 +332,10 @@ func lex(command string) []segment {
 			quote, inWord = b, true
 		case b == ' ' || b == '\t':
 			endWord()
+		case b == '#' && !inWord:
+			for i+1 < len(command) && command[i+1] != '\n' {
+				i++
+			}
 		case b == '&' && (i > 0 && command[i-1] == '>' || i+1 < len(command) && command[i+1] == '>'):
 			word.WriteByte(b)
 			inWord = true
