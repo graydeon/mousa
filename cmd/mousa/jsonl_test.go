@@ -275,6 +275,7 @@ func TestJSONLStreamPartialFailureKeepsCommittedPrefixAndReplayCompletes(t *test
 func TestJSONLStreamStatusReportsSourceState(t *testing.T) {
 	run, _ := setup(t)
 	const source = "pipeline/status"
+	jsonlSync(t, run, "pipeline/other", record("a", "one")+"\n") // status needs a store
 	_, status := run.runInput("", false, "status", "--source", source)
 	if status["collection_state"] != "absent" {
 		t.Fatalf("unknown source status = %v, want absent", status)

@@ -648,7 +648,7 @@ func (result *syncResult) record(action, item string) {
 
 // runStatus reports the stored ingest state of one resolved source.
 func runStatus(ctx context.Context, storePath string, source mousa.Source, label string) error {
-	store, err := sqlite.Open(ctx, storePath)
+	store, err := sqlite.OpenReadOnly(ctx, storePath)
 	if err != nil {
 		return err
 	}

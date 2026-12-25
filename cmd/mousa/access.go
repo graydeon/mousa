@@ -19,7 +19,7 @@ func withdrawCommand(ctx context.Context, storePath string, args []string) error
 	if err != nil {
 		return err
 	}
-	store, err := sqlite.Open(ctx, storePath)
+	store, err := sqlite.OpenExisting(ctx, storePath)
 	if err != nil {
 		return err
 	}

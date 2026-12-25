@@ -581,3 +581,22 @@ func tableDigest(t *testing.T, path, table string, columns ...string) (int, stri
 	}
 	return count, hex.EncodeToString(hash.Sum(nil))
 }
+
+// Commands that only work on what is stored refuse a mistyped store path and
+// create nothing there.
+func TestMistypedStoreIsNotCreated(t *testing.T) {
+	for _, args := range [][]string{
+		{"status", "--source", "x"},
+		{"withdraw", "--source", "x"},
+		{"hide", "--source", "x", "item"},
+		{"move", "--source", "x", "--item", "item", "--to", "other"},
+	} {
+		run, _ := setup(t)
+		if stderr, _ := run.run(true, args...); !strings.Contains(stderr, "no such file") && !strings.Contains(stderr, "unable to open database file") {
+			t.Errorf("%s: stderr = %q", args[0], stderr)
+		}
+		if _, err := os.Stat(run.store); !os.IsNotExist(err) {
+			t.Errorf("%s created the store: %v", args[0], err)
+		}
+	}
+}

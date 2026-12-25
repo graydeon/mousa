@@ -79,7 +79,7 @@ func hideCommand(ctx context.Context, storePath string, client *nativeClient, ar
 		if err != nil {
 			return err
 		}
-		store, err := sqlite.Open(ctx, storePath)
+		store, err := sqlite.OpenExisting(ctx, storePath)
 		if err != nil {
 			return err
 		}

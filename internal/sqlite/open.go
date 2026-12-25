@@ -48,6 +48,15 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	return open(ctx, path, false)
 }
 
+// OpenExisting opens a writable store that is already there. A mistyped path is
+// an error and leaves no new store behind.
+func OpenExisting(ctx context.Context, path string) (*Store, error) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, wrap(CodeNotFound, "open store", err)
+	}
+	return open(ctx, path, false)
+}
+
 // OpenReadOnly opens an existing canonical record store without mutating it.
 func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
 	return open(ctx, path, true)
