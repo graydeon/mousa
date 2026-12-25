@@ -1,6 +1,8 @@
 package redact
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -133,5 +135,26 @@ func TestHome(t *testing.T) {
 	got := Text("open /home/someone/x and /home/someone, not /home/someone2/y: /home/someone")
 	if want := "open ~/x and ~, not /home/someone2/y: ~"; got != want {
 		t.Errorf("Text = %q, want %q", got, want)
+	}
+}
+
+// The Python scrubber checks the same file, so both redact the same text. Every
+// credential in it is made up.
+func TestSharedCases(t *testing.T) {
+	file, err := os.ReadFile("testdata/cases.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(file)), "\n") {
+		var c struct{ In, Want string }
+		if err := json.Unmarshal([]byte(line), &c); err != nil {
+			t.Fatal(err)
+		}
+		if got := secrets(c.In); got != c.Want {
+			t.Errorf("secrets(%q)\n got %q\nwant %q", c.In, got, c.Want)
+		}
+		if got := secrets(c.Want); got != c.Want {
+			t.Errorf("not idempotent: %q then %q", c.Want, got)
+		}
 	}
 }

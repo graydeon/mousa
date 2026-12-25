@@ -10,16 +10,33 @@ PRIVATE_KEY_RE = re.compile(
     re.DOTALL,
 )
 SLACK_WEBHOOK_RE = re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+")
-URL_USERINFO_RE = re.compile(r"\b([a-z][a-z0-9+.-]*://)([^\s/@:]+):(?!\[REDACTED:)([^\s/\"'<>]+)@", re.IGNORECASE)
-AUTH_HEADER_RE = re.compile(r"^([ \t]*Authorization\s*:\s*)[^\r\n]+", re.IGNORECASE | re.MULTILINE)
-AUTH_JSON_RE = re.compile(r"(?i)([\"']Authorization[\"']\s*:\s*[\"'])[^\"'\r\n]+([\"'])")
+URL_USERINFO_RE = re.compile(r"\b([a-z][a-z0-9+.-]*://)([^\s/@:]*):(?!\[REDACTED:)([^\s/\"'<>]+)@", re.IGNORECASE)
+# An Authorization value ends where its quotes end: a header at the start of a line
+# takes the whole line, then come "..." and '...', where the quote opens before the
+# name or before the value. Anything else stops at the next quote that does not
+# open a parameter (token="...") or, inside a string, at an escaped \r or \n.
+AUTH_NAME = r"[A-Za-z0-9_-]*Authorization"
+AUTH_KEY = r"Authorization(?:\\*[\"'])?"
+SUBSHELL = r"\$\([^)\r\n]*\)"
+IN_DOUBLE = rf"\\[^nr\r\n]|{SUBSHELL}"
+UNQUOTED = rf"\\[^\"'nr\r\n]|{SUBSHELL}|[A-Za-z]=\\*[\"'][^\"'\s,;)}}\]\\][^\"'\r\n]*[\"']"
+AUTH_RE = re.compile(
+    r"^([ \t]*Authorization\s*:\s*)[^\r\n]+"
+    rf"|((?:^|[^\\])\"{AUTH_NAME}[ \t]*:[ \t]*|{AUTH_KEY}\s*:\s*[bf]?\"|Authorization\\*[\"']\s*:\s*[bf]?\"[ \t]*)"
+    rf"(?:{IN_DOUBLE}|[^\"\\ \t\r\n])(?:{IN_DOUBLE}|[^\"\\\r\n])*"
+    rf"|((?:^|[^\\])'{AUTH_NAME}[ \t]*:[ \t]*|{AUTH_KEY}\s*:\s*[bf]?'|Authorization\\*[\"']\s*:\s*[bf]?'[ \t]*)[^' \t\r\n][^'\r\n]*"
+    rf"|({AUTH_KEY}[ \t]*:[ \t]*(?:\\+[\"']|`)?)"
+    rf"(?:{UNQUOTED}|[^\"'`\\ \t\r\n])(?:{UNQUOTED}|[^\"'`\\\r\n])*",
+    re.IGNORECASE | re.MULTILINE,
+)
 BEARER_RE = re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
-CURL_USER_RE = re.compile(r"(?i)(\bcurl\b[^\r\n]*?\s-u\s+)(?!\[REDACTED:)[^\s]+")
+CURL_USER_RE = re.compile(r"(?i)(\bcurl\b(?:[^\r\n]|\\\r?\n)*?\s-u(?:\s|\\\r?\n)+)(?!\[REDACTED:|\\(?:\s|\Z))[^\s]+")
 
 KEY = r"(?:password|passwd|pwd|secret|token|token[_-]?id|api[_-]?key|access[_-]?key|client[_-]?secret)"
 ASSIGNMENT_RE = re.compile(
-    rf"(?P<prefix>[\"']?{KEY}[\"']?\s*[:=]\s*)(?![\"']?\[REDACTED:)"
-    rf"(?:\"(?P<double>[^\"\r\n]+)\"|'(?P<single>[^'\r\n]+)'|(?P<bare>[^\s\"',}}\]\r\n]+))",
+    rf"(?P<prefix>[\"']?{KEY}(?:\\*[\"'])?\s*[:=]\s*)(?!(?:\\*[\"'])?\[REDACTED:)"
+    rf"(?:(?P<escaped>\\+\")(?:[^\"\\\r\n]|\\+[^\"\\\r\n])+"
+    rf"|\"(?P<double>[^\"\r\n]+)\"|'(?P<single>[^'\r\n]+)'|(?P<bare>[^\s\"',}}\]\r\n]+))",
     re.IGNORECASE,
 )
 CLI_SECRET_RE = re.compile(rf"(--{KEY})(\s+)((?!--)\S+)", re.IGNORECASE)
@@ -64,6 +81,8 @@ def _replace_match(pattern, repl, text, count):
 
 def _assignment_repl(match):
     redacted = "[REDACTED:assignment]"
+    if match.group("escaped") is not None:
+        return match.group("prefix") + match.group("escaped") + redacted
     if match.group("double") is not None:
         return match.group("prefix") + '"' + redacted + '"'
     if match.group("single") is not None:
@@ -98,8 +117,7 @@ def scrub(text):
     if "://" in text and "@" in text:
         text, count = _replace_match(URL_USERINFO_RE, r"\1\2:[REDACTED:url-password]@", text, count)
     if ":" in text:
-        text, count = _replace_match(AUTH_JSON_RE, r"\1[REDACTED:authorization]\2", text, count)
-        text, count = _replace_match(AUTH_HEADER_RE, r"\1[REDACTED:authorization]", text, count)
+        text, count = _replace_match(AUTH_RE, r"\1\2\3\4[REDACTED:authorization]", text, count)
     text, count = _replace_match(BEARER_RE, r"\1[REDACTED:bearer-token]", text, count)
     if "-" in text:
         text, count = _replace_match(CURL_USER_RE, r"\1[REDACTED:curl-user]", text, count)

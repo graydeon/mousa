@@ -22,14 +22,22 @@ func lazy(pattern string) func() *regexp.Regexp {
 var (
 	privateKeyBegin = lazy(`-----BEGIN ((?:RSA |EC |DSA |ENCRYPTED |OPENSSH |PGP )?PRIVATE KEY(?: BLOCK)?)-----`)
 	slackWebhook    = lazy(`https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+`)
-	urlUserinfo     = lazy(`(?i)\b([a-z][a-z0-9+.-]*://)([^\s/@:]+):([^\s/"'<>]+)@`)
-	// The dotless i matches what Python's case folding accepts.
-	authHeader = lazy(`(?im)^([ \t]*Author[iı]zat[iı]on\s*:\s*)[^\r\n]+`)
-	authJSON   = lazy(`(?i)(["']Authorization["']\s*:\s*["'])[^"'\r\n]+(["'])`)
+	urlUserinfo     = lazy(`(?i)\b([a-z][a-z0-9+.-]*://)([^\s/@:]*):([^\s/"'<>]+)@`)
+	// An Authorization value ends where its quotes end: a header at the start of a
+	// line takes the whole line, then come "..." and '...', where the quote opens
+	// before the name or before the value. Anything else stops at the next quote that
+	// does not open a parameter (token="...") or, inside a string, at an escaped \r
+	// or \n.
+	authorization = lazy(`(?im)^([ \t]*` + authName + `\s*:\s*)[^\r\n]+` +
+		`|((?:^|[^\\])"[A-Za-z0-9_-]*` + authName + `[ \t]*:[ \t]*|` + authKey + `\s*:\s*[bf]?"|` + authName + `\\*["']\s*:\s*[bf]?"[ \t]*)` +
+		`(?:` + inDouble + `|[^"\\ \t\r\n])(?:` + inDouble + `|[^"\\\r\n])*` +
+		`|((?:^|[^\\])'[A-Za-z0-9_-]*` + authName + `[ \t]*:[ \t]*|` + authKey + `\s*:\s*[bf]?'|` + authName + `\\*["']\s*:\s*[bf]?'[ \t]*)[^' \t\r\n][^'\r\n]*` +
+		`|(` + authKey + `[ \t]*:[ \t]*(?:\\+["']|` + "`" + `)?)` +
+		`(?:` + unquoted + `|[^"'` + "`" + `\\ \t\r\n])(?:` + unquoted + `|[^"'` + "`" + `\\\r\n])*`)
 	bearer     = lazy(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+`)
-	curlUser   = lazy(`(?i)(\bcurl\b[^\r\n]*?\s-u\s+)([^\s]+)`)
+	curlUser   = lazy(`(?i)(\bcurl\b(?:[^\r\n]|\\\r?\n)*?\s-u(?:\s|\\\r?\n)+)([^\s]+)`)
 	cliSecret  = lazy(`(?i)(--` + key + `)(\s+)(\S+)`)
-	assignment = lazy(`(?i)(["']?` + key + `["']?\s*[:=]\s*)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"',}\]\r\n]+))`)
+	assignment = lazy(`(?i)(["']?` + key + `(?:\\*["'])?\s*[:=]\s*)(?:(\\+")((?:[^"\\\r\n]|\\+[^"\\\r\n])+)|"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"',}\]\r\n]+))`)
 	shell      = lazy(`(?i)\b([A-Za-z_]*(?:AUTH|TOKEN|SECRET|PASS|KEY)[A-Za-z_]*=)(['"]?)([^'"\s]{8,})`)
 	jwtLike    = lazy(`eyJ[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]*)*`)
 	tokenish   = lazy(`[A-Za-z0-9+=_-]{40,}`)
@@ -37,6 +45,15 @@ var (
 )
 
 const key = `(?:password|passwd|pwd|secret|token|token[_-]?id|api[_-]?key|access[_-]?key|client[_-]?secret)`
+
+const (
+	// The dotless i matches what Python's case folding accepts.
+	authName = `Author[iı]zat[iı]on`
+	authKey  = authName + `(?:\\*["'])?`
+	subshell = `\$\([^)\r\n]*\)`
+	inDouble = `\\[^nr\r\n]|` + subshell
+	unquoted = `\\[^"'nr\r\n]|` + subshell + `|[A-Za-z]=\\*["'][^"'\s,;)}\]\\][^"'\r\n]*["']`
+)
 
 var providers = []struct {
 	kind    string
@@ -150,11 +167,10 @@ func secrets(text string) string {
 		}
 		return g[1] + g[2] + ":" + Marker + "url-password]@"
 	})
-	text = authJSON().ReplaceAllString(text, "${1}"+Marker+"authorization]${2}")
-	text = authHeader().ReplaceAllString(text, "${1}"+Marker+"authorization]")
+	text = authorization().ReplaceAllString(text, "${1}${2}${3}${4}"+Marker+"authorization]")
 	text = bearer().ReplaceAllString(text, "${1}"+Marker+"bearer-token]")
 	text = replace(curlUser(), text, func(g []string) string {
-		if strings.HasPrefix(g[2], Marker) {
+		if strings.HasPrefix(g[2], Marker) || g[2] == `\` {
 			return g[0]
 		}
 		return g[1] + Marker + "curl-user]"
@@ -168,11 +184,13 @@ func secrets(text string) string {
 	text = replace(assignment(), text, func(g []string) string {
 		redacted := Marker + "assignment]"
 		switch {
-		case strings.HasPrefix(g[2]+g[3]+g[4], Marker):
+		case strings.HasPrefix(g[3]+g[4]+g[5]+g[6], Marker):
 			return g[0]
 		case g[2] != "":
+			return g[1] + g[2] + redacted
+		case g[4] != "":
 			return g[1] + `"` + redacted + `"`
-		case g[3] != "":
+		case g[5] != "":
 			return g[1] + "'" + redacted + "'"
 		}
 		return g[1] + redacted

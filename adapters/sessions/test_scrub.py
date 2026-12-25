@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import subprocess
 import sys
 import unittest
@@ -189,6 +190,15 @@ class ScrubTests(unittest.TestCase):
         out, count = scrub(text)
         self.assertEqual(expected, out)
         self.assertEqual(6, count)
+
+    def test_cases_shared_with_go(self):
+        # internal/redact checks the same file, so both redact the same text.
+        cases = Path(__file__).parents[2] / "internal/redact/testdata/cases.jsonl"
+        for line in cases.read_text().splitlines():
+            case = json.loads(line)
+            with self.subTest(text=case["in"]):
+                self.assertEqual(case["want"], scrub(case["in"])[0])
+                self.assertEqual(case["want"], scrub(case["want"])[0])
 
     def test_filter_cli(self):
         secret = "sk-" + fake_secrets.BODY

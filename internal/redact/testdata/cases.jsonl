@@ -1,0 +1,49 @@
+{"in": "curl -H 'Authorization: Basic ZmFrZTpmYWtlcGFzcw==' https://h.test/api", "want": "curl -H 'Authorization: [REDACTED:authorization]' https://h.test/api"}
+{"in": "curl -H 'Authorization: token 0123456789abcdef0123456789abcdef01234567' https://h.test/api", "want": "curl -H 'Authorization: [REDACTED:authorization]' https://h.test/api"}
+{"in": "curl -H 'Authorization: Bearer fake.bearer-value' https://h.test/api", "want": "curl -H 'Authorization: [REDACTED:authorization]' https://h.test/api"}
+{"in": "curl -H 'Authorization: fakerawvalue' https://h.test/api", "want": "curl -H 'Authorization: [REDACTED:authorization]' https://h.test/api"}
+{"in": "curl -H \"Authorization: Basic ZmFrZTpmYWtlcGFzcw==\" https://h.test/api", "want": "curl -H \"Authorization: [REDACTED:authorization]\" https://h.test/api"}
+{"in": "curl -H \"Authorization: token 0123456789abcdef0123456789abcdef01234567\" https://h.test/api", "want": "curl -H \"Authorization: [REDACTED:authorization]\" https://h.test/api"}
+{"in": "curl -H \"Authorization: Bearer fake.bearer-value\" https://h.test/api", "want": "curl -H \"Authorization: [REDACTED:authorization]\" https://h.test/api"}
+{"in": "curl -H \"Authorization: fakerawvalue\" https://h.test/api", "want": "curl -H \"Authorization: [REDACTED:authorization]\" https://h.test/api"}
+{"in": "curl --header='authorization:Basic ZmFrZTpmYWtlcGFzcw==' https://h.test/api | jq .", "want": "curl --header='authorization:[REDACTED:authorization]' https://h.test/api | jq ."}
+{"in": "curl -x p.test -H 'Proxy-Authorization: Basic ZmFrZTpmYWtlcGFzcw==' https://h.test/api", "want": "curl -x p.test -H 'Proxy-Authorization: [REDACTED:authorization]' https://h.test/api"}
+{"in": "curl -s \\\n  -H 'Authorization: Basic ZmFrZTpmYWtlcGFzcw==' \\\n  https://h.test/api", "want": "curl -s \\\n  -H 'Authorization: [REDACTED:authorization]' \\\n  https://h.test/api"}
+{"in": "curl -H 'Authorization: Basic ZmFrZTpmYWtlcGFzcw==' -H 'Accept: text/plain' -H \"Authorization: token 0123456789abcdef0123456789abcdef01234567\" https://h.test/api", "want": "curl -H 'Authorization: [REDACTED:authorization]' -H 'Accept: text/plain' -H \"Authorization: [REDACTED:authorization]\" https://h.test/api"}
+{"in": "curl -H \"Authorization: Basic $(echo -n 'fake:fakepass' | base64)\" https://h.test/api", "want": "curl -H \"Authorization: [REDACTED:authorization]\" https://h.test/api"}
+{"in": "curl -H \"Authorization: Basic $(echo -n \"fake:fakepass\" | base64)\" https://h.test/api", "want": "curl -H \"Authorization: [REDACTED:authorization]\" https://h.test/api"}
+{"in": "curl -H 'Authorization: Digest username=\"fake\", response=\"fakeresponse\"' https://h.test/api", "want": "curl -H 'Authorization: [REDACTED:authorization]' https://h.test/api"}
+{"in": "bash -c \"curl -H 'Authorization: Basic ZmFrZTpmYWtlcGFzcw==' https://h.test/api\" && echo ok", "want": "bash -c \"curl -H 'Authorization: [REDACTED:authorization]' https://h.test/api\" && echo ok"}
+{"in": "caddy Authorization: Basic ZmFrZTpmYWtlcGFzcw==\nnext line", "want": "caddy Authorization: [REDACTED:authorization]\nnext line"}
+{"in": "caddy Authorization: token 0123456789abcdef0123456789abcdef01234567\nnext line", "want": "caddy Authorization: [REDACTED:authorization]\nnext line"}
+{"in": "caddy Authorization: Bearer fake.bearer-value\nnext line", "want": "caddy Authorization: [REDACTED:authorization]\nnext line"}
+{"in": "Dec 25 10:00:00 host app[7]: > authorization: Basic ZmFrZTpmYWtlcGFzcw==\r\nnext", "want": "Dec 25 10:00:00 host app[7]: > authorization: [REDACTED:authorization]\r\nnext"}
+{"in": "caddy Authorization: Digest username=\"fake\", response=\"fakeresponse\"\nnext", "want": "caddy Authorization: [REDACTED:authorization]\nnext"}
+{"in": "caddy Authorization: Token token=\"fakerawvalue\", nonce=\"fakenonce\"", "want": "caddy Authorization: [REDACTED:authorization]"}
+{"in": "{\"msg\":\"sent Authorization: Basic ZmFrZTpmYWtlcGFzcw==\",\"status\":200}", "want": "{\"msg\":\"sent Authorization: [REDACTED:authorization]\",\"status\":200}"}
+{"in": "Send `Authorization: Basic ZmFrZTpmYWtlcGFzcw==` with each request.", "want": "Send `Authorization: [REDACTED:authorization]` with each request."}
+{"in": "{\"command\":\"curl -H \\\"Authorization: Basic ZmFrZTpmYWtlcGFzcw==\\\" https://h.test/api\"}", "want": "{\"command\":\"curl -H \\\"Authorization: [REDACTED:authorization]\\\" https://h.test/api\"}"}
+{"in": "\"{\\\"Authorization\\\": \\\"token 0123456789abcdef0123456789abcdef01234567\\\", \\\"n\\\": 1}\"", "want": "\"{\\\"Authorization\\\": \\\"[REDACTED:authorization]\\\", \\\"n\\\": 1}\""}
+{"in": "\"> Authorization: Basic ZmFrZTpmYWtlcGFzcw==\\r\\nHost: h.test\"", "want": "\"> Authorization: [REDACTED:authorization]\\r\\nHost: h.test\""}
+{"in": "{\"Authorization\": \"Digest username=\\\"fake\\\", response=\\\"fakeresponse\\\"\", \"n\": 1}", "want": "{\"Authorization\": \"[REDACTED:authorization]\", \"n\": 1}"}
+{"in": "fetch(u, {headers: {Authorization: 'Basic ZmFrZTpmYWtlcGFzcw=='}})", "want": "fetch(u, {headers: {Authorization: '[REDACTED:authorization]'}})"}
+{"in": "headers={\"Authorization\": f\"Basic ZmFrZTpmYWtlcGFzcw==\"}, timeout=5", "want": "headers={\"Authorization\": f\"[REDACTED:authorization]\"}, timeout=5"}
+{"in": "{\"Authorization\": \" Basic fakerawvalue\"}", "want": "{\"Authorization\": \" [REDACTED:authorization]\"}"}
+{"in": "  Authorization: Basic ZmFrZTpmYWtlcGFzcw== trailing\nnext", "want": "  Authorization: [REDACTED:authorization]\nnext"}
+{"in": "curl -sf \\\n  -u fake:fakepass \\\n  https://h.test/api", "want": "curl -sf \\\n  -u [REDACTED:curl-user] \\\n  https://h.test/api"}
+{"in": "curl -sf \\\r\n  --max-time 5 \\\r\n  -u \\\r\n  fake:fakepass https://h.test/api", "want": "curl -sf \\\r\n  --max-time 5 \\\r\n  -u \\\r\n  [REDACTED:curl-user] https://h.test/api"}
+{"in": "REDIS_URL=redis://:fakepass@db.test:6379/0", "want": "REDIS_URL=redis://:[REDACTED:url-password]@db.test:6379/0"}
+{"in": "\"{\\\"password\\\": \\\"fakepass\\\", \\\"user\\\": \\\"fake\\\"}\"", "want": "\"{\\\"password\\\": \\\"[REDACTED:assignment]\\\", \\\"user\\\": \\\"fake\\\"}\""}
+{"in": "curl -d \"{\\\"password\\\":\\\"fake pass\\\"}\" https://h.test/api", "want": "curl -d \"{\\\"password\\\":\\\"[REDACTED:assignment]\\\"}\" https://h.test/api"}
+{"in": "{\\\\\\\"client_secret\\\\\\\":\\\\\\\"fakepass\\\\\\\",\\\\\\\"n\\\\\\\":1}", "want": "{\\\\\\\"client_secret\\\\\\\":\\\\\\\"[REDACTED:assignment]\\\\\\\",\\\\\\\"n\\\\\\\":1}"}
+{"in": "{\\\"password\\\": \\\"fakepa", "want": "{\\\"password\\\": \\\"[REDACTED:assignment]"}
+{"in": "The Authorization header carries the credential; Basic and token are schemes.", "want": "The Authorization header carries the credential; Basic and token are schemes."}
+{"in": "Missing Authorization header, see the authorization section: it lists the schemes.", "want": "Missing Authorization header, see the authorization section: it lists the schemes."}
+{"in": "headers = {\"Authorization\": \"\" + value}", "want": "headers = {\"Authorization\": \"\" + value}"}
+{"in": "header := \"Authorization: \" + value", "want": "header := \"Authorization: \" + value"}
+{"in": "curl -H 'Accept: application/json' https://h.test/api", "want": "curl -H 'Accept: application/json' https://h.test/api"}
+{"in": "curl -sf \\\n  -o out \\\n  https://h.test/api", "want": "curl -sf \\\n  -o out \\\n  https://h.test/api"}
+{"in": "curl -sf https://h.test/api\ndate -u +%s", "want": "curl -sf https://h.test/api\ndate -u +%s"}
+{"in": "redis://db.test:6379/0", "want": "redis://db.test:6379/0"}
+{"in": "http://:8080/path", "want": "http://:8080/path"}
+{"in": "\"{\\\"password_hint\\\": \\\"none\\\", \\\"user\\\": \\\"fake\\\"}\"", "want": "\"{\\\"password_hint\\\": \\\"none\\\", \\\"user\\\": \\\"fake\\\"}\""}
