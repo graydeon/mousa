@@ -104,3 +104,13 @@
 {"in": "tool --password --token fakepass", "want": "tool --password --token [REDACTED:assignment]"}
 {"in": "tool --password \\\n  --verbose", "want": "tool --password \\\n  --verbose"}
 {"in": "tool --password - < file", "want": "tool --password - < file"}
+{"in": "{\\\"password\\\":\\\"fake\\\\\\\"pass\\\", \\\"n\\\": \\\"x\\\"}", "want": "{\\\"password\\\":\\\"[REDACTED:assignment]\\\", \\\"n\\\": \\\"x\\\"}"}
+{"in": "{\\\\\\\"password\\\\\\\":\\\\\\\"fake\\\\\\\\\\\\\\\"pass\\\\\\\",\\\\\\\"n\\\\\\\":1}", "want": "{\\\\\\\"password\\\\\\\":\\\\\\\"[REDACTED:assignment]\\\\\\\",\\\\\\\"n\\\\\\\":1}"}
+{"in": "{\"password\": \"fake\\\"pass\", \"n\": \"x\"}", "want": "{\"password\": \"[REDACTED:assignment]\", \"n\": \"x\"}"}
+{"in": "'{\\'password\\': \\'fakepass\\', \\'n\\': 1}'", "want": "'{\\'password\\': \\'[REDACTED:assignment]\\', \\'n\\': 1}'"}
+{"in": "{'password': 'fake\\'pass', 'n': 1}", "want": "{'password': '[REDACTED:assignment]', 'n': 1}"}
+{"in": "password=\"C:\\fake\\\"", "want": "password=\"[REDACTED:assignment]\""}
+{"in": "\"dsn password=fakepass\\\" n=1\"", "want": "\"dsn password=[REDACTED:assignment]\\\" n=1\""}
+{"in": "{\\\"password\\\":\\\"\\\",\\\"user\\\":\\\"fake\\\"}", "want": "{\\\"password\\\":\\\"\\\",\\\"user\\\":\\\"fake\\\"}"}
+{"in": "{\"password\":\"\",\"user\":\"fake\"}", "want": "{\"password\":\"\",\"user\":\"fake\"}"}
+{"in": "{\\\"passwords\\\":\\\"none\\\",\\\"path\\\":\\\"C:\\\\\\\\dir\\\"}", "want": "{\\\"passwords\\\":\\\"none\\\",\\\"path\\\":\\\"C:\\\\\\\\dir\\\"}"}
