@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import fake_secrets
+from common import tool_call_text
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
@@ -303,6 +304,12 @@ class ClaudeCodeAdapterTests(unittest.TestCase):
             for secret in secrets:
                 self.assertNotIn(secret, stdout)
             self.assertIn("[REDACTED:", stdout)
+
+    def test_a_long_private_key_in_a_tool_call_leaves_nothing(self):
+        lines = [f"ab/{n:02}" + "cd/ef+gh" * 7 for n in range(20)]  # made up
+        key = "\n".join(["-----BEGIN PRIVATE KEY-----", *lines, "-----END PRIVATE KEY-----"])
+        text = tool_call_text("Bash", {"command": f"cat > k.pem <<EOF\n{key}\nEOF"})
+        self.assertEqual("Bash: cat > k.pem <<EOF [REDACTED:private-key] EOF", text)
 
     def test_malformed_line_is_reported_and_reading_continues(self):
         with tempfile.TemporaryDirectory() as tmp:

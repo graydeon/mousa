@@ -57,7 +57,8 @@ def tool_call_text(name, tool_input):
             break
     else:
         argument = json.dumps(tool_input, sort_keys=True)
-    return f"{name}: " + " ".join(argument.split())[:500]
+    # Scrub before the cut: half a private key matches no rule.
+    return f"{name}: " + " ".join(scrub(argument)[0].split())[:500]
 
 
 def sent_bytes(line):
