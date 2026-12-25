@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 OPERATORS = "|&;<>()"
-NESTED_COMMANDS = {"agent", "collection", "notes", "trail"}
+NESTED_COMMANDS = {"agent", "collection", "hooks", "notes", "trail"}
 GLOBAL_FLAGS = {"-store", "-endpoint"}
 
 

@@ -1,0 +1,9 @@
+{"gotcha":"frob","error":"internal/ingest/reader.go:41:9: undefined: decodeManifest","command":"go build","fix":"go generate ./internal/ingest","seen":3}
+{"bash":"git pull --ff-only","output":"Already up to date."}
+{"tool":"Read","file":"README.md"}
+{"filler":22}
+{"bash":"go build ./...","error":"internal/ingest/reader.go:57:9: undefined: decodeManifest","rescue":["frob"]}
+{"tool":"Grep","file":"internal"}
+{"bash":"go generate ./internal/ingest"}
+{"bash":"go build ./..."}
+{"filler":18}

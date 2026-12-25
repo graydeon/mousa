@@ -107,7 +107,8 @@ func writeStats(ctx context.Context, store *sqlite.Store, out io.Writer) error {
 	return nil
 }
 
-// readLogCounts calls seen for each well-formed line of one read log.
+// readLogCounts calls seen for each well-formed line of one read log, except
+// the reads that remember makes to find notes to supersede.
 func readLogCounts(name string, seen func(at int64, item string)) error {
 	file, err := os.Open(name)
 	if err != nil {
@@ -117,7 +118,7 @@ func readLogCounts(name string, seen func(at int64, item string)) error {
 	lines := bufio.NewScanner(file)
 	for lines.Scan() {
 		fields := strings.Fields(lines.Text())
-		if len(fields) < 3 {
+		if len(fields) < 3 || len(fields) > 3 && fields[3] == suggestionWhy {
 			continue
 		}
 		if at, err := strconv.ParseInt(fields[0], 10, 64); err == nil {

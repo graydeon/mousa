@@ -56,7 +56,7 @@ func requireDocumentDate(t *testing.T, run testRun, source, query, path string, 
 	t.Helper()
 	raw, _ := run.run(false, "query", "--source", source, query)
 	passage := compactDocument(t, raw)
-	wantDate := time.UnixMicro(usec).Local().Format(time.DateOnly)
+	wantDate := time.UnixMicro(usec).UTC().Format(time.RFC3339)
 	if passage["path"] != path || passage["kind"] != "document" || passage["date"] != wantDate {
 		t.Fatalf("compact document passage = %v, want path %q kind document date %q", passage, path, wantDate)
 	}
@@ -180,7 +180,7 @@ func TestServedDocumentActivationDate(t *testing.T) {
 		t.Fatalf("served compact query failed: %d %s", code, stderr)
 	}
 	passage := compactDocument(t, compact)
-	wantDate := time.UnixMicro(activated).Local().Format(time.DateOnly)
+	wantDate := time.UnixMicro(activated).UTC().Format(time.RFC3339)
 	if passage["path"] != "docs/served" || passage["kind"] != "document" || passage["date"] != wantDate {
 		t.Fatalf("served compact document passage = %v, want path docs/served kind document date %q", passage, wantDate)
 	}
@@ -240,9 +240,10 @@ func TestImportedDocumentDateIsOriginTime(t *testing.T) {
 	run.runInput(record, false, "sync", "--source", "memory")
 	run.runInput(`{"id":"plain","text":"Walruses visit the new harbor."}`+"\n", false, "sync", "--source", "memory")
 	_, out := run.run(false, "query", "--source", "memory", "walruses")
+	_, full := run.run(false, "query", "--full", "--source", "memory", "visit")
 	want := map[string]string{
-		"Walruses remember the old harbor.": time.UnixMicro(1000000000000000).Local().Format(time.DateOnly),
-		"Walruses visit the new harbor.":    time.Now().Local().Format(time.DateOnly),
+		"Walruses remember the old harbor.": time.UnixMicro(1000000000000000).UTC().Format(time.RFC3339),
+		"Walruses visit the new harbor.":    outputTime(documentActivation(t, full)),
 	}
 	passages := out["passages"].([]any)
 	if len(passages) != 2 {

@@ -115,45 +115,71 @@ type queryCandidate struct {
 }
 
 func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequest, allowed []mousa.SourceID, allowedSet map[mousa.SourceID]bool, result *mousa.QueryResult) error {
-	var hits []LexicalCandidate
+	var hits []rankedHit
 	branches := make([][]string, 0, len(req.Texts))
 	frequency := make(map[string]uint64)
-	fused := make(map[mousa.SegmentID]float64)
+	var documents uint64
+	fused := make(map[mousa.SegmentID]int)
+	now := store.now()
 	for _, text := range req.Texts {
 		quoted, err := mousa.PrepareLexicalTerms(text, false)
 		if err != nil {
 			return wrap(CodeInvalidQuery, "prepare lexical query", err)
 		}
-		branchHits, stats, err := searchScopedLexical(ctx, q, quoted, allowed, req.Limit, req.Scope.Collection != "", req.IncludeSuperseded, req.IncludeHidden)
+		found, stats, err := searchScopedLexical(ctx, q, quoted, allowed, candidatePool(req.Limit), req.Scope.Collection != "", req.IncludeSuperseded, req.IncludeHidden)
 		if err != nil {
 			return err
 		}
 		branches = append(branches, quoted)
+		documents = stats.Documents
 		for i, phrase := range quoted {
 			frequency[phrase] = stats.Frequencies[i]
+		}
+		branchHits, err := rankByRecency(ctx, q, now, found)
+		if err != nil {
+			return err
 		}
 		if len(req.Texts) == 1 {
 			hits = branchHits
 			break
 		}
 		for i, hit := range branchHits {
-			if _, found := fused[hit.Segment.ID]; !found {
+			at, found := fused[hit.Segment.ID]
+			if !found {
+				at = len(hits)
+				fused[hit.Segment.ID] = at
 				hits = append(hits, hit)
+				hits[at].score.Final = 0
 			}
-			fused[hit.Segment.ID] += 1 / float64(61+i)
+			hits[at].score.Lexical = max(hits[at].score.Lexical, hit.score.Lexical)
+			hits[at].score.Final += 1 / float64(61+i)
 		}
 	}
 	if len(req.Texts) > 1 {
-		slices.SortFunc(hits, func(a, b LexicalCandidate) int {
-			return cmp.Or(cmp.Compare(fused[b.Segment.ID], fused[a.Segment.ID]), bytes.Compare(a.Segment.ID[:], b.Segment.ID[:]))
+		slices.SortFunc(hits, func(a, b rankedHit) int {
+			return cmp.Or(cmp.Compare(b.score.Final, a.score.Final), bytes.Compare(a.Segment.ID[:], b.Segment.ID[:]))
 		})
-		hits = hits[:min(req.Limit, len(hits))]
 	}
 	result.NoMatch = scopedNoMatch(branches, frequency)
+	var terms []cueTerm
+	for _, quoted := range slices.Concat(branches...) {
+		term := cueTerm{text: quoted[1 : len(quoted)-1], rare: rareTerm(frequency[quoted], documents)}
+		if frequency[quoted] == 0 || mousa.IsStopWord(term.text) || slices.Contains(terms, term) {
+			continue
+		}
+		terms = append(terms, term)
+		if term.rare {
+			result.RareTerms = append(result.RareTerms, term.text)
+		}
+	}
+	orderConflicts(hits, terms)
 	reader := lexicalEvidenceReader{q: q, representations: make(map[mousa.RepresentationID]mousa.Representation), artifacts: make(map[mousa.ArtifactID]mousa.Artifact), observations: make(map[mousa.ObservationID]mousa.Observation), sources: make(map[mousa.SourceID]mousa.Source)}
-	candidates := make(map[mousa.SegmentID]*queryCandidate, len(hits))
-	rows := make([]mousa.Candidate, 0, len(hits))
-	for _, hit := range hits {
+	var groups []int
+	passageCap := req.Budget.Limit / uint64(req.Limit)
+	for i, hit := range hits {
+		if len(result.Passages) == req.Limit || passageCap == 0 {
+			break
+		}
 		row, err := reader.checkProposal(ctx, hit.Segment.ID, allowedSet)
 		if err != nil {
 			return err
@@ -161,19 +187,10 @@ func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequ
 		if row == nil {
 			return integrity("verify query scope", "lexical scope disagrees with canonical ancestry")
 		}
-		row.candidate.Rank = len(rows) + 1
-		candidates[hit.Segment.ID] = row
-		rows = append(rows, row.candidate)
-	}
-	passageCap := req.Budget.Limit / uint64(req.Limit)
-	for _, candidate := range rows {
-		if len(result.Passages) == req.Limit || passageCap == 0 {
-			break
-		}
+		candidate := row.candidate
 		if len(candidate.Rejected) != 0 {
 			continue
 		}
-		row := candidates[candidate.SegmentID]
 		if req.Scope.Collection != "" {
 			location, err := reader.queryPassageLocation(ctx, row)
 			if err != nil {
@@ -186,7 +203,6 @@ func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequ
 		}
 		var effect *mousa.SupersessionEffect
 		if len(candidate.SourceIDs) == 1 {
-			var err error
 			effect, err = noteSupersessionEffect(ctx, q, candidate.SourceIDs[0], candidate.RepresentationID, candidate.SegmentID)
 			if err != nil {
 				return err
@@ -199,7 +215,9 @@ func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequ
 		if err != nil {
 			return err
 		}
-		passage.Rank = candidate.Rank
+		passage.Rank = i + 1
+		score := hit.score
+		passage.Score = &score
 		if effect != nil && passage.Note != nil {
 			passage.Note.SupersededBy = effect.SupersededBy
 		}
@@ -207,7 +225,9 @@ func (store *Store) retrieve(ctx context.Context, q queryer, req mousa.QueryRequ
 			break
 		}
 		result.Passages = append(result.Passages, passage)
+		groups = append(groups, hit.group)
 	}
+	markConflicts(result.Passages, groups)
 	return nil
 }
 

@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/graydeon/mousa/internal/mousa"
@@ -302,7 +301,7 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 				return wrap(CodeInvalidRecord, "remember note", errors.New("superseded note does not exist"))
 			}
 		}
-		note, err := mousa.NewNote(sourceID, author, contentDigest, time.Now().UnixMicro(), nil, targets)
+		note, err := mousa.NewNote(sourceID, author, contentDigest, store.now().UnixMicro(), nil, targets)
 		if err != nil {
 			return wrap(CodeInvalidRecord, "remember note", err)
 		}

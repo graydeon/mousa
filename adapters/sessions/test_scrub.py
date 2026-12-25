@@ -5,9 +5,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import fake_secrets
 from scrub import SHELL_SECRET_RE, scrub
 
 
+# Every secret here is made up. The random-looking ones were typed as samples for
+# the entropy check, which plain words would not trigger; none was ever issued.
 class ScrubTests(unittest.TestCase):
     def assert_redacted(self, text, secret, needle="[REDACTED:"):
         out, count = scrub(text)
@@ -31,7 +34,7 @@ class ScrubTests(unittest.TestCase):
         token = "abc123.def456ghi789jkl"
         out = self.assert_redacted(f"Authorization: Bearer {token}\nnext", token, "[REDACTED:authorization]")
         self.assertIn("Authorization: [REDACTED:authorization]", out)
-        token2 = "zzzaaa999bbb888ccc777"
+        token2 = fake_secrets.BEARER
         out = self.assert_redacted(f"prefix Bearer {token2} suffix", token2, "[REDACTED:bearer-token]")
         self.assertIn("Bearer [REDACTED:bearer-token]", out)
 
@@ -42,25 +45,25 @@ class ScrubTests(unittest.TestCase):
 
     def test_known_token_shapes(self):
         cases = [
-            ("sk-" + "a1B2c3D4e5F6g7H8i9J0", "openai-key"),
-            ("sk-ant-" + "a1B2c3D4e5F6g7H8i9J0", "openai-key"),
-            ("sk-proj-" + "a1B2c3D4e5F6g7H8i9J0", "openai-key"),
-            ("ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2", "github-token"),
-            ("gho_" + "a1B2c3D4e5F6g7H8i9J0k1L2", "github-token"),
-            ("ghs_" + "a1B2c3D4e5F6g7H8i9J0k1L2", "github-token"),
-            ("ghu_" + "a1B2c3D4e5F6g7H8i9J0k1L2", "github-token"),
-            ("github_pat_" + "11ABCDEFG_a1B2c3D4e5F6g7H8i9J0", "github-token"),
-            ("glpat-" + "a1B2c3D4e5F6g7H8", "gitlab-token"),
+            ("sk-" + fake_secrets.BODY, "openai-key"),
+            ("sk-ant-" + fake_secrets.BODY, "openai-key"),
+            ("sk-proj-" + fake_secrets.BODY, "openai-key"),
+            ("ghp_" + fake_secrets.BODY, "github-token"),
+            ("gho_" + fake_secrets.BODY, "github-token"),
+            ("ghs_" + fake_secrets.BODY, "github-token"),
+            ("ghu_" + fake_secrets.BODY, "github-token"),
+            ("github_pat_" + fake_secrets.BODY, "github-token"),
+            ("glpat-" + fake_secrets.BODY, "gitlab-token"),
             ("xoxb-" + "123456789012-abcdefabcdef", "slack-token"),
-            ("AKIA" + "ABCDEFGHIJKLMNOP", "aws-access-key"),
-            ("ASIA" + "ABCDEFGHIJKLMNOP", "aws-access-key"),
-            ("AIza" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N", "google-api-key"),
-            ("hf_" + "a1B2c3D4e5F6g7H8i9J0k1L2", "huggingface-token"),
-            ("gsk_" + "a1B2c3D4e5F6g7H8i9J0k1L2", "groq-api-key"),
-            ("tskey-" + "abcdef1234567890abcd", "tailscale-key"),
-            ("npm_" + "a1B2c3D4e5F6g7H8i9J0k1L2", "npm-token"),
-            ("sk_live_" + "a1B2c3D4e5F6g7H8i9J0", "stripe-key"),
-            ("rk_live_" + "a1B2c3D4e5F6g7H8i9J0", "stripe-key"),
+            ("AKIA" + "FAKETESTNOTAKEY0", "aws-access-key"),
+            ("ASIA" + "FAKETESTNOTAKEY0", "aws-access-key"),
+            ("AIza" + fake_secrets.BODY, "google-api-key"),
+            ("hf_" + fake_secrets.BODY, "huggingface-token"),
+            ("gsk_" + fake_secrets.BODY, "groq-api-key"),
+            ("tskey-" + fake_secrets.BODY, "tailscale-key"),
+            ("npm_" + fake_secrets.BODY, "npm-token"),
+            ("sk_live_" + fake_secrets.BODY, "stripe-key"),
+            ("rk_live_" + fake_secrets.BODY, "stripe-key"),
         ]
         for token, kind in cases:
             with self.subTest(kind=kind):
@@ -91,18 +94,18 @@ class ScrubTests(unittest.TestCase):
         self.assert_kept("PATH=/usr/bin")
 
     def test_slack_webhook(self):
-        url = "https://hooks.slack.com/services/T01234567/B01234567/abcdefghijklmnop"
+        url = "https://hooks.slack" + ".com/services/TFAKE0000/BFAKE0000/faketesttokennotakey"
         self.assert_redacted(f"hook {url}", url, "[REDACTED:slack-webhook]")
 
     def test_assignment_forms(self):
         cases = [
-            ("API_KEY=abc123secretvalue", "abc123secretvalue", "API_KEY="),
-            ("export access-key = abc123secretvalue", "abc123secretvalue", "access-key ="),
-            ('{"client_secret": "abc123secretvalue"}', "abc123secretvalue", '"client_secret": "'),
-            ("password: abc123secretvalue", "abc123secretvalue", "password:"),
-            ("cmd --password abc123secretvalue", "abc123secretvalue", "--password "),
-            ("cmd --token=abc123secretvalue", "abc123secretvalue", "--token="),
-            ("passwd='abc123secretvalue'", "abc123secretvalue", "passwd='"),
+            ("API_KEY=fakepasswordnotreal", "fakepasswordnotreal", "API_KEY="),
+            ("export access-key = fakepasswordnotreal", "fakepasswordnotreal", "access-key ="),
+            ('{"client_secret": "fakepasswordnotreal"}', "fakepasswordnotreal", '"client_secret": "'),
+            ("password: fakepasswordnotreal", "fakepasswordnotreal", "password:"),
+            ("cmd --password fakepasswordnotreal", "fakepasswordnotreal", "--password "),
+            ("cmd --token=fakepasswordnotreal", "fakepasswordnotreal", "--token="),
+            ("passwd='fakepasswordnotreal'", "fakepasswordnotreal", "passwd='"),
         ]
         for text, secret, prefix in cases:
             with self.subTest(text=text):
@@ -110,7 +113,7 @@ class ScrubTests(unittest.TestCase):
                 self.assertIn(prefix, out)
 
     def test_url_userinfo_password_only(self):
-        out = self.assert_redacted("https://user:abc123secret@example.test/path", "abc123secret", "[REDACTED:url-password]")
+        out = self.assert_redacted("https://user:fakepassword@example.test/path", "fakepassword", "[REDACTED:url-password]")
         self.assertIn("https://user:[REDACTED:url-password]@example.test/path", out)
 
     def test_url_password_containing_at(self):
@@ -122,7 +125,7 @@ class ScrubTests(unittest.TestCase):
     def test_scrub_is_idempotent(self):
         cases = [
             "password=hunter2hunter2",
-            "export API_KEY=sk-" + "a1B2c3D4e5F6g7H8i9J0",
+            "export API_KEY=sk-" + fake_secrets.BODY,
             "pwd: abc]",
             "api_key: 'abc'",
             "https://user:p@ss@example.test/x",
@@ -153,9 +156,9 @@ class ScrubTests(unittest.TestCase):
                 self.assert_kept(text)
 
     def test_curl_user_and_token_id(self):
-        out = self.assert_redacted("curl -sS -u user:abc123secretvalue https://example.test", "user:abc123secretvalue", "[REDACTED:curl-user]")
+        out = self.assert_redacted("curl -sS -u user:fakepasswordnotreal https://example.test", "user:fakepasswordnotreal", "[REDACTED:curl-user]")
         self.assertIn("curl -sS -u [REDACTED:curl-user]", out)
-        out = self.assert_redacted("token_id: abc123secretvalue", "abc123secretvalue", "[REDACTED:assignment]")
+        out = self.assert_redacted("token_id: fakepasswordnotreal", "fakepasswordnotreal", "[REDACTED:assignment]")
         self.assertIn("token_id:", out)
 
     def test_curl_and_token_id_prose_are_kept(self):
@@ -169,8 +172,8 @@ class ScrubTests(unittest.TestCase):
             "https://user:urlsecret@example.test/path",
             "curl -sS\t-u user:pass https://example.test",
             "lowerpass=abcdefgh12345678",
-            "ASIAABCDEFGHIJKLMNOP",
-            "ghu_a1B2c3D4e5F6g7H8i9J0k1L2",
+            "ASIA" + "FAKETESTNOTAKEY0",
+            "ghu_" + fake_secrets.BODY,
             "ordinary prose without secrets",
         ))
         expected = "\n".join((
@@ -188,7 +191,7 @@ class ScrubTests(unittest.TestCase):
         self.assertEqual(6, count)
 
     def test_filter_cli(self):
-        secret = "sk-" + "z9Y8x7W6v5U4t3S2r1Q0"
+        secret = "sk-" + fake_secrets.BODY
         proc = subprocess.run(
             [sys.executable, "-I", str(Path(__file__).with_name("scrub.py"))],
             input=f"before {secret} after\n",

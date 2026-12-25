@@ -54,6 +54,8 @@ type QueryResult struct {
 	Passages   []Passage    `json:"passages"`
 	Access     SourceAccess `json:"access,omitempty"`
 	NotGranted int          `json:"not_granted,omitzero"`
+	// RareTerms are the query terms that few segments in scope contain.
+	RareTerms []string `json:"rare_terms,omitempty"`
 }
 
 func (request QueryRequest) Validate() error {
@@ -108,6 +110,23 @@ type Passage struct {
 	Text                 string           `json:"text"`
 	Path                 string           `json:"path"`
 	Note                 *NoteEvidence    `json:"note,omitempty"`
+	// Score is nil in a reply from a store older than v0.2.
+	Score *PassageScore `json:"score,omitempty"`
+	// Conflicts lists the other notes in this result that answer the same
+	// cue and that neither supersede this note nor are superseded by it.
+	Conflicts []SHA256 `json:"conflicts,omitempty"`
+}
+
+// PassageScore explains one passage's place; a higher Final is better.
+// Lexical is the BM25 weight, the best one when a query has several texts.
+// Recency is the note age factor, 1 for documents and imported notes. Final is
+// Lexical times Recency for one text and the reciprocal-rank sum over the
+// per-text orders for several. Notes in a conflict group exchange their Final
+// values so that the newest note holds the highest.
+type PassageScore struct {
+	Lexical float64 `json:"lexical"`
+	Recency float64 `json:"recency"`
+	Final   float64 `json:"final"`
 }
 
 type GrantCoverage []string
@@ -286,6 +305,9 @@ func init() {
 		stopWordsV1[w] = true
 	}
 }
+
+// IsStopWord reports a lowercase term that says nothing about a topic.
+func IsStopWord(term string) bool { return stopWordsV1[term] }
 
 // AllTermsSlots returns the term slot of each distinct informative term when
 // AllTermsFirstV1 applies, otherwise nil.

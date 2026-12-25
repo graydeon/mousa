@@ -1,6 +1,6 @@
 # Streams
 
-`collect.py` pulls logs and data from anywhere a shell command can reach and keeps them as plain day files for searching with ripgrep. One config line per stream, one command for all of them, Python standard library only.
+`collect.py` pulls logs and data from anywhere a shell command can reach and keeps them as plain day files for searching with ripgrep. One config line per stream, one command for all of them, Python 3.11 or later, standard library only.
 
 ## Config
 

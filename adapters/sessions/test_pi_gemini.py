@@ -6,11 +6,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import fake_secrets
 from test_devin_grok import parse_reader, run_reader, run_writer, write_json, write_jsonl, writer_summary
 
 HERE = Path(__file__).resolve().parent
 WRITER = HERE / "session_files.py"
-SECRET = "abc123secretvalue"
+SECRET = fake_secrets.PASSWORD
 FIELDS = {"text", "path", "time", "author", "origin_system", "origin_id"}
 USER_TEXT = f"password={SECRET} and the lighthouse"
 

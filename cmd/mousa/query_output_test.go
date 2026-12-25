@@ -19,7 +19,7 @@ func noteFixtureDate(t *testing.T, note map[string]any) string {
 	if !ok || usec <= 0 {
 		t.Fatalf("note fixture has no positive created_at_usec: %v", note)
 	}
-	return time.UnixMicro(int64(usec)).Local().Format(time.DateOnly)
+	return time.UnixMicro(int64(usec)).UTC().Format(time.RFC3339)
 }
 
 func requireNoTrail(t *testing.T, report map[string]any) {
@@ -73,7 +73,7 @@ func TestCompactQueryLocal(t *testing.T) {
 	requireCompactNote(t, report, notesID, "notes/cedar", updatedDate, updatedID, "Cedar note updated.", false)
 
 	_, documentFull := run.run(false, "query", "--full", root, "replacement")
-	documentDate := time.UnixMicro(documentActivation(t, documentFull)).Local().Format(time.DateOnly)
+	documentDate := time.UnixMicro(documentActivation(t, documentFull)).UTC().Format(time.RFC3339)
 	_, report = run.run(false, "query", root, "replacement")
 	requireNoTrail(t, report)
 	passages := hits(report)
@@ -228,7 +228,7 @@ func TestCompactAndFullQueryEndpoint(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("endpoint compact query failed: %d %s", code, stderr)
 	}
-	want := `{"passages":[{"item":"cedar-note","source_id":"` + endpointFixtureID("3") + `","path":"notes/cedar","date":"2023-11-14","kind":"note","author":"writer","note":"` + endpointFixtureID("a") + `","text":"Cedar <&> note text.","superseded":true}]}` + "\n"
+	want := `{"passages":[{"item":"cedar-note","source_id":"` + endpointFixtureID("3") + `","path":"notes/cedar","date":"2023-11-15T00:00:00Z","kind":"note","author":"writer","note":"` + endpointFixtureID("a") + `","text":"Cedar <&> note text.","superseded":true}]}` + "\n"
 	if compact != want {
 		t.Fatalf("endpoint compact query mismatch:\n got: %q\nwant: %q", compact, want)
 	}
@@ -239,13 +239,14 @@ func TestQueryPlain(t *testing.T) {
 	run, _ := setup(t)
 	run.runInput(`{"id":"plan","path":"work/plan","text":"Walruses plan the harbor.\n"}`+"\n", false, "sync", "--source", "docs")
 	_, note := run.run(false, "remember", "--source", "notes", "--path", "work/note", "Walruses keep notes.")
-	day := time.Now().Local().Format(time.DateOnly)
+	_, full := run.run(false, "query", "--full", "--source", "docs", "walruses")
+	at := outputTime(documentActivation(t, full))
 	_, out, _ := run.runExit("query", "--plain", "--source", "docs", "walruses")
-	if want := "== " + day + " document work/plan plan\nWalruses plan the harbor.\n\n"; out != want {
+	if want := "== " + at + " document work/plan plan\nWalruses plan the harbor.\n\n"; out != want {
 		t.Fatalf("plain document:\n%q\nwant\n%q", out, want)
 	}
 	_, out, _ = run.runExit("query", "--source", "notes", "walruses", "--plain")
-	if want := "== " + day + " note work/note " + note["id"].(string) + "\nWalruses keep notes.\n\n"; out != want {
+	if want := "== " + noteFixtureDate(t, note) + " note work/note " + note["id"].(string) + "\nWalruses keep notes.\n\n"; out != want {
 		t.Fatalf("plain note:\n%q\nwant\n%q", out, want)
 	}
 	run.run(true, "query", "--plain", "--full", "--source", "docs", "walruses")
@@ -259,13 +260,16 @@ func TestQueryPlainEscapesItemFields(t *testing.T) {
 		`{"id":"sea lion","text":"Sea lions share the rock."}`,
 		`{"id":"a\nb","text":"Otters cross a newline id."}`,
 	}, "\n")+"\n", false, "sync", "--source", "docs")
-	day := time.Now().Local().Format(time.DateOnly)
+	headerTime := func(query string) string {
+		_, full := run.run(false, "query", "--full", "--source", "docs", query)
+		return outputTime(documentActivation(t, full))
+	}
 	_, out, _ := run.runExit("query", "--plain", "--source", "docs", "lions")
-	if want := "== " + day + " document sea%20lion sea%20lion\nSea lions share the rock.\n\n"; out != want {
+	if want := "== " + headerTime("lions") + " document sea%20lion sea%20lion\nSea lions share the rock.\n\n"; out != want {
 		t.Fatalf("plain space:\n%q\nwant\n%q", out, want)
 	}
 	_, out, _ = run.runExit("query", "--plain", "--source", "docs", "otters")
-	if want := "== " + day + " document a%0Ab a%0Ab\nOtters cross a newline id.\n\n"; out != want {
+	if want := "== " + headerTime("otters") + " document a%0Ab a%0Ab\nOtters cross a newline id.\n\n"; out != want {
 		t.Fatalf("plain newline:\n%q\nwant\n%q", out, want)
 	}
 }

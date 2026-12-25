@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	modernsqlite "modernc.org/sqlite"
 )
@@ -30,6 +31,16 @@ type Store struct {
 	// Scoped copies of Store let item writers join the owning transaction.
 	writeConn *sql.Conn
 	noteWrite bool
+	// clock is nil outside tests.
+	clock func() time.Time
+}
+
+// now dates new notes and measures the age of stored ones.
+func (store *Store) now() time.Time {
+	if store.clock != nil {
+		return store.clock()
+	}
+	return time.Now()
 }
 
 // Open opens or creates a writable canonical record store.
@@ -103,6 +114,9 @@ func connect(ctx context.Context, absolute string, readOnly bool) (*sql.DB, erro
 	if readOnly {
 		extra.Set("mode", "ro")
 		extra.Set("_query_only", "1")
+		// One command reads through this connection and exits. Mapping the
+		// file saves it a copy and an allocation per page.
+		extra["_pragma"] = []string{"trusted_schema(0)", "mmap_size(268435456)"}
 	}
 	return openPool(ctx, absolute, extra, 1)
 }

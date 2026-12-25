@@ -30,6 +30,8 @@ const (
 )
 
 type clientConfig struct {
+	// Store is a local store file, used when no endpoint is configured.
+	Store        string   `json:"store,omitzero"`
 	Endpoint     string   `json:"endpoint,omitzero"`
 	TokenFile    string   `json:"token_file,omitzero"`
 	TokenCommand []string `json:"token_command,omitzero"`
@@ -52,6 +54,9 @@ func loadClientConfig() (clientConfig, error) {
 	if err != nil {
 		if !named && errors.Is(err, fs.ErrNotExist) {
 			return config, nil
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return config, fmt.Errorf("cannot open client configuration: %w", fs.ErrNotExist)
 		}
 		return config, errors.New("cannot open client configuration")
 	}

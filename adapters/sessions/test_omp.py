@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import fake_secrets
+
 
 SESSION = "agent/sessions/-Toy-Project/Session-A.jsonl"
 
@@ -192,9 +194,9 @@ class OmpAdapterTests(unittest.TestCase):
         self.assertEqual(counts["files"], 2)
 
     def test_synthetic_credentials_never_reach_stdout(self):
-        anthropic = "sk-ant-a1B2c3D4e5F6g7H8i9J0"
-        github = "ghp_a1B2c3D4e5F6g7H8i9J0k1L2"
-        password = "abc123secretvalue"
+        anthropic = fake_secrets.ANTHROPIC
+        github = fake_secrets.GITHUB
+        password = fake_secrets.PASSWORD
         prose = f"Use {anthropic} and {github} with password={password}."
         command = f"echo {anthropic} {github} password={password}"
         self.write(

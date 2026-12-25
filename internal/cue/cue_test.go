@@ -1,0 +1,147 @@
+package cue
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func bash(command, response string) Event {
+	input, _ := json.Marshal(map[string]string{"command": command})
+	return Event{Name: PostToolUse, SessionID: "s", CWD: "/w/app", ToolName: "Bash", ToolInput: input, ToolResponse: json.RawMessage(response)}
+}
+
+func TestPrimaryCommand(t *testing.T) {
+	for command, want := range map[string]string{
+		"go test ./...": "go test",
+		"cd /w/app && CGO_ENABLED=0 timeout -k 5 60 go test ./... 2>&1 | tail -5": "go test",
+		"sudo -u svc systemctl restart tidewatch":                                 "systemctl restart",
+		"FOO='a b' env BAR=1 npm run build":                                       "npm run build",
+		"git -C /w/app status":                                                    "git status",
+		"python3 -m pytest -q":                                                    "python3 pytest",
+		"/usr/bin/ls -la; rm x":                                                   "ls",
+		"for f in a b; do convert $f out; done":                                   "convert",
+		"until curl -sf http://192.0.2.7; do sleep 1; done":                       "curl",
+		"[ -f x ] && make":                                                        "make",
+		"cd /w":                                                                   "",
+		"":                                                                        "",
+		"grep 'unterminated":                                                      "grep",
+		"echo 'a; b' | grep a":                                                    "grep",
+		"docker compose up -d":                                                    "docker compose up",
+		"go run ./cmd/app --port 1":                                               "go run",
+		"make CC=gcc":                                                             "make",
+	} {
+		if got := PrimaryCommand(command); got != want {
+			t.Errorf("PrimaryCommand(%q) = %q, want %q", command, got, want)
+		}
+	}
+}
+
+func TestExtractEntities(t *testing.T) {
+	for _, test := range []struct {
+		command      string
+		hosts, units []string
+	}{
+		{"ssh -p 22 admin@db1.example.internal 'sudo systemctl restart tidewatch'", []string{"db1.example.internal"}, []string{"tidewatch.service"}},
+		{"journalctl -u tidewatch.timer -n 50", nil, []string{"tidewatch.timer"}},
+		{"curl -s http://192.0.2.7:8080/health", []string{"192.0.2.7"}, nil},
+		{"scp a.txt web.example.internal:/srv/", []string{"web.example.internal"}, nil},
+		{"curl http://localhost:80 https://github.com/x/y", nil, nil},
+		{"go build ./...", nil, nil},
+	} {
+		c := Extract(bash(test.command, `{"stdout":""}`))
+		if !reflect.DeepEqual(c.Hosts, test.hosts) || !reflect.DeepEqual(c.Units, test.units) {
+			t.Errorf("%q gave hosts %q units %q", test.command, c.Hosts, c.Units)
+		}
+	}
+}
+
+func TestExtractOutcome(t *testing.T) {
+	failed := bash("go build", "")
+	failed.Name, failed.Error = PostToolUseFailure, "Exit code 1\nmain.go:4:2: undefined: frob"
+	interrupted := failed
+	interrupted.IsInterrupt = true
+	edit := Event{Name: PostToolUse, CWD: "/w/app", ToolName: "Edit", ToolInput: json.RawMessage(`{"file_path":"a/b.go"}`)}
+	const signature = "main.go:<n>: undefined: frob"
+	for name, test := range map[string]struct {
+		event     Event
+		signature string
+		touched   []string
+		edited    string
+		passed    bool
+	}{
+		"failure event":    {event: failed, signature: signature},
+		"interrupt":        {event: interrupted},
+		"string response":  {event: bash("go build", `"Exit code 2\nmain.go:9: undefined: frob"`), signature: signature},
+		"exit code zero":   {event: bash("go build", `"Exit code 0\nerror: x"`)},
+		"stderr noise":     {event: bash("go build", `{"stdout":"","stderr":"error: ignored"}`)},
+		"passing test":     {event: bash("go test ./...", `{"stdout":"ok"}`), passed: true},
+		"hidden test fail": {event: bash("go test ./... | tail", `{"stdout":"FAIL app"}`)},
+		"edit":             {event: edit, touched: []string{"/w/app/a/b.go"}, edited: "/w/app/a/b.go"},
+		"cat":              {event: bash("cat docs/x.md", `{"stdout":""}`), touched: []string{"/w/app/docs/x.md"}},
+		"odd input":        {event: Event{Name: PostToolUse, ToolName: "Edit", ToolInput: json.RawMessage(`[1]`)}},
+	} {
+		c := Extract(test.event)
+		if c.Signature != test.signature || !reflect.DeepEqual(c.Touched, test.touched) || c.Edited != test.edited || c.Passed != test.passed {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+}
+
+func TestDecodeTrimsLongStrings(t *testing.T) {
+	// Every offset puts the cuts at another place of the escapes.
+	for offset := range 24 {
+		text := strings.Repeat("x", offset) + strings.Repeat("a\"\\\\\u2028\né", 3*keptString/8)
+		payload, err := json.Marshal(map[string]any{"session_id": "s", "error": text, "tool_input": map[string]string{"command": "ls"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, err := Decode(strings.NewReader(string(payload)))
+		if err != nil || event.SessionID != "s" || string(event.ToolInput) != `{"command":"ls"}` {
+			t.Fatalf("offset %d: %+v, %v", offset, event.SessionID, err)
+		}
+		if len(event.Error) >= len(text) || event.Error[:signatureWindow] != text[:signatureWindow] || !strings.HasSuffix(event.Error, text[len(text)-signatureWindow:]) {
+			t.Fatalf("offset %d: kept %d of %d bytes and lost an end", offset, len(event.Error), len(text))
+		}
+	}
+}
+
+func TestDecodeRejects(t *testing.T) {
+	for _, payload := range []string{"", "{", "[]", `{"error":"` + strings.Repeat("x", 3*keptString)} {
+		if _, err := Decode(strings.NewReader(payload)); err == nil {
+			t.Errorf("decoded %.20q", payload)
+		}
+	}
+	reader := strings.NewReader(strings.Repeat(" ", MaxPayloadBytes+100))
+	if _, err := Decode(reader); err == nil {
+		t.Error("decoded an oversized payload")
+	}
+	if rest, _ := io.Copy(io.Discard, reader); rest != 0 {
+		t.Errorf("left %d bytes for a broken pipe", rest)
+	}
+}
+
+func TestTermsAndRepoRoot(t *testing.T) {
+	got := Terms(`Error: open /srv/app/x.toml: no such file, "db1.example.internal" 10.1.2.3 404 <n> frob FROB`)
+	if want := []string{"/srv/app/x.toml", "db1.example.internal", "10.1.2.3", "frob"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Terms = %q", got)
+	}
+	if set := TokenSet("see worker.service."); !set["worker"] || !set["worker.service"] {
+		t.Errorf("TokenSet = %v", set)
+	}
+	root := t.TempDir()
+	deep := filepath.Join(root, "a", "b")
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := RepoRoot(deep); got != root {
+		t.Errorf("RepoRoot = %q, want %q", got, root)
+	}
+}

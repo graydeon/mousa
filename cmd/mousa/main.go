@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -42,12 +43,28 @@ func main() {
 		usage()
 	}
 	command, rest := args[0], args[1:]
+	var memoryFlags []string
+	if *storePath != "" {
+		absolute, err := filepath.Abs(*storePath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mousa: %v\n", err)
+			os.Exit(1)
+		}
+		memoryFlags = []string{"-store", absolute}
+	} else if *endpoint != "" {
+		memoryFlags = []string{"-endpoint", *endpoint}
+	}
+	// The hook never fails its caller, so it resolves its own configuration.
+	if command == "hook" {
+		hookCommand(ctx, *storePath, *endpoint, rest)
+		return
+	}
 	// With neither flag the client configuration names the served store, so
 	// an agent runs plain `mousa query`. An explicit -store never reads it.
 	var config clientConfig
 	if *storePath == "" && command != "agent" && command != "verify" && command != "version" {
 		var configErr error
-		if config, configErr = loadClientConfig(); configErr != nil {
+		if config, configErr = loadClientConfig(); configErr != nil && !(command == "init" && errors.Is(configErr, fs.ErrNotExist)) {
 			fmt.Fprintf(os.Stderr, "mousa: %v\n", configErr)
 			os.Exit(1)
 		}
@@ -55,6 +72,9 @@ func main() {
 			*endpoint = cmp.Or(os.Getenv("MOUSA_ENDPOINT"), config.Endpoint)
 		}
 		if *endpoint == "" {
+			*storePath = config.Store
+		}
+		if *endpoint == "" && *storePath == "" && !setupCommand(command) {
 			usage()
 		}
 	}
@@ -71,7 +91,8 @@ func main() {
 		case "verify":
 			fmt.Fprintln(os.Stderr, "mousa: verify runs locally with -store")
 			os.Exit(2)
-		case "query", "remember", "sync", "move", "hide", "stats", "changes":
+		case "hooks":
+		case "query", "remember", "sync", "move", "hide", "stats", "changes", "init", "doctor":
 			var clientErr error
 			client, clientErr = newNativeClient(*endpoint, config)
 			if clientErr != nil {
@@ -115,6 +136,12 @@ func main() {
 		err = hideCommand(ctx, *storePath, client, rest)
 	case "serve":
 		err = serveCommand(ctx, *storePath, rest)
+	case "init":
+		err = initCommand(ctx, *storePath, client, memoryFlags, rest)
+	case "doctor":
+		err = doctorCommand(ctx, *storePath, client, rest)
+	case "hooks":
+		err = hooksCommand(*endpoint, memoryFlags, rest)
 	case "version":
 		err = versionCommand(rest)
 	case "agent":
@@ -132,6 +159,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "mousa: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// setupCommand reports the commands that run before any store is configured.
+func setupCommand(command string) bool {
+	return command == "init" || command == "doctor" || command == "hooks"
 }
 
 func usage() {
@@ -159,6 +191,13 @@ commands:
   status --source <id>        report a JSONL-synced source's ingest state (JSON)
   verify [--log]
                             verify the store or append-only log locally, without an endpoint (JSON)
+  init [--claude-dir DIR] [--max-sessions N] [--no-hooks]
+                            mine Claude Code transcripts for recurring fixes,
+                            store them as notes and install the hooks
+  doctor [--claude-dir DIR]
+                            check binary, store, hooks and hook latency
+  hooks install|uninstall [--claude-dir DIR]
+                            add or remove the Claude Code hooks in settings.json
   migrate                     upgrade a schema-11 or schema-12 store in place (offline)
   version                   print this binary's source commit (JSON)
   move <dir> | --source <id> --note ID|--item ID|--prefix P --to DEST
@@ -170,7 +209,9 @@ commands:
                             argument is given; --from ITEM_ID cites an item,
                             repeatable; --path places a new note
                             (default unsorted); --supersedes NOTE_ID marks a
-                            replaced note, repeatable
+                            replaced note, repeatable; without it, similar
+                            active notes are listed on stderr unless --quiet
+                            or --no-suggest
   notes export --source <id>
                             export the source's notes exactly, one JSONL record each
   notes import --source <id>
@@ -188,6 +229,10 @@ commands:
                             query, remember, sync --source and sync <dir> also
                             run against a served store named by -endpoint,
                             MOUSA_ENDPOINT or the client configuration
+  hook --event PostToolUse|PostToolUseFailure|SessionStartCompact
+                            read one Claude Code hook event from stdin and print
+                            a memory note only when it matches; else silent, exit 0;
+                            --timeout 50ms, --collection recall, --budget-bytes 400
   agent add NAME --config FILE [--token-file PATH]
                             create a credential for the shared store
 
@@ -203,7 +248,9 @@ client configuration ($MOUSA_CONFIG, else <user config dir>/mousa/client.json):
 query options (before positional arguments):
   default                    one-line JSON with passages
   --full                     show passage metadata
-  --plain                    passages as text: "== date kind path id", text, blank line; path and id escape spaces
+  --plain                    passages as text: "== time kind path id", text, blank line; time is RFC3339 UTC;
+                            path and id escape spaces; a "conflicts: ID..." line before the text names other
+                            active notes on the same topic
   --budget-bytes <positive>  UTF-8 text budget, divided by --limit per passage; default 8192, not model tokens
   --limit <1-200>            maximum passages; default 10, range 1 to 200
   --mode lexical             query mode; only lexical is available

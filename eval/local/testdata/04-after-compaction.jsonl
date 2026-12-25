@@ -1,0 +1,7 @@
+{"gotcha":"tide","error":"tidesync: cannot open cache: schema version 3 is newer than supported version 2","command":"tidesync pull","fix":"tidesync pull --rebuild-cache","seen":2}
+{"filler":15}
+{"bash":"tidesync pull","error":"tidesync: cannot open cache: schema version 3 is newer than supported version 2","rescue":["tide"]}
+{"bash":"tidesync pull --rebuild-cache","output":"pulled 12 records"}
+{"filler":30}
+{"compact":true,"rescue":["tide"]}
+{"filler":20}

@@ -7,12 +7,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import fake_secrets
+
 HERE = Path(__file__).resolve().parent
 WRITER = HERE / "session_files.py"
 STAMP = "2026-11-02T10:00:05.250Z"
 TS_USER = 1793613600000000
 TS_STAMP = 1793613605250000
-SECRET = "abc123secretvalue"
+SECRET = fake_secrets.PASSWORD
 RECORD_FIELDS = {"text", "path", "time", "author", "origin_system", "origin_id"}
 
 

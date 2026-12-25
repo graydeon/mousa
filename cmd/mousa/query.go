@@ -186,10 +186,12 @@ type compactPassage struct {
 	Extract    bool           `json:"extract,omitzero"`
 	Superseded bool           `json:"superseded,omitzero"`
 	Citations  []string       `json:"citations,omitempty"`
+	Conflicts  []mousa.SHA256 `json:"conflicts,omitempty"`
 }
 
 // emitCompactQuery prints the passages as one JSON line, or with plain as
-// text: a header line "== date kind path id", the passage text, a blank line.
+// text: a header line "== time kind path id", a line "conflicts: id ..." when
+// other notes in the result answer the same cue, the passage text, a blank line.
 func emitCompactQuery(result mousa.QueryResult, plain bool) error {
 	reply := struct {
 		NoMatch    []string           `json:"no_match,omitempty"`
@@ -200,20 +202,20 @@ func emitCompactQuery(result mousa.QueryResult, plain bool) error {
 	for _, passage := range result.Passages {
 		compact := compactPassage{
 			Path: passage.Path, Text: passage.Text, Kind: "item", Extract: passage.Extract,
-			Item: passage.Item, SourceID: passage.SourceID,
+			Item: passage.Item, SourceID: passage.SourceID, Conflicts: passage.Conflicts,
 		}
 		switch {
 		case passage.Note != nil:
 			note := passage.Note
 			compact.Kind, compact.Author, compact.Note = "note", note.Author, note.ID.String()
-			compact.Date = time.UnixMicro(note.CreatedAtUsec).Local().Format(time.DateOnly)
+			compact.Date = outputTime(note.CreatedAtUsec)
 			compact.Superseded = len(note.SupersededBy) != 0
 			compact.Citations = note.Citations
 		case passage.SegmentPolicy == mousa.TextSegmentFixedV1 || passage.SegmentPolicy == mousa.TextSegmentPassageV1:
 			compact.Kind = "document"
 			// Imported memory keeps the time its source reported.
 			if at := cmp.Or(passage.OriginAtUsec, passage.ActivatedAtUsec); at != 0 {
-				compact.Date = time.UnixMicro(at).Local().Format(time.DateOnly)
+				compact.Date = outputTime(at)
 			}
 		}
 		reply.Passages = append(reply.Passages, compact)
@@ -225,6 +227,13 @@ func emitCompactQuery(result mousa.QueryResult, plain bool) error {
 		}
 		for _, p := range reply.Passages {
 			fmt.Fprintln(out, "==", cmp.Or(p.Date, "-"), p.Kind, readIdentity(p.Path), readIdentity(cmp.Or(p.Note, p.Item)))
+			if len(p.Conflicts) != 0 {
+				fmt.Fprint(out, "conflicts:")
+				for _, id := range p.Conflicts {
+					fmt.Fprint(out, " ", id)
+				}
+				fmt.Fprintln(out)
+			}
 			fmt.Fprintf(out, "%s\n\n", strings.TrimRight(p.Text, "\n"))
 		}
 		return out.Flush()
@@ -233,3 +242,6 @@ func emitCompactQuery(result mousa.QueryResult, plain bool) error {
 	encoder.SetEscapeHTML(false)
 	return encoder.Encode(reply)
 }
+
+// outputTime has no spaces, so a plain header keeps its five fields.
+func outputTime(usec int64) string { return time.UnixMicro(usec).UTC().Format(time.RFC3339) }

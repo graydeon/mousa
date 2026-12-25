@@ -1,0 +1,5 @@
+{"note":"tide-old","path":"ops/tidewatch","text":"tidewatch restart: restart the tidewatch service with the legacy harbour profile before the nightly sync."}
+{"note":"tide-new","path":"runbooks/charting","text":"tidewatch restart: restart the tidewatch service with the coastal harbour profile; the legacy profile was removed."}
+{"filler":20}
+{"bash":"systemctl restart tidewatch.service","output":"","rescue":["tide-new","tide-old"]}
+{"filler":24}

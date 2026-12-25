@@ -8,6 +8,8 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
+import fake_secrets
+
 
 def row(id, session, role, text, timestamp=1.25, display_kind=None, tool_calls=None):
     return (id, session, role, text, timestamp, display_kind, tool_calls)
@@ -318,9 +320,9 @@ class HermesAdapterTests(unittest.TestCase):
         self.assertEqual((db.read_bytes(), db.stat().st_mtime_ns), before)
 
     def test_synthetic_credentials_never_reach_stdout(self):
-        anthropic = "sk-ant-a1B2c3D4e5F6g7H8i9J0"
-        github = "ghp_a1B2c3D4e5F6g7H8i9J0k1L2"
-        password = "abc123secretvalue"
+        anthropic = fake_secrets.ANTHROPIC
+        github = fake_secrets.GITHUB
+        password = fake_secrets.PASSWORD
         self.write_db(
             [("Main", "cli", "model-a")],
             [

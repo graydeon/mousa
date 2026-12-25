@@ -1,0 +1,23 @@
+{"note":"proxy","path":"notes/proxy","text":"The staging proxy drops idle connections after 60 seconds; keep alive must be set in the client."}
+{"note":"fonts","path":"notes/render","text":"The render package needs the bundled fonts, or golden images differ between machines."}
+{"note":"billing","path":"notes/billing","text":"Billing totals are kept in integer cents. Never convert them to float."}
+{"filler":30}
+{"bash":"curl -s http://127.0.0.1:8080/healthz","output":"ok"}
+{"bash":"go test ./internal/render","error":"--- FAIL: TestLayout (0.02s)\n    layout_test.go:31: got 3 columns, want 4\nFAIL"}
+{"tool":"Edit","file":"internal/render/layout.go"}
+{"bash":"go test ./internal/render","output":"ok"}
+{"filler":30}
+{"bash":"ssh build01.example.com uptime","output":"up 3 days"}
+{"bash":"npm run lint","error":"error  'total' is assigned a value but never used  no-unused-vars"}
+{"tool":"Edit","file":"web/app.js"}
+{"tool":"Edit","file":"web/app.js"}
+{"tool":"Edit","file":"web/app.js"}
+{"bash":"npm run lint","output":"clean"}
+{"filler":40}
+{"bash":"journalctl -u postgresql.service -n 20","output":"-- No entries --"}
+{"bash":"make docs","error":"make: *** No rule to make target 'docs'.  Stop."}
+{"bash":"curl -sS https://api.example.com/v1/status","error":"curl: (28) Connection timed out after 5001 milliseconds"}
+{"filler":40}
+{"bash":"git push origin topic","error":"error: failed to push some refs to 'origin'"}
+{"bash":"git pull --rebase","output":"Successfully rebased"}
+{"filler":30}

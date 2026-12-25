@@ -35,6 +35,8 @@ func rememberCommand(ctx context.Context, storePath string, client *nativeClient
 		supersedeArgs = append(supersedeArgs, value)
 		return nil
 	})
+	quiet := flags.Bool("quiet", false, "do not suggest notes to supersede")
+	noSuggest := flags.Bool("no-suggest", false, "do not suggest notes to supersede")
 	if err := flags.Parse(args); err != nil {
 		return usageError{err.Error()}
 	}
@@ -80,6 +82,7 @@ func rememberCommand(ctx context.Context, storePath string, client *nativeClient
 		}
 		supersedes = append(supersedes, id)
 	}
+	suggest := !*quiet && !*noSuggest && len(supersedes) == 0
 	if client != nil {
 		if !utf8.Valid(text) {
 			return errors.New("note text must be valid UTF-8")
@@ -92,7 +95,16 @@ func rememberCommand(ctx context.Context, storePath string, client *nativeClient
 		if err != nil {
 			return err
 		}
-		return emitRawResult(result)
+		if err := emitRawResult(result); err != nil {
+			return err
+		}
+		var written struct {
+			ID mousa.SHA256 `json:"id"`
+		}
+		if suggest && json.Unmarshal(result, &written) == nil {
+			suggestFromEndpoint(ctx, client, *sourceID, string(text), written.ID)
+		}
+		return nil
 	}
 	store, err := sqlite.Open(ctx, storePath)
 	if err != nil {
@@ -104,7 +116,13 @@ func rememberCommand(ctx context.Context, storePath string, client *nativeClient
 	if err != nil {
 		return err
 	}
-	return emit(note)
+	if err := emit(note); err != nil {
+		return err
+	}
+	if suggest {
+		suggestFromStore(ctx, store, source.ID, string(text), note.ID)
+	}
+	return nil
 }
 
 // rememberNote is the single note write used by the CLI and the service. The

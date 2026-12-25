@@ -1,0 +1,6 @@
+{"note":"export-limit","path":"notes/export","text":"Error: export failed: row limit exceeded for harborctl report\nCommand: harborctl report\nFix: edit docs/export-limits.md\nSeen: 2 times, last 2026-01-05T09:00:00Z, session earlier\n"}
+{"filler":12}
+{"tool":"Read","file":"docs/export-limits.md"}
+{"filler":10}
+{"bash":"harborctl report --month 2026-01","error":"export failed: row limit exceeded for harborctl report"}
+{"filler":24}

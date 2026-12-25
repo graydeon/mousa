@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import fake_secrets
+
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 ADAPTER = HERE / "claude_code.py"
@@ -258,11 +260,11 @@ class ClaudeCodeAdapterTests(unittest.TestCase):
     def test_synthetic_credentials_never_reach_stdout(self):
         key_body = "ZmFrZS1wcml2YXRlLWtleS1ibG9jaw==\n" * 4
         secrets = [
-            "sk-ant-a1B2c3D4e5F6g7H8i9J0",
-            "ghp_a1B2c3D4e5F6g7H8i9J0k1L2",
-            "AKIA0123456789ABCDEF",
-            "zzzaaa999bbb888ccc777",
-            "abc123secretvalue",
+            fake_secrets.ANTHROPIC,
+            fake_secrets.GITHUB,
+            fake_secrets.AWS,
+            fake_secrets.BEARER,
+            fake_secrets.PASSWORD,
             key_body,
         ]
         secret_text = "\n".join(
