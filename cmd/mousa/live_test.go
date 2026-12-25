@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -247,5 +249,25 @@ func TestServedWriteGivesUpBusyAfterBoundedRetries(t *testing.T) {
 	var failure *nativeRequestError
 	if !errors.As(err, &failure) || failure.code != "busy" || attempts != 3 {
 		t.Fatalf("always-busy service: err %v after %d attempts, want busy after 3", err, attempts)
+	}
+}
+
+// A client that stops in the middle of its request body holds up no other write.
+func TestStalledWriteBodyDoesNotBlockOtherWrites(t *testing.T) {
+	noBusyRetry(t)
+	_, client := busyClient(t)
+	address := strings.TrimPrefix(client.base, "http://")
+	stalled, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stalled.Close()
+	// The server answers 100 Continue when it starts to read the body.
+	fmt.Fprintf(stalled, "POST /v1/notes HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n", address, client.token)
+	if line, err := bufio.NewReader(stalled).ReadString('\n'); err != nil || !strings.Contains(line, " 100 ") {
+		t.Fatalf("stalled request got %q, %v", line, err)
+	}
+	if _, err := client.post(t.Context(), "/v1/notes", nativeNote{Scope: nativeScope{Source: "memory"}, Text: "Walruses do not queue behind a stalled client."}); err != nil {
+		t.Fatalf("remember beside a stalled client: %v", err)
 	}
 }

@@ -38,6 +38,7 @@ const (
 	nativeMaxQueryBudget   = 1 << 20
 	nativeMaxQueryBytes    = 4096
 	nativeMaxInFlight      = 8
+	nativeMaxWriteBodies   = 16
 	nativeHandlerBound     = 30 * time.Second
 	nativeShutdownBound    = 10 * time.Second
 	nativeCitationsBound   = 128
@@ -150,10 +151,14 @@ type nativeService struct {
 	// queries cannot starve them. The store has one writer connection, so
 	// waiting here instead of inside the store keeps the wait FIFO and bounded.
 	writes chan struct{}
+	// bodies bounds the write requests held in memory. Each is read before it
+	// asks for the write gate, so a client that stalls holds up no other.
+	bodies chan struct{}
 }
 
 func newNativeService(store *sqlite.Store, principals []nativePrincipal) *nativeService {
-	return &nativeService{store: store, principals: principals, slots: make(chan struct{}, nativeMaxInFlight), writes: make(chan struct{}, 1)}
+	return &nativeService{store: store, principals: principals, slots: make(chan struct{}, nativeMaxInFlight),
+		writes: make(chan struct{}, 1), bodies: make(chan struct{}, nativeMaxWriteBodies)}
 }
 
 // routes installs the outer no-store header and loopback Host check above
@@ -250,12 +255,19 @@ func serveOperation[T nativeRequest](s *nativeService, write bool, bodyLimit int
 			fail(failure.status, failure.code)
 			return
 		}
-		gate := s.enter(r.Context(), write)
-		if gate == nil {
-			fail(http.StatusServiceUnavailable, "busy")
-			return
+		if write {
+			if !enterWithin(r.Context(), s.bodies, nativeWriteWait) {
+				fail(http.StatusServiceUnavailable, "busy")
+				return
+			}
+			defer func() { <-s.bodies }()
+		} else {
+			if !s.enterQuery() {
+				fail(http.StatusServiceUnavailable, "busy")
+				return
+			}
+			defer func() { <-s.slots }()
 		}
-		defer func() { <-gate }()
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, bodyLimit))
 		if err != nil {
 			var tooLarge *http.MaxBytesError
@@ -282,6 +294,13 @@ func serveOperation[T nativeRequest](s *nativeService, write bool, bodyLimit int
 			fail(http.StatusRequestTimeout, "canceled")
 			return
 		}
+		if write {
+			if !enterWithin(r.Context(), s.writes, nativeWriteWait) {
+				fail(http.StatusServiceUnavailable, "busy")
+				return
+			}
+			defer func() { <-s.writes }()
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), nativeHandlerBound)
 		defer cancel()
 		result, err := handle(ctx, principal.id, s.store, request)
@@ -293,27 +312,27 @@ func serveOperation[T nativeRequest](s *nativeService, write bool, bodyLimit int
 	}
 }
 
-// enter takes an in-flight slot: a query slot at once, or the write gate
-// within nativeWriteWait. It returns the channel to release, or nil when the
-// request is refused.
-func (s *nativeService) enter(ctx context.Context, write bool) chan struct{} {
-	if !write {
-		select {
-		case s.slots <- struct{}{}:
-			return s.slots
-		default:
-			return nil
-		}
+// enterQuery takes a query slot, or reports that none is free.
+func (s *nativeService) enterQuery() bool {
+	select {
+	case s.slots <- struct{}{}:
+		return true
+	default:
+		return false
 	}
-	wait := time.NewTimer(nativeWriteWait)
+}
+
+// enterWithin takes a place in the gate, or reports that none came free in time.
+func enterWithin(ctx context.Context, gate chan struct{}, limit time.Duration) bool {
+	wait := time.NewTimer(limit)
 	defer wait.Stop()
 	select {
-	case s.writes <- struct{}{}:
-		return s.writes
+	case gate <- struct{}{}:
+		return true
 	case <-wait.C:
 	case <-ctx.Done():
 	}
-	return nil
+	return false
 }
 
 // classifyServeError maps an operation error to its public reply.
@@ -419,12 +438,11 @@ func (s *nativeService) changes(w http.ResponseWriter, r *http.Request) {
 		_ = s.writeReply(w, failure.status, nil, &nativeFailure{code: failure.code})
 		return
 	}
-	gate := s.enter(r.Context(), false) // a whole-log read takes a query slot
-	if gate == nil {
+	if !s.enterQuery() { // a whole-log read takes a query slot
 		_ = s.writeReply(w, http.StatusServiceUnavailable, nil, &nativeFailure{code: "busy"})
 		return
 	}
-	defer func() { <-gate }()
+	defer func() { <-s.slots }()
 	since, err := strconv.ParseUint(r.URL.Query().Get("since"), 10, 53)
 	if err != nil {
 		_ = s.writeReply(w, http.StatusBadRequest, nil, &nativeFailure{code: "invalid_request"})
@@ -447,12 +465,11 @@ func (s *nativeService) stats(w http.ResponseWriter, r *http.Request) {
 		_ = s.writeReply(w, failure.status, nil, &nativeFailure{code: failure.code})
 		return
 	}
-	gate := s.enter(r.Context(), false) // a whole-log read takes a query slot
-	if gate == nil {
+	if !s.enterQuery() { // a whole-log read takes a query slot
 		_ = s.writeReply(w, http.StatusServiceUnavailable, nil, &nativeFailure{code: "busy"})
 		return
 	}
-	defer func() { <-gate }()
+	defer func() { <-s.slots }()
 	ctx, cancel := context.WithTimeout(r.Context(), nativeHandlerBound)
 	defer cancel()
 	var lines strings.Builder
