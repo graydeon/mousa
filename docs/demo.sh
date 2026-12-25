@@ -1,6 +1,7 @@
 #!/bin/sh
 # Shows the hook on synthetic data, in a temporary HOME that is removed on exit.
-# Nothing of yours is read or changed. Needs Go and the module cache.
+# Nothing of yours is read or changed. Builds the checkout if Go is installed,
+# and otherwise uses the mousa on your PATH.
 #
 #   sh docs/demo.sh
 set -eu
@@ -9,8 +10,16 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 demo=$(mktemp -d)
 trap 'rm -rf "$demo"' EXIT
 
-# Build before HOME moves, so that Go keeps its caches.
-(cd "$root" && CGO_ENABLED=0 go build -o "$demo/bin/mousa" ./cmd/mousa)
+mkdir "$demo/bin"
+if command -v go >/dev/null 2>&1; then
+	# Build before HOME moves, so that Go keeps its caches.
+	(cd "$root" && CGO_ENABLED=0 go build -o "$demo/bin/mousa" ./cmd/mousa)
+elif installed=$(command -v mousa); then
+	cp "$installed" "$demo/bin/mousa"
+else
+	echo 'demo: install mousa and put it on your PATH, or install Go' >&2
+	exit 1
+fi
 
 unset CLAUDE_CONFIG_DIR XDG_CONFIG_HOME XDG_DATA_HOME \
 	MOUSA_CONFIG MOUSA_ENDPOINT MOUSA_TOKEN MOUSA_HOOK_DIR MOUSA_HARNESS
