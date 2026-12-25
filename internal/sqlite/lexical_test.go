@@ -179,6 +179,9 @@ func TestIndexTextRepresentationBusyCancellationAndReadOnly(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.db.ExecContext(ctx, `PRAGMA busy_timeout = 25`); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.IndexTextRepresentation(ctx, representation.ID, content); !IsCode(err, CodeBusy) {
 		t.Fatalf("busy error = %v, want busy", err)
 	}

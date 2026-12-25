@@ -195,6 +195,9 @@ func TestBusyErrorIsRetryable(t *testing.T) {
 		t.Fatalf("begin lock: %v", err)
 	}
 	defer conn.ExecContext(context.Background(), `ROLLBACK`)
+	if _, err := store.db.ExecContext(ctx, `PRAGMA busy_timeout = 25`); err != nil {
+		t.Fatal(err)
+	}
 	err = store.PutSource(ctx, testSourceNamed(t, "busy"))
 	var storageErr *Error
 	if !errors.As(err, &storageErr) || storageErr.Code != CodeBusy || !storageErr.Retryable {
@@ -447,6 +450,9 @@ func TestBusyTimeoutIsBoundedNearOneSecond(t *testing.T) {
 		t.Fatalf("begin lock: %v", err)
 	}
 	defer conn.ExecContext(context.Background(), `ROLLBACK`)
+	if _, err := store.db.ExecContext(ctx, `PRAGMA busy_timeout = 25`); err != nil {
+		t.Fatal(err)
+	}
 	started := time.Now()
 	err = store.PutSource(ctx, testSourceNamed(t, "timed-busy"))
 	elapsed := time.Since(started)

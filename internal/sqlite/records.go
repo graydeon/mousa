@@ -17,7 +17,7 @@ import (
 const (
 	maxRecordBytes          = 32 * 1024 * 1024
 	maxRepresentationInputs = 4096
-	syncWriteAttempts       = 20
+	writeAttempts           = 20 // times one write asks for the lock, a busy timeout each
 )
 
 // Hot read statements prepared once at open and bound per query snapshot.
@@ -539,10 +539,6 @@ func (store *Store) requireWritable(op string) error {
 }
 
 func (store *Store) writeImmediate(ctx context.Context, op string, write func(*sql.Conn) error) error {
-	return store.writeImmediateAttempts(ctx, op, 1, write)
-}
-
-func (store *Store) writeImmediateAttempts(ctx context.Context, op string, attempts int, write func(*sql.Conn) error) error {
 	if err := store.requireWritable(op); err != nil {
 		return err
 	}
@@ -564,7 +560,7 @@ func (store *Store) writeImmediateAttempts(ctx context.Context, op string, attem
 		if ctx.Err() != nil {
 			return classify(op, ctx.Err())
 		}
-		if attempt == attempts || !sqlitePrimaryCodeIs(err, 5) { // SQLITE_BUSY
+		if attempt == writeAttempts || !sqlitePrimaryCodeIs(err, 5) { // SQLITE_BUSY
 			return classify(op, err)
 		}
 		select {

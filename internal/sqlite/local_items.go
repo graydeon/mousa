@@ -27,7 +27,7 @@ func (store *Store) ApplyDocumentBatch(ctx context.Context, count int, apply fun
 	}
 	var completed int
 	var itemErr error
-	err := store.writeImmediateAttempts(ctx, "sync batch", syncWriteAttempts, func(conn *sql.Conn) error {
+	err := store.writeImmediate(ctx, "sync batch", func(conn *sql.Conn) error {
 		scoped := *store
 		scoped.writeConn = conn
 		completed, itemErr = 0, nil
@@ -501,7 +501,7 @@ func (store *Store) LocalSourceCounts(ctx context.Context, sourceID mousa.Source
 }
 
 func (store *Store) ApplyServedDocument(ctx context.Context, _ string, source mousa.SourceID, _ string, _ *string, apply func(*Store) error) error {
-	return store.writeImmediateAttempts(ctx, "apply served document", syncWriteAttempts, func(conn *sql.Conn) error {
+	return store.writeImmediate(ctx, "apply served document", func(conn *sql.Conn) error {
 		scoped := *store
 		scoped.writeConn = conn
 		if err := requireDocumentSource(ctx, conn, source); err != nil {

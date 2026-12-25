@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
@@ -262,5 +263,37 @@ func TestRecordSizeBoundaryAndContextCancellation(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "private-record-sentinel") || strings.Contains(strings.ToUpper(err.Error()), "INSERT") {
 		t.Fatalf("canceled write leaked record or SQL: %v", err)
+	}
+}
+
+// A write outlasts another process that holds the write lock for longer than
+// the busy timeout, as a running sync does.
+func TestWriteWaitsForTheLock(t *testing.T) {
+	ctx := t.Context()
+	store := openFreshLexicalStore(t)
+	defer store.Close()
+	other, err := connect(ctx, store.path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	conn, err := other.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan error, 1)
+	time.AfterFunc(1500*time.Millisecond, func() {
+		_, err := conn.ExecContext(context.Background(), "ROLLBACK")
+		released <- err
+	})
+	if err := store.PutSource(ctx, testSource(t)); err != nil {
+		t.Errorf("write while another process held the lock for 1.5 s: %v", err)
+	}
+	if err := <-released; err != nil {
+		t.Fatal(err)
 	}
 }
