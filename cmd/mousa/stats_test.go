@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -76,5 +78,31 @@ func TestServedLongLineListsMatchLocal(t *testing.T) {
 				t.Fatalf("served result: status %d, %d bytes, want %d bytes; stderr: %s", code, len(served), len(local), stderr)
 			}
 		})
+	}
+}
+
+// A read with a very long reason breaks neither the log nor stats, and stats
+// reads a log that already holds such a line.
+func TestStatsReadsLongReasons(t *testing.T) {
+	run, _ := setup(t)
+	run.runInput(record("plan", "Juniper plan.")+"\n", false, "sync", "--source", "docs")
+	long := strings.Repeat("\u00e9", 40000)
+	run.run(false, "query", "--source", "docs", "--why", long, "juniper")
+	logs, err := filepath.Glob(filepath.Join(filepath.Dir(run.store), "reads-*.log"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("read logs %v, %v", logs, err)
+	}
+	log, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log) > 2000 {
+		t.Errorf("one read logged %d bytes", len(log))
+	}
+	if err := os.WriteFile(logs[0], append(log, "1700000000 agent plan "+long+"\n1700000001 agent plan last"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, stderr := run.runExit("stats"); code != 0 || !strings.HasPrefix(out, "3 ") {
+		t.Fatalf("stats: %d %q %s", code, out, stderr)
 	}
 }

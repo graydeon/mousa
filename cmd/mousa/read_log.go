@@ -13,6 +13,9 @@ import (
 	"github.com/graydeon/mousa/internal/mousa"
 )
 
+// maxReadReason bounds the reason on each line of the read log.
+const maxReadReason = 1 << 10
+
 // appendReads appends one line per unique released item. The file is a plain
 // append-only text log: no locking, rotation, or fsync beyond the operating
 // system's ordinary file write semantics.
@@ -28,6 +31,9 @@ func appendReads(storePath string, at time.Time, agent, why string, items []mous
 		}
 		return r
 	}, why)
+	if len(reason) > maxReadReason {
+		reason = strings.ToValidUTF8(reason[:maxReadReason], "")
+	}
 	if reason == "" {
 		reason = "-"
 	}

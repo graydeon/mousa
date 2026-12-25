@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -115,9 +116,16 @@ func readLogCounts(name string, seen func(at int64, item string)) error {
 		return err
 	}
 	defer file.Close()
-	lines := bufio.NewScanner(file)
-	for lines.Scan() {
-		fields := strings.Fields(lines.Text())
+	lines := bufio.NewReader(file)
+	for {
+		line, err := lines.ReadString('\n') // a line can be longer than a Scanner takes
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if line == "" {
+			return nil
+		}
+		fields := strings.Fields(line)
 		if len(fields) < 3 || len(fields) > 3 && fields[3] == suggestionWhy {
 			continue
 		}
@@ -125,5 +133,4 @@ func readLogCounts(name string, seen func(at int64, item string)) error {
 			seen(at, fields[2])
 		}
 	}
-	return lines.Err()
 }
