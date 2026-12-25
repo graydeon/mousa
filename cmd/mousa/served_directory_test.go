@@ -327,3 +327,41 @@ func TestServedDirectorySyncDeletesEveryFileThenReportsNothing(t *testing.T) {
 		t.Fatalf("empty re-run total_items = %v, want 0: %v", empty["total_items"], empty)
 	}
 }
+
+// TestServedSyncKeepsMarkupRecordsWithinTheLimit sends text that HTML escaping
+// would grow sixfold, both as a JSONL record and as a directory file.
+func TestServedSyncKeepsMarkupRecordsWithinTheLimit(t *testing.T) {
+	run, root := setup(t)
+	run.run(false, "sync", root)
+	endpoint, token := startServedDirectoryTest(t, run)
+	markup := strings.Repeat("<a> & <b>\n", 40_000)
+
+	raw, err := marshalPlainJSON(map[string]string{"id": "page", "text": markup})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := string(raw) + "\n" + record("later", "The later walrus record.") + "\n"
+	code, stdout, stderr := runEndpoint(t, endpoint, token, stream, "sync", "--source", "pages")
+	if code != 0 {
+		t.Fatalf("served markup sync failed: %s", stderr)
+	}
+	var report map[string]any
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatal(err)
+	}
+	requireItemList(t, report, "added", "page", "later")
+
+	writeFile(t, root, "page.md", markup)
+	requireItemList(t, runServedDirectorySync(t, endpoint, token, root), "added", "page.md")
+	// The stored text is the text sent: an offline sync finds nothing to change.
+	if replay := jsonlSync(t, run, "pages", stream); lenOf(replay, "unchanged") != 2 {
+		t.Fatalf("offline replay = %v, want both unchanged", replay)
+	}
+
+	// A record over the limit gets a code that says so.
+	body := fmt.Sprintf(`{"source":"pages","record":%s}`, record("huge", strings.Repeat("x", maxItemRecordBytes)))
+	status, _, data := postNative(t, endpoint+"/v1/documents", token, []byte(body))
+	if _, code := envelopeError(t, data); status != http.StatusRequestEntityTooLarge || code != "too_large" {
+		t.Fatalf("oversized record = %d %s, want 413 too_large", status, data)
+	}
+}

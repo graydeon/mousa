@@ -428,7 +428,7 @@ func runSyncDirectoryEndpoint(ctx context.Context, client *nativeClient, root st
 	for _, item := range selection.Items {
 		selected[item.ID] = struct{}{}
 		text := string(item.content)
-		raw, err := json.Marshal(directorySyncRecord{ID: item.ID, Text: &text})
+		raw, err := marshalPlainJSON(directorySyncRecord{ID: item.ID, Text: &text})
 		if err != nil {
 			return fail(fmt.Errorf("item %s: %w", item.ID, err))
 		}

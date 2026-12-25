@@ -648,8 +648,11 @@ func (s *nativeService) handleNote(ctx context.Context, principal string, store 
 }
 
 func (s *nativeService) handleDocument(ctx context.Context, principal string, store *sqlite.Store, request nativeDocument) (any, error) {
-	if (request.Source == "") == (request.Directory == "") || len(request.Record) == 0 || len(request.Record) > maxItemRecordBytes {
+	if (request.Source == "") == (request.Directory == "") || len(request.Record) == 0 {
 		return nil, &nativeFailure{status: http.StatusBadRequest, code: "invalid_request"}
+	}
+	if len(request.Record) > maxItemRecordBytes {
+		return nil, &nativeFailure{status: http.StatusRequestEntityTooLarge, code: "too_large"}
 	}
 	policy := request.SegmentPolicy
 	if policy == "" {

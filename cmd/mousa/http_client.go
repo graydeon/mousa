@@ -95,12 +95,24 @@ var nativeReplyCodes = map[string]bool{
 	"canceled": true, "internal": true,
 }
 
+// marshalPlainJSON is json.Marshal without HTML escaping, which writes each <,
+// > and & as six bytes and pushes valid records past the service's size limit.
+func marshalPlainJSON(value any) ([]byte, error) {
+	var data bytes.Buffer
+	encoder := json.NewEncoder(&data)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(data.Bytes(), []byte("\n")), nil
+}
+
 // send issues one request and returns the envelope's raw result. A transport
 // failure on a write leaves its outcome unknown; the error says so.
 func (c *nativeClient) send(ctx context.Context, method, route string, request any) (json.RawMessage, error) {
 	var body []byte
 	if request != nil {
-		data, err := json.Marshal(request)
+		data, err := marshalPlainJSON(request)
 		if err != nil {
 			return nil, err
 		}
