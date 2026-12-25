@@ -1,7 +1,7 @@
 # Releasing Mousa
 
-**Status:** `v0.1.0-alpha.1` was tagged and published as a GitHub pre-release on
-2026-11-30. The release workflow publishes every tag as a pre-release. This file records the
+**Status:** all releases so far are alpha pre-releases on GitHub. The release
+workflow publishes every tag as a pre-release. This file records the
 procedure for each new release, how to install one, and how to reproduce its build.
 
 The release dry run is evidence only. It does not tag, upload, or publish
@@ -109,7 +109,7 @@ To install a chosen release instead of the newest release, pass its tag:
 ```sh
 installer=$(mktemp)
 if curl -fsSL https://raw.githubusercontent.com/graydeon/mousa/main/install.sh -o "$installer"; then
-  sh "$installer" v0.1.0-alpha.1
+  sh "$installer" v0.2.0-alpha.1
 fi
 rm -f "$installer"
 ```
@@ -138,9 +138,9 @@ Clone the public source and check out the tag:
 git clone https://github.com/graydeon/mousa.git
 cd mousa
 git fetch origin --tags
-git checkout v0.1.0-alpha.1  # replace with the release tag
+git checkout v0.2.0-alpha.1  # replace with the release tag
 source_commit=$(git rev-parse HEAD)
-version=v0.1.0-alpha.1       # replace with the release tag
+version=v0.2.0-alpha.1       # replace with the release tag
 ```
 
 Rebuild all three targets and run the same checks:
