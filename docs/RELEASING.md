@@ -109,7 +109,7 @@ To install a chosen release instead of the newest release, pass its tag:
 ```sh
 installer=$(mktemp)
 if curl -fsSL https://raw.githubusercontent.com/graydeon/mousa/main/install.sh -o "$installer"; then
-  sh "$installer" v0.2.0-alpha.1
+  sh "$installer" v0.2.0-alpha.2
 fi
 rm -f "$installer"
 ```
@@ -138,9 +138,9 @@ Clone the public source and check out the tag:
 git clone https://github.com/graydeon/mousa.git
 cd mousa
 git fetch origin --tags
-git checkout v0.2.0-alpha.1  # replace with the release tag
+git checkout v0.2.0-alpha.2  # replace with the release tag
 source_commit=$(git rev-parse HEAD)
-version=v0.2.0-alpha.1       # replace with the release tag
+version=v0.2.0-alpha.2       # replace with the release tag
 ```
 
 Rebuild all three targets and run the same checks:
