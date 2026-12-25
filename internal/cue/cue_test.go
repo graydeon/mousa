@@ -48,6 +48,8 @@ func TestExtractEntities(t *testing.T) {
 	}{
 		{"ssh -p 22 admin@db1.example.internal 'sudo systemctl restart tidewatch'", []string{"db1.example.internal"}, []string{"tidewatch.service"}},
 		{"journalctl -u tidewatch.timer -n 50", nil, []string{"tidewatch.timer"}},
+		{"journalctl -xeu tidewatch", nil, []string{"tidewatch.service"}},
+		{"journalctl -xe --user - tidewatch", nil, nil},
 		{"curl -s http://192.0.2.7:8080/health", []string{"192.0.2.7"}, nil},
 		{"scp a.txt web.example.internal:/srv/", []string{"web.example.internal"}, nil},
 		{"curl http://localhost:80 https://github.com/x/y", nil, nil},

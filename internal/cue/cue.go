@@ -406,13 +406,13 @@ func entities(command string) (hosts, units []string) {
 					}
 					continue
 				}
-				if strings.HasPrefix(word, "-") {
+				if len(word) > 1 && word[0] == '-' {
 					value, inline := "", false
 					if _, value, inline = strings.Cut(word, "="); !inline && i+1 < len(words) {
 						value = words[i+1]
 					}
 					switch {
-					case program == "journalctl" && (word == "-u" || strings.HasPrefix(word, "--unit")):
+					case program == "journalctl" && (strings.HasPrefix(word, "--unit") || word[1:2] != "-" && strings.HasSuffix(word, "u")):
 						addUnit(value)
 					case program == "ssh" && !target && len(word) == 2 && strings.Contains("bcDEeFIiJLlmOopQRSWw", word[1:]):
 						i++
