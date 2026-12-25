@@ -82,6 +82,7 @@ main() {
 		fi
 	}
 	trap cleanup EXIT
+	printf 'downloading %s %s\n' "$binary" "$release" >&2
 	if ! curl -fsSL "$download_base/$binary" -o "$temporary/$binary"; then
 		fail "could not download $binary"
 	fi
