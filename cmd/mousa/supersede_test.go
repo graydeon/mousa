@@ -234,3 +234,42 @@ func TestServedNoteSupersession(t *testing.T) {
 	daemon.stop(t)
 	run.run(false, "verify")
 }
+
+// TestRememberRefusesInvisibleRepeat covers text whose stored note default
+// recall leaves out: success would claim a fact that no query returns.
+func TestRememberRefusesInvisibleRepeat(t *testing.T) {
+	run, _ := setup(t)
+	remember := func(args ...string) (int, string, string) {
+		return run.runExitInput("", append([]string{"remember", "--source", "notes", "--quiet"}, args...)...)
+	}
+	_, first := run.run(false, "remember", "--source", "notes", "The harbor gate is open.")
+	open := noteIDOf(t, first)
+	_, second := run.run(false, "remember", "--source", "notes", "--supersedes", open, "The harbor gate is closed.")
+	closed := noteIDOf(t, second)
+
+	// A repeat of a live note is still an identical retry.
+	if code, _, stderr := remember("--supersedes", open, "The harbor gate is closed."); code != 0 {
+		t.Fatalf("retry of a live note failed: %s", stderr)
+	}
+	code, stdout, stderr := remember("The harbor gate is open.")
+	if code == 0 || stdout != "" || !strings.Contains(stderr, open) || !strings.Contains(stderr, closed) {
+		t.Fatalf("repeat of a replaced note: exit %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	// The way out the message names.
+	run.run(false, "remember", "--source", "notes", "--supersedes", closed, "The harbor gate is open again.")
+	if out, _ := run.run(false, "query", "--source", "notes", "harbor"); !strings.Contains(out, "open again") || strings.Contains(out, "closed") {
+		t.Fatalf("reworded note is not current: %s", out)
+	}
+
+	_, stale := run.run(false, "remember", "--source", "notes", "The lighthouse is dark.")
+	run.run(false, "hide", "--source", "notes", noteIDOf(t, stale))
+	code, stdout, stderr = remember("The lighthouse is dark.")
+	if code == 0 || stdout != "" || !strings.Contains(stderr, "hidden/unsorted") {
+		t.Fatalf("repeat of a hidden note: exit %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	run.run(false, "move", "--source", "notes", "--note", noteIDOf(t, stale), "--to", "unsorted")
+	if code, _, stderr := remember("The lighthouse is dark."); code != 0 {
+		t.Fatalf("repeat of an unhidden note failed: %s", stderr)
+	}
+	run.run(false, "verify")
+}

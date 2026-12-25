@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -284,6 +285,9 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 			if len(citations) != 0 && !slices.Equal(stored, citations) {
 				return wrap(CodeConflict, "remember note", errors.New("record exists with different citations"))
 			}
+			if err := requireVisibleNote(ctx, conn, existing); err != nil {
+				return err
+			}
 			result = rememberedNote(existing, stored)
 			return nil
 		case IsCode(err, CodeNotFound):
@@ -317,6 +321,28 @@ func (store *Store) remember(ctx context.Context, sourceID mousa.SourceID, autho
 		return RememberedNote{}, err
 	}
 	return result, nil
+}
+
+// requireVisibleNote refuses a repeat of a note that default recall leaves out.
+// A source holds one note per exact text, so the repeat cannot bring it back,
+// and reporting success would tell the writer that the fact is on record.
+func requireVisibleNote(ctx context.Context, q queryer, note mousa.Note) error {
+	var replacement []byte
+	err := q.QueryRowContext(ctx, `SELECT replacement_id FROM note_supersessions WHERE target_id = ? ORDER BY replacement_id LIMIT 1`, note.ID[:]).Scan(&replacement)
+	switch {
+	case err == nil:
+		return wrap(CodeConflict, "remember note", fmt.Errorf("this exact text is note %s, which note %x replaced; to make it current again, reword it and supersede the current note", note.ID, replacement))
+	case !errors.Is(err, sql.ErrNoRows):
+		return classify("check note supersession", err)
+	}
+	path, err := localItemPath(ctx, q, note.SourceID, note.ItemID)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(path, mousa.HiddenPrefix) {
+		return wrap(CodeConflict, "remember note", fmt.Errorf("this exact text is note %s, hidden at %s; move it to another path to unhide it", note.ID, path))
+	}
+	return nil
 }
 
 func requireNoteDestination(ctx context.Context, q queryer, sourceID mousa.SourceID) error {

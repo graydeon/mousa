@@ -103,7 +103,10 @@ omits replaced notes. Include them with `--include-superseded`.
 Without `--supersedes`, `remember` lists up to three active notes of the same
 source that share rare terms with the new one on stderr. It prints their ID,
 write time and path. To replace one, write a merged note that supersedes both.
-Repeating the same text with a different `--supersedes` list is refused. Turn
+Repeating the same text with a different `--supersedes` list is refused. So is
+repeating the text of a replaced or hidden note, because a source holds one note
+per exact text. Reword it and supersede the current note, or move the hidden
+note to another path. Turn
 the list off with `--quiet` or `--no-suggest`. The read log records these reads
 as `suggest-superseded`, and `stats` does not count them.
 
