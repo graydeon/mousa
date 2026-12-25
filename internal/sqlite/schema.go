@@ -85,7 +85,7 @@ func storeHeader(ctx context.Context, q queryRower) (id, version int, err error)
 
 // checkStoreIdentity reads the SQLite header. Only an unstamped
 // database needs an object-count check to distinguish empty from unrelated.
-func checkStoreIdentity(ctx context.Context, db *sql.DB) (empty bool, err error) {
+func checkStoreIdentity(ctx context.Context, db queryRower) (empty bool, err error) {
 	id, version, err := storeHeader(ctx, db)
 	if err != nil {
 		return false, err
@@ -116,7 +116,8 @@ func checkStoreIdentity(ctx context.Context, db *sql.DB) (empty bool, err error)
 	}
 }
 
-// createSchema applies the schema and stamps the header in one transaction.
+// createSchema applies the schema and stamps the header in one transaction,
+// unless another process did so before this one got the write lock.
 func createSchema(ctx context.Context, db *sql.DB) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -132,6 +133,9 @@ func createSchema(ctx context.Context, db *sql.DB) error {
 			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
 	}()
+	if empty, err := checkStoreIdentity(ctx, conn); err != nil || !empty {
+		return err
+	}
 	statements := schemaSQL + logSQL + pathsSQL + noteItemCitationsSQL +
 		"\nALTER TABLE local_items ADD COLUMN " + activationColumn +
 		";\nALTER TABLE observations ADD COLUMN " + originTimeColumn +

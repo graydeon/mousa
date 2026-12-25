@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,4 +165,35 @@ func equalStrings(got, want []string) bool {
 		}
 	}
 	return true
+}
+
+// Processes that find no store at the same moment all get to use it.
+func TestOpenNewStoreAtTheSameMoment(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "new.sqlite")
+	var opened []*sql.DB
+	for range 2 {
+		db, err := connect(ctx, path, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if empty, err := checkStoreIdentity(ctx, db); err != nil || !empty {
+			t.Fatalf("new store: empty %v, %v", empty, err)
+		}
+		opened = append(opened, db)
+	}
+	for i, db := range opened {
+		if err := createSchema(ctx, db); err != nil {
+			t.Fatalf("process %d: %v", i+1, err)
+		}
+	}
+	store, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := verifyStore(ctx, store.db, true, false); err != nil {
+		t.Fatal(err)
+	}
 }
