@@ -67,9 +67,11 @@ func Extract(event Event) Cue {
 				}
 			}
 		}
-		// A pipeline hides the exit code of the test command, so its output
-		// must not report a failure either.
-		c.Passed = isTest(c.Primary) && !strings.Contains(string(event.ToolResponse), "FAIL")
+		// A pipeline or a later command can hide the exit code of the tests, so
+		// the output must not report a failure either.
+		c.Passed = slices.ContainsFunc(Steps(c.Command), func(step Step) bool { return isTest(step.Primary) }) &&
+			!strings.Contains(string(event.ToolResponse), "FAIL") &&
+			!(strings.ContainsAny(c.Command, "|;\n") && printsError(event.ToolResponse))
 	}
 	return c
 }
@@ -90,6 +92,15 @@ func failure(event Event) (string, bool) {
 	first, _, _ := strings.Cut(strings.TrimPrefix(text, "Exit code "), "\n")
 	code, err := strconv.Atoi(strings.TrimSpace(first))
 	return text, err == nil && code != 0
+}
+
+// printsError reports whether the output of a call has a line shaped like an error.
+func printsError(response json.RawMessage) bool {
+	var output struct{ Stdout, Stderr string }
+	if json.Unmarshal(response, &output) != nil {
+		_ = json.Unmarshal(response, &output.Stdout)
+	}
+	return Signature(output.Stdout+"\n"+output.Stderr) != ""
 }
 
 func absolute(cwd, path string) string {
@@ -125,7 +136,11 @@ func RepoRoot(dir string) string {
 }
 
 func isTest(primary string) bool {
+	if primary == "test" { // test -f x
+		return false
+	}
 	for word := range strings.FieldsSeq(primary) {
+		word, _, _ = strings.Cut(word, ":") // npm run test:unit
 		switch word {
 		case "test", "check", "pytest", "jest", "vitest", "ctest", "rspec", "tox", "nextest":
 			return true
@@ -164,8 +179,8 @@ func primary(words []string) string {
 			args = append(args, word)
 			continue
 		}
-		// `git -C dir`, `kubectl -n space` and the like carry a value.
-		if slices.Contains([]string{"-C", "-n", "-c", "-f"}, word) {
+		// `git -C dir`, `kubectl -n space`, `npm --prefix dir` and the like carry a value.
+		if slices.Contains([]string{"-C", "-n", "-c", "-f", "--prefix", "--dir", "--cwd"}, word) {
 			i++
 		}
 	}

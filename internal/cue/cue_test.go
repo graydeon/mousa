@@ -182,3 +182,27 @@ func TestCommentsAreSkipped(t *testing.T) {
 		t.Errorf("Words = %q", got)
 	}
 }
+
+func TestPassedFindsTheTest(t *testing.T) {
+	for _, test := range []struct {
+		command, output string
+		passed          bool
+	}{
+		{"gofmt -w x.go && go test ./...", "ok", true},
+		{"go build ./... && go test ./...", "ok", true},
+		{"npm run test:unit", "ok", true},
+		{"npm --prefix web test", "ok", true},
+		{"go test ./... 2>&1 | tail -5", "ok", true},
+		// The exit code of the test itself is enough.
+		{"go test ./...", "error: a case that is expected", true},
+		{"cargo check 2>&1 | tail -5", "error[E0308]: mismatched types", false},
+		{"go vet ./...; go test ./...; ls", "main.go:4:2: undefined: frob", false},
+		{"test -f go.mod && go build ./...", "", false},
+		{"git commit -m test", "", false},
+	} {
+		response, _ := json.Marshal(map[string]string{"stdout": test.output})
+		if got := Extract(bash(test.command, string(response))).Passed; got != test.passed {
+			t.Errorf("%q with output %q: passed = %v", test.command, test.output, got)
+		}
+	}
+}
