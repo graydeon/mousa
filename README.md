@@ -33,7 +33,8 @@ python3 adapters/sessions/refresh.py ~/.local/share/mousa/sessions
 rg -n 'connection refused' ~/.local/share/mousa/sessions
 ```
 
-Output from two made-up sessions, with paths shortened:
+Search for any words you remember. This is the output from two made-up sessions,
+with paths shortened:
 
 ```text
 claude-code/2026-11/-work-harbor/7c1e.md
@@ -51,8 +52,8 @@ Redaction cannot recognise every secret, so keep the output private.
 
 The database, notes and hook need the `mousa` binary: one file, no C compiler
 and no service. On Linux (x86-64 or ARM) and Apple silicon, the installer
-downloads the newest release, checks its checksum and puts it in `~/.local/bin`.
-From the checkout:
+downloads the newest release with `curl`, checks its checksum and puts it in
+`~/.local/bin`. From the checkout:
 
 ```sh
 sh install.sh
