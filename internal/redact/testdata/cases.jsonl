@@ -99,3 +99,8 @@
 {"in": "redis://db.test:6379/0", "want": "redis://db.test:6379/0"}
 {"in": "http://:8080/path", "want": "http://:8080/path"}
 {"in": "\"{\\\"password_hint\\\": \\\"none\\\", \\\"user\\\": \\\"fake\\\"}\"", "want": "\"{\\\"password_hint\\\": \\\"none\\\", \\\"user\\\": \\\"fake\\\"}\""}
+{"in": "psql --password \\\n  fakepass db", "want": "psql --password \\\n  [REDACTED:assignment] db"}
+{"in": "psql --password \\\r\n  fakepass db", "want": "psql --password \\\r\n  [REDACTED:assignment] db"}
+{"in": "tool --password --token fakepass", "want": "tool --password --token [REDACTED:assignment]"}
+{"in": "tool --password \\\n  --verbose", "want": "tool --password \\\n  --verbose"}
+{"in": "tool --password - < file", "want": "tool --password - < file"}

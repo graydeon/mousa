@@ -56,7 +56,8 @@ ASSIGNMENT_RE = re.compile(
     rf"|\"(?P<double>[^\"\r\n]+)\"|'(?P<single>[^'\r\n]+)'|(?P<bare>[^\s\"',}}\]\r\n]+))",
     re.IGNORECASE,
 )
-CLI_SECRET_RE = re.compile(rf"(--{KEY})(\s+)((?!--)\S+)", re.IGNORECASE)
+# The value can be on the next line, after a backslash. An option is no value.
+CLI_SECRET_RE = re.compile(rf"(--{KEY}(?:\s|\\\r?\n)+)(?:[^\s\\-]|\\\S|-[^\s-])\S*", re.IGNORECASE)
 SHELL_SECRET_RE = re.compile(
     r"\b([A-Za-z_]*(?:AUTH|TOKEN|SECRET|PASS|KEY)[A-Za-z_]*=)(['\"]?)(?!\[REDACTED:)[^'\"\s]{8,}",
     re.IGNORECASE,
@@ -148,7 +149,7 @@ def scrub(text):
     if "-" in text:
         text, count = _curl_redactions(text, count)
     if "--" in text:
-        text, count = _replace_match(CLI_SECRET_RE, r"\1\2[REDACTED:assignment]", text, count)
+        text, count = _replace_match(CLI_SECRET_RE, r"\1[REDACTED:assignment]", text, count)
     if "=" in text or ":" in text:
         text, count = _replace_match(ASSIGNMENT_RE, _assignment_repl, text, count)
     for kind, prefixes, pattern in TOKEN_PATTERNS:
