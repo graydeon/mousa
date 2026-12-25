@@ -164,7 +164,7 @@ func TestTranscriptsStayPrivate(t *testing.T) {
 	fail := func() []string {
 		return call("ledger sync --token="+secret+" "+marker, "Exit code 1\n"+secret+"\n"+failed, true)
 	}
-	fix := func() []string { return call("ledger reindex "+marker, secret, false) }
+	fix := func() []string { return call("ledger sync --reindex "+marker, secret, false) }
 	for _, name := range []string{"old-a", "old-b"} {
 		write(name, 48*time.Hour, slices.Concat(fail(), fix())...)
 	}

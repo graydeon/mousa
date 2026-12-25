@@ -135,9 +135,9 @@ percentile. A served store adds a request.
 
 - The hook and `init` support Claude Code only.
 - `init` learns a fix only when a command exited nonzero, the error came up at
-  least twice, and a similar command passed within the next few calls. Expect
-  few: 300 sessions of one developer gave five to ten. Run it again to pick up
-  new ones.
+  least twice, and the same command passed with a change, or after an edit of a
+  file the error names, within the next few calls. Expect few: 300 sessions of
+  one developer gave five to ten. Run it again to pick up new ones.
 - Matching is by exact error and shared words, not by meaning. A reworded
   error or note can be missed.
 - Conflicts are detected by overlap, so two notes marked as conflicting may

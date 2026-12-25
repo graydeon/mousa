@@ -47,12 +47,19 @@ var (
 	// and -Fuser=x are not logins.
 	curlUser = lazy(`(\s(?:-[#012346aBfgGiIjJklLMnNOpqRsSvVZ]*[uU]|--(?:proxy-)?user(?:=|\s|\\\r?\n))(?:\s|\\\r?\n)*)` +
 		`(?:` + quoted + `(?:` + curlWord + `)*|(?:\\*["'])?(?:` + curlWord + `)+)`)
-	cliSecret  = lazy(`(?i)(--` + key + `)(\s+)(\S+)`)
-	assignment = lazy(`(?i)(["']?` + key + `(?:\\*["'])?\s*[:=]\s*)(?:(\\+")((?:[^"\\\r\n]|\\+[^"\\\r\n])+)|"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"',}\]\r\n]+))`)
-	shell      = lazy(`(?i)\b([A-Za-z_]*(?:AUTH|TOKEN|SECRET|PASS|KEY)[A-Za-z_]*=)(['"]?)([^'"\s]{8,})`)
-	jwtLike    = lazy(`eyJ[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]*)*`)
-	tokenish   = lazy(`[A-Za-z0-9+=_-]{40,}`)
-	hexOnly    = lazy(`^[0-9a-fA-F]+$`)
+	// The value can be on the next line, after a backslash. An option is no value.
+	cliSecret = lazy(`(?i)(--` + key + `(?:\s|\\\r?\n)+)(?:[^\s\\-]|\\\S|-[^\s-])\S*`)
+	// A value in a string that is itself in a string opens with \" and holds \\\" for
+	// a quote of its own; one level deeper these are \\\" and \\\\\\\".
+	assignment = lazy(`(?i)(["']?` + key + `(?:\\*["'])?\s*[:=]\s*)(?:` +
+		`(\\")(?:[^"\\\r\n]|\\{3}"|\\+[^"\\\r\n])+|(\\{3}")(?:[^"\\\r\n]|\\{7}"|\\+[^"\\\r\n])+|(\\+")(?:[^"\\\r\n]|\\+[^"\\\r\n])+` +
+		`|(\\')(?:[^'\\\r\n]|\\{3}'|\\+[^'\\\r\n])+|(\\+')(?:[^'\\\r\n]|\\+[^'\\\r\n])+` +
+		`|(")(?:(?:[^"\\\r\n]|\\.)+|[^"\r\n]+)"|(')(?:(?:[^'\\\r\n]|\\.)+|[^'\r\n]+)'` +
+		`|(?:\\*[^\s"',}\]\\\r\n])+)`)
+	shell    = lazy(`(?i)\b([A-Za-z_]*(?:AUTH|TOKEN|SECRET|PASS|KEY)[A-Za-z_]*=)(['"]?)([^'"\s]{8,})`)
+	jwtLike  = lazy(`eyJ[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]*)*`)
+	tokenish = lazy(`[A-Za-z0-9+=_-]{40,}`)
+	hexOnly  = lazy(`^[0-9a-fA-F]+$`)
 )
 
 const key = `(?:password|passwd|pwd|secret|token|token[_-]?id|api[_-]?key|access[_-]?key|client[_-]?secret)`
@@ -185,25 +192,13 @@ func secrets(text string) string {
 	text = curlCommand().ReplaceAllStringFunc(text, func(command string) string {
 		return curlUser().ReplaceAllString(command, "${1}"+Marker+"curl-user]")
 	})
-	text = replace(cliSecret(), text, func(g []string) string {
-		if strings.HasPrefix(g[3], "--") {
-			return g[0]
-		}
-		return g[1] + g[2] + Marker + "assignment]"
-	})
+	text = cliSecret().ReplaceAllString(text, "${1}"+Marker+"assignment]")
 	text = replace(assignment(), text, func(g []string) string {
-		redacted := Marker + "assignment]"
-		switch {
-		case strings.HasPrefix(g[3]+g[4]+g[5]+g[6], Marker):
+		if strings.HasPrefix(strings.TrimLeft(g[0][len(g[1]):], `\"'`), Marker) {
 			return g[0]
-		case g[2] != "":
-			return g[1] + g[2] + redacted
-		case g[4] != "":
-			return g[1] + `"` + redacted + `"`
-		case g[5] != "":
-			return g[1] + "'" + redacted + "'"
 		}
-		return g[1] + redacted
+		// At most one of the quotes is set. Only a plain one is closed in the match.
+		return g[1] + strings.Join(g[2:], "") + Marker + "assignment]" + g[7] + g[8]
 	})
 	for _, provider := range providers {
 		text = provider.pattern().ReplaceAllLiteralString(text, Marker+provider.kind+"]")

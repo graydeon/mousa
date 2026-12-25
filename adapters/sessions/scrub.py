@@ -50,13 +50,18 @@ CURL_USER_RE = re.compile(
 )
 
 KEY = r"(?:password|passwd|pwd|secret|token|token[_-]?id|api[_-]?key|access[_-]?key|client[_-]?secret)"
+# A value in a string that is itself in a string opens with \" and holds \\\" for a
+# quote of its own; one level deeper these are \\\" and seven backslashes.
 ASSIGNMENT_RE = re.compile(
-    rf"(?P<prefix>[\"']?{KEY}(?:\\*[\"'])?\s*[:=]\s*)(?!(?:\\*[\"'])?\[REDACTED:)"
-    rf"(?:(?P<escaped>\\+\")(?:[^\"\\\r\n]|\\+[^\"\\\r\n])+"
-    rf"|\"(?P<double>[^\"\r\n]+)\"|'(?P<single>[^'\r\n]+)'|(?P<bare>[^\s\"',}}\]\r\n]+))",
+    rf"([\"']?{KEY}(?:\\*[\"'])?\s*[:=]\s*)(?![\\\"']*\[REDACTED:)(?:"
+    r"(\\\")(?:[^\"\\\r\n]|\\{3}\"|\\+[^\"\\\r\n])+|(\\{3}\")(?:[^\"\\\r\n]|\\{7}\"|\\+[^\"\\\r\n])+|(\\+\")(?:[^\"\\\r\n]|\\+[^\"\\\r\n])+"
+    r"|(\\')(?:[^'\\\r\n]|\\{3}'|\\+[^'\\\r\n])+|(\\+')(?:[^'\\\r\n]|\\+[^'\\\r\n])+"
+    r"|(\")(?:(?:[^\"\\\r\n]|\\.)+|[^\"\r\n]+)\"|(')(?:(?:[^'\\\r\n]|\\.)+|[^'\r\n]+)'"
+    r"|(?:\\*[^\s\"',}\]\\\r\n])+)",
     re.IGNORECASE,
 )
-CLI_SECRET_RE = re.compile(rf"(--{KEY})(\s+)((?!--)\S+)", re.IGNORECASE)
+# The value can be on the next line, after a backslash. An option is no value.
+CLI_SECRET_RE = re.compile(rf"(--{KEY}(?:\s|\\\r?\n)+)(?:[^\s\\-]|\\\S|-[^\s-])\S*", re.IGNORECASE)
 SHELL_SECRET_RE = re.compile(
     r"\b([A-Za-z_]*(?:AUTH|TOKEN|SECRET|PASS|KEY)[A-Za-z_]*=)(['\"]?)(?!\[REDACTED:)[^'\"\s]{8,}",
     re.IGNORECASE,
@@ -97,14 +102,9 @@ def _replace_match(pattern, repl, text, count):
 
 
 def _assignment_repl(match):
-    redacted = "[REDACTED:assignment]"
-    if match.group("escaped") is not None:
-        return match.group("prefix") + match.group("escaped") + redacted
-    if match.group("double") is not None:
-        return match.group("prefix") + '"' + redacted + '"'
-    if match.group("single") is not None:
-        return match.group("prefix") + "'" + redacted + "'"
-    return match.group("prefix") + redacted
+    # At most one of the quotes is set. Only a plain one is closed in the match.
+    prefix, *quotes = (group or "" for group in match.groups())
+    return prefix + "".join(quotes) + "[REDACTED:assignment]" + quotes[5] + quotes[6]
 
 
 def _curl_redactions(text, count):
@@ -148,7 +148,7 @@ def scrub(text):
     if "-" in text:
         text, count = _curl_redactions(text, count)
     if "--" in text:
-        text, count = _replace_match(CLI_SECRET_RE, r"\1\2[REDACTED:assignment]", text, count)
+        text, count = _replace_match(CLI_SECRET_RE, r"\1[REDACTED:assignment]", text, count)
     if "=" in text or ":" in text:
         text, count = _replace_match(ASSIGNMENT_RE, _assignment_repl, text, count)
     for kind, prefixes, pattern in TOKEN_PATTERNS:

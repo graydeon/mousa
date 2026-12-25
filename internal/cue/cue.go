@@ -149,7 +149,10 @@ func PrimaryCommand(command string) string {
 	if len(segments) == 0 {
 		return ""
 	}
-	words := segments[0]
+	return primary(segments[0])
+}
+
+func primary(words []string) string {
 	program := filepath.Base(words[0])
 	args := make([]string, 0, 2)
 	for i := 1; i < len(words) && len(args) < 2; i++ {
@@ -222,19 +225,90 @@ func withoutPrefixes(words []string) []string {
 	return nil
 }
 
-// Words is a small shell lexer: quotes and backslashes group characters,
-// and ; & | ( ) and newlines end a command. It expands nothing.
+// Step is one pipeline of a command. What the output is piped into and where it
+// is redirected do not count: they say nothing about what was run.
+type Step struct {
+	// Raw holds the words of the pipeline's first real command, Words the same
+	// without assignments, sudo and similar. Words is empty when the pipeline only
+	// prepares or reports, such as cd or echo.
+	Raw, Words []string
+	// Primary is the command and subcommand of Words.
+	Primary string
+}
+
+// Steps returns the pipelines of a shell command in order.
+func Steps(command string) []Step {
+	var steps []Step
+	for _, segment := range lex(command[:min(len(command), maxCommand)]) {
+		raw := segment.arguments()
+		words := withoutPrefixes(raw)
+		step := Step{Raw: raw, Words: words}
+		if len(words) != 0 {
+			step.Primary = primary(words)
+		}
+		switch last := len(steps) - 1; {
+		case !segment.piped || last < 0:
+			steps = append(steps, step)
+		case len(steps[last].Words) == 0:
+			steps[last] = step // echo x | tool
+		}
+	}
+	return steps
+}
+
+// segment is one simple command. redirects marks the words that are unquoted
+// redirections, and piped says that it reads the output of the one before.
+type segment struct {
+	words     []string
+	redirects []bool
+	piped     bool
+}
+
+// arguments returns the words without redirections and their files.
+func (s segment) arguments() []string {
+	var words []string
+	for i := 0; i < len(s.words); i++ {
+		if !s.redirects[i] {
+			words = append(words, s.words[i])
+		} else if strings.HasSuffix(s.words[i], ">") || strings.HasSuffix(s.words[i], "<") {
+			i++ // the file is the next word
+		}
+	}
+	return words
+}
+
+// Words splits a command into its simple commands and their words.
 func Words(command string) [][]string {
 	var segments [][]string
-	var words []string
+	for _, segment := range lex(command) {
+		segments = append(segments, segment.words)
+	}
+	return segments
+}
+
+// lex is a small shell lexer: quotes and backslashes group characters,
+// and ; & | ( ) and newlines end a command. It expands nothing.
+func lex(command string) []segment {
+	var segments []segment
+	var current segment
 	var word strings.Builder
-	inWord := false
+	inWord, quoted := false, false
 	var quote byte
 	endWord := func() {
 		if inWord {
-			words = append(words, word.String())
+			text := word.String()
+			operator := strings.TrimLeft(text, "0123456789&")
+			current.words = append(current.words, text)
+			current.redirects = append(current.redirects, !quoted && operator != "" && (operator[0] == '>' || operator[0] == '<'))
 			word.Reset()
-			inWord = false
+			inWord, quoted = false, false
+		}
+	}
+	endSegment := func() {
+		endWord()
+		if len(current.words) != 0 {
+			segments = append(segments, current)
+			current = segment{}
 		}
 	}
 	for i := 0; i < len(command); i++ {
@@ -243,6 +317,7 @@ func Words(command string) [][]string {
 		case b == '\\' && quote != '\'' && i+1 < len(command):
 			i++
 			if command[i] != '\n' {
+				quoted = quoted || !inWord
 				word.WriteByte(command[i])
 				inWord = true
 			}
@@ -253,6 +328,7 @@ func Words(command string) [][]string {
 				word.WriteByte(b)
 			}
 		case b == '\'' || b == '"':
+			quoted = quoted || !inWord
 			quote, inWord = b, true
 		case b == ' ' || b == '\t':
 			endWord()
@@ -260,20 +336,22 @@ func Words(command string) [][]string {
 			word.WriteByte(b)
 			inWord = true
 		case strings.IndexByte(";&|()\n", b) >= 0:
-			endWord()
-			if len(words) != 0 {
-				segments = append(segments, words)
-				words = nil
+			endSegment()
+			switch {
+			case b == '|' && i+1 < len(command) && command[i+1] == '|':
+				i++
+				current.piped = false
+			case b == '|':
+				current.piped = true
+			case b != '\n' && b != '&': // a pipeline goes on after |& and a line end
+				current.piped = false
 			}
 		default:
 			word.WriteByte(b)
 			inWord = true
 		}
 	}
-	endWord()
-	if len(words) != 0 {
-		segments = append(segments, words)
-	}
+	endSegment()
 	return segments
 }
 

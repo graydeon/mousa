@@ -24,10 +24,12 @@ configuration if that file does not exist. An existing configuration is never
 changed. With a served endpoint the notes go to the served store, and the
 collection `recall` is left to its owner.
 
-A fix is a similar command that passed shortly after the same program failed, or
-an edit of a file the error names followed by the same command passing. Each is one
-note in source `memory`, at a path under `gotchas/`, with secrets redacted and
-the home directory written as `~`. Redaction matches known secret shapes and
+A fix is another attempt that passed shortly after a command failed: the same
+program on at least the same arguments in the same directory, with an option or
+a step changed or added. An edit of a file the error names, followed by the same
+command passing, is one too. When the link is in doubt, nothing is recorded. Each
+fix is one note in source `memory`, at a path under `gotchas/`, with secrets
+redacted and the home directory written as `~`. Redaction matches known secret shapes and
 cannot recognise every secret. Running init again writes nothing for an
 unchanged pattern and supersedes the note of a changed one. A note you hide
 stays hidden.
