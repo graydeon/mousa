@@ -489,3 +489,30 @@ func TestJSONLLegacyRecordCannotOverwriteImportedMemory(t *testing.T) {
 		t.Fatalf("legacy overwrite replaced imported memory: %v", item)
 	}
 }
+
+// TestImportedMemoryReturnsToEarlierText undoes an edit: the current text
+// differs, so the old text is a change even though its revision is stored.
+func TestImportedMemoryReturnsToEarlierText(t *testing.T) {
+	run, _ := setup(t)
+	const source = "pipeline/undone-edit"
+	line := func(id, text, author string, at int) string {
+		return fmt.Sprintf(`{"text":%q,"time":%d,"author":%q,"origin_system":"markdown","origin_id":%q}`, text, at, author, id) + "\n"
+	}
+	jsonlSync(t, run, source, line("notes/a@b.md", "The ferry leaves friday.", "adapter", 1000))
+	jsonlSync(t, run, source, line("notes/a@b.md", "The ferry leaves monday.", "adapter", 2000))
+	back := line("notes/a@b.md", "The ferry leaves friday.", "adapter", 3000)
+	report := jsonlSync(t, run, source, back+line("notes/later.md", "The later ferry record.", "adapter", 3000))
+	if lenOf(report, "updated") != 1 || lenOf(report, "added") != 1 {
+		t.Fatalf("return to earlier text = %v, want one update and the later record added", report)
+	}
+	out, _ := run.run(false, "query", "--source", source, "ferry")
+	if !strings.Contains(out, "friday") || strings.Contains(out, "monday") || !strings.Contains(out, "later ferry") {
+		t.Fatalf("query after the undone edit: %s", out)
+	}
+	if replay := jsonlSync(t, run, source, back); lenOf(replay, "unchanged") != 1 {
+		t.Fatalf("replay = %v, want unchanged", replay)
+	}
+	// The current text still keeps its time.
+	run.runInput(line("notes/a@b.md", "The ferry leaves friday.", "adapter", 4000), true, "sync", "--source", source)
+	run.run(false, "verify")
+}

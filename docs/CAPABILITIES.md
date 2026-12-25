@@ -19,7 +19,8 @@ pair is the local item ID. The document revision is stored as
 the observation keeps the original `time`. The
 source time never becomes activation or capture time. Replaying the same line
 is unchanged, changed text revises the item in place, and unchanged text with
-changed author or time conflicts. A legacy item already using the same item ID
+changed author or time conflicts. Going back to earlier text is a change and
+takes the new time. A legacy item already using the same item ID
 is not overwritten. Portable memory objects cannot use `id` or `deleted`.
 
 ```jsonl

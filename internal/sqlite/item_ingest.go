@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/graydeon/mousa/internal/mousa"
 )
@@ -32,7 +33,19 @@ func (store *Store) ApplyItemIngest(ctx context.Context, source mousa.Source, ob
 			return err
 		}
 		if originTime != nil {
-			result, err := conn.ExecContext(ctx, `UPDATE observations SET origin_time_usec = ? WHERE id = ? AND (origin_time_usec IS NULL OR origin_time_usec = ?)`, *originTime, observation.ID[:], *originTime)
+			// Only the item's current text keeps its time. Earlier text that
+			// comes back is a change and takes the time it came back with.
+			itemID := strings.TrimPrefix(observation.ExternalObservationID, "item/")
+			if at := strings.LastIndexByte(itemID, '@'); at >= 0 {
+				itemID = itemID[:at]
+			}
+			result, err := conn.ExecContext(ctx, `UPDATE observations SET origin_time_usec = ?1 WHERE id = ?2 AND (
+				origin_time_usec IS NULL OR origin_time_usec = ?1 OR EXISTS (
+					SELECT 1 FROM local_items li
+					JOIN representation_inputs ri ON ri.representation_id = li.representation_id
+					JOIN artifacts a ON a.id = ri.artifact_id
+					WHERE li.source_id = ?3 AND li.item_id = ?4 AND a.observation_id <> ?2))`,
+				*originTime, observation.ID[:], source.ID[:], itemID)
 			if err != nil {
 				return classify("write item origin time", err)
 			}
