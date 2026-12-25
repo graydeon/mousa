@@ -36,7 +36,8 @@ func moveCommand(ctx context.Context, storePath string, client *nativeClient, ar
 	item := flags.String("item", "", "document item ID to move")
 	prefix := flags.String("prefix", "", "path prefix ending in / to rewrite")
 	to := flags.String("to", "", "destination path, or destination prefix ending in /")
-	if err := flags.Parse(args); err != nil {
+	positional, err := parseQueryFlags(flags, args)
+	if err != nil {
 		return usageError{err.Error()}
 	}
 	selector := mousa.MoveSelector{ItemID: *item, Prefix: *prefix, To: *to}
@@ -48,7 +49,7 @@ func moveCommand(ctx context.Context, storePath string, client *nativeClient, ar
 		selector.NoteID = id
 	}
 	if client != nil {
-		if *sourceID == "" || len(flags.Args()) != 0 {
+		if *sourceID == "" || len(positional) != 0 {
 			return usageError{"endpoint move requires --source <external-id>; directory moves stay offline"}
 		}
 		result, err := client.post(ctx, "/v1/moves", nativeMove{
@@ -60,7 +61,7 @@ func moveCommand(ctx context.Context, storePath string, client *nativeClient, ar
 		}
 		return emitRawResult(result)
 	}
-	source, _, err := selectSource(*sourceID, flags.Args(), "move")
+	source, _, err := selectSource(*sourceID, positional, "move")
 	if err != nil {
 		return err
 	}

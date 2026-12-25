@@ -250,3 +250,18 @@ func TestHideNamesTheFailingID(t *testing.T) {
 		t.Fatalf("stderr = %q", stderr)
 	}
 }
+
+// The help shows move <dir> before its options; both orders work.
+func TestMoveTakesTheDirectoryFirstOrLast(t *testing.T) {
+	run, root := setup(t)
+	writeFile(t, root, "a.txt", "Harbor text.")
+	run.run(false, "sync", root)
+	for _, args := range [][]string{
+		{"move", root, "--item", "a.txt", "--to", "b.txt"},
+		{"move", "--item", "a.txt", "--to", "c.txt", root},
+	} {
+		if _, moved := run.run(false, args...); len(moved["moved"].([]any)) != 1 {
+			t.Fatalf("%v moved %v", args[1:], moved)
+		}
+	}
+}
