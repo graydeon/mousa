@@ -49,7 +49,7 @@ func TestRetries(t *testing.T) {
 		{"cd /w/one && go build ./...", "cd /w/two && go build -v ./...", false},
 		{"python3 - <<'E'\nimport a\nE", "python3 - <<'E'\nimport b\nE", false},
 	} {
-		if got := retries(attempt{test.failed, "/w"}, attempt{test.passed, "/w"}); got != test.want {
+		if got, _ := retries(attempt{test.failed, "/w"}, attempt{test.passed, "/w"}); got != test.want {
 			t.Errorf("retries(%q, %q) = %v", test.failed, test.passed, got)
 		}
 	}
@@ -88,6 +88,31 @@ func TestUnrelatedCommandIsNoFix(t *testing.T) {
 	} {
 		if got := mined(test.failed, test.errorText, "", test.passed); got != test.want {
 			t.Errorf("%q then %q: fix = %q, want %q", test.failed, test.passed, got, test.want)
+		}
+	}
+}
+
+func TestEditIsTheFixWhenTheCommandIsRespelled(t *testing.T) {
+	const undefined = "./cmd/tax/main.go:9:2: undefined: Levy"
+	for _, test := range []struct{ failed, edit, passed, want string }{
+		{"go vet ./cmd/tax", "/w/cmd/tax/main.go", "go vet ./cmd/tax", "edit cmd/tax/main.go"},
+		{"go vet ./cmd/tax 2>&1", "/w/cmd/tax/main.go", "go vet ./cmd/tax", "edit cmd/tax/main.go"},
+		{"go vet ./cmd/tax", "/w/cmd/tax/main.go", "go vet -v ./cmd/tax 2>&1 | head -5", "edit cmd/tax/main.go"},
+		{"cd /w && go vet ./cmd/tax", "/w/cmd/tax/main.go", "go vet ./cmd/tax; echo $?", "edit cmd/tax/main.go"},
+		{"go vet ./cmd/tax", "/w/cmd/tax/main.go", "gofmt -l . && go vet ./cmd/tax", "edit cmd/tax/main.go"},
+		// The passing command did not check the edit.
+		{"go vet ./cmd/tax", "/w/cmd/tax/main.go", "go vet ./cmd/docs", ""},
+		{"go vet ./cmd/tax", "/w/cmd/tax/main.go", "cd /other && go vet ./cmd/tax", ""},
+		// The error does not name the edited file.
+		{"go vet ./cmd/tax", "/w/README.md", "go vet ./cmd/tax 2>&1", ""},
+		// Without an edit, the failed command in other words is no fix.
+		{"go vet ./cmd/tax 2>&1", "", "go vet ./cmd/tax | head -5", ""},
+		{"go vet ./cmd/tax", "", "set -e; cd /w; go vet ./cmd/tax && go test ./cmd/tax", ""},
+		{"go vet ./cmd/tax", "", "GOFLAGS=-mod=mod go vet ./cmd/tax", "GOFLAGS=-mod=mod go vet ./cmd/tax"},
+		{"go vet ./cmd/tax", "", "git diff | cat; go vet ./cmd/tax", ""},
+	} {
+		if got := mined(test.failed, undefined, test.edit, test.passed); got != test.want {
+			t.Errorf("%q, edit %q, %q: fix = %q, want %q", test.failed, test.edit, test.passed, got, test.want)
 		}
 	}
 }

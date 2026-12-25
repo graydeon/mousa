@@ -137,7 +137,9 @@ func (m *miner) add(call Call) {
 		signature := ""
 		waiting := m.open[:0]
 		for _, f := range m.open {
-			if f.primary != primary {
+			// After an edit the retry may come behind other commands. Without one
+			// the fix is the command itself, so it must be about the same program.
+			if f.primary != primary && f.edited == "" {
 				waiting = append(waiting, f)
 				continue
 			}
@@ -149,23 +151,23 @@ func (m *miner) add(call Call) {
 				waiting = append(waiting, f)
 				continue
 			}
+			again, changed := retries(f.attempt, attempt{input.Command, call.CWD})
 			fix := ""
 			switch {
 			case testSummary.MatchString(f.signature):
 				// Tests that failed say nothing reusable, whether the code was edited
 				// or other tests were run.
-			case input.Command != f.command:
-				if !retries(f.attempt, attempt{input.Command, call.CWD}) {
-					// The same program doing something else is no fix.
-					waiting = append(waiting, f)
-					continue
-				}
-				fix = oneLine(redact.Text(input.Command))
+			case !again:
+				// The same program doing something else is no fix.
+				waiting = append(waiting, f)
+				continue
 			case f.edited != "":
 				fix = "edit " + f.edited
+			case changed:
+				fix = oneLine(redact.Text(input.Command))
 			}
 			if fix != "" {
-				m.found = append(m.found, incident{signature: f.signature, command: redact.Text(primary), fix: fix,
+				m.found = append(m.found, incident{signature: f.signature, command: redact.Text(f.primary), fix: fix,
 					session: f.session, passID: call.ToolUseID, at: call.Time})
 			}
 		}
@@ -173,23 +175,35 @@ func (m *miner) add(call Call) {
 	}
 }
 
-// retries reports whether a command is another attempt at the failed one. The
-// hook tells an agent to run what is recorded, so a doubtful pair is not one:
-// every step of the failed command must come back, in the same directory.
-func retries(failed, passed attempt) bool {
+// retries reports whether a command is another attempt at the failed one, and
+// whether anything changed that could have made it pass. The hook tells an agent
+// to run what is recorded, so a doubtful pair is no attempt: every step of the
+// failed command must come back, in the same directory.
+func retries(failed, passed attempt) (again, changed bool) {
 	before, after := cue.Steps(failed.command), cue.Steps(passed.command)
-	end := 0
-	for _, step := range before {
+	last, end := 0, 0
+	for i, step := range before {
 		if len(step.Words) == 0 {
 			continue
 		}
 		at := slices.IndexFunc(after, func(other cue.Step) bool { return repeats(step, other) })
 		if at < 0 {
-			return false
+			return false, false
 		}
-		end = max(end, at+1)
+		last, end = i+1, max(end, at+1)
 	}
-	return end > 0 && directory(failed.cwd, before) == directory(passed.cwd, after[:end])
+	before, after = before[:last], after[:end]
+	if last == 0 || directory(failed.cwd, before) != directory(passed.cwd, after) {
+		return false, false
+	}
+	return true, !slices.EqualFunc(effective(before), effective(after), func(a, b cue.Step) bool { return slices.Equal(a.Raw, b.Raw) })
+}
+
+// effective drops the steps that only print, and cd, which directory covers.
+func effective(steps []cue.Step) []cue.Step {
+	return slices.DeleteFunc(slices.Clone(steps), func(step cue.Step) bool {
+		return len(step.Words) == 0 && slices.Contains([]string{"cd", "echo", "printf", "set", "true", ":", "#"}, step.Raw[0])
+	})
 }
 
 // repeats reports whether a step does what the failed one tried to do: the same
