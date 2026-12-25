@@ -60,10 +60,14 @@ type incident struct {
 	at                                       time.Time
 }
 
+// attempt is a shell command and the directory it started in.
+type attempt struct{ command, cwd string }
+
 type failure struct {
-	signature, primary, command, output, session string
-	edited                                       string
-	left                                         int
+	attempt
+	signature, primary, output, session string
+	edited                              string
+	left                                int
 }
 
 // occurrence is one time an error came up. Failed retries of the same error
@@ -147,14 +151,17 @@ func (m *miner) add(call Call) {
 			}
 			fix := ""
 			switch {
+			case testSummary.MatchString(f.signature):
+				// Tests that failed say nothing reusable, whether the code was edited
+				// or other tests were run.
 			case input.Command != f.command:
-				if !retries(f.command, input.Command) {
+				if !retries(f.attempt, attempt{input.Command, call.CWD}) {
 					// The same program doing something else is no fix.
 					waiting = append(waiting, f)
 					continue
 				}
 				fix = oneLine(redact.Text(input.Command))
-			case f.edited != "" && !testSummary.MatchString(f.signature):
+			case f.edited != "":
 				fix = "edit " + f.edited
 			}
 			if fix != "" {
@@ -166,26 +173,92 @@ func (m *miner) add(call Call) {
 	}
 }
 
-// retries reports whether a command is another attempt at the failed one: they
-// share at least half of the arguments of the shorter command.
-func retries(failed, passed string) bool {
-	arguments := func(command string) map[string]bool {
-		set := map[string]bool{}
-		for _, words := range cue.Words(command[:min(len(command), 4<<10)]) {
-			for _, word := range words[1:] {
-				set[word] = true
+// retries reports whether a command is another attempt at the failed one. The
+// hook tells an agent to run what is recorded, so a doubtful pair is not one:
+// every step of the failed command must come back, in the same directory.
+func retries(failed, passed attempt) bool {
+	before, after := cue.Steps(failed.command), cue.Steps(passed.command)
+	end := 0
+	for _, step := range before {
+		if len(step.Words) == 0 {
+			continue
+		}
+		at := slices.IndexFunc(after, func(other cue.Step) bool { return repeats(step, other) })
+		if at < 0 {
+			return false
+		}
+		end = max(end, at+1)
+	}
+	return end > 0 && directory(failed.cwd, before) == directory(passed.cwd, after[:end])
+}
+
+// repeats reports whether a step does what the failed one tried to do: the same
+// program and subcommand on at least the same operands. Options may come and go,
+// but one with another value can select other work, as -run=TestB does.
+func repeats(failed, passed cue.Step) bool {
+	if failed.Primary != passed.Primary {
+		return false
+	}
+	want, have := operands(failed), operands(passed)
+	// With no operand in common, a new one can narrow the work to what never
+	// failed: go build, then go build ./cmd/docs.
+	if len(want) == 0 && len(have) != 0 {
+		return false
+	}
+	for _, word := range want {
+		if !slices.Contains(have, word) {
+			return false
+		}
+	}
+	for _, word := range failed.Raw {
+		name := setting(word)
+		if name != "" && !slices.Contains(passed.Raw, word) &&
+			slices.ContainsFunc(passed.Raw, func(other string) bool { return setting(other) == name }) {
+			return false
+		}
+	}
+	return true
+}
+
+// operands returns the arguments of a step that are no option, setting or
+// subcommand. The value of an option counts, since it cannot be told apart.
+func operands(step cue.Step) []string {
+	subcommand := strings.Fields(step.Primary)[1:]
+	var found []string
+	for _, word := range step.Words[1:] {
+		if len(subcommand) != 0 && word == subcommand[0] {
+			subcommand = subcommand[1:]
+			continue
+		}
+		if setting(word) == "" && !strings.HasPrefix(word, "-") {
+			found = append(found, word)
+		}
+	}
+	return found
+}
+
+var settingName = regexp.MustCompile(`^(?:-[\w.-]+|[A-Za-z_]\w*)$`)
+
+// setting returns the name in --name=value or NAME=value, else "".
+func setting(word string) string {
+	if name, _, ok := strings.Cut(word, "="); ok && settingName.MatchString(name) {
+		return name
+	}
+	return ""
+}
+
+// directory is where the last of the steps runs.
+func directory(cwd string, steps []cue.Step) string {
+	for _, step := range steps {
+		if len(step.Raw) == 2 && step.Raw[0] == "cd" {
+			if dir := step.Raw[1]; filepath.IsAbs(dir) {
+				cwd = dir
+			} else {
+				cwd = filepath.Join(cwd, dir)
 			}
 		}
-		return set
 	}
-	a, b := arguments(failed), arguments(passed)
-	shared := 0
-	for word := range a {
-		if b[word] {
-			shared++
-		}
-	}
-	return 2*shared >= min(len(a), len(b))
+	return filepath.Clean(cwd)
 }
 
 // fail opens a failure. Only a command that ran and exited nonzero counts: a
@@ -211,7 +284,7 @@ func (m *miner) fail(call Call, primary, command string) {
 	if !slices.ContainsFunc(m.open, func(f failure) bool { return f.signature == signature }) {
 		m.seen = append(m.seen, occurrence{signature, call.ToolUseID, call.SessionID, call.Time})
 	}
-	m.open = append(m.open, failure{signature: signature, primary: primary, command: command,
+	m.open = append(m.open, failure{attempt: attempt{command, call.CWD}, signature: signature, primary: primary,
 		output: output, session: call.SessionID, left: window})
 }
 

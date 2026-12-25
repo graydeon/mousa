@@ -145,3 +145,21 @@ func TestTermsAndRepoRoot(t *testing.T) {
 		t.Errorf("RepoRoot = %q, want %q", got, root)
 	}
 }
+
+func TestSteps(t *testing.T) {
+	for command, want := range map[string]string{
+		"cd /w && FOO=1 go vet ./x 2>&1 | tail -5": "cd /w; FOO=1 go vet ./x",
+		"go vet ./x >out.txt 2> err.txt < in":      "go vet ./x",
+		"go vet ./x &>log || make a |& tee b":      "go vet ./x; make a",
+		"echo y | tool a |\n sort\nls '>a' \\>b":   "tool a; ls >a >b",
+		"cat <<'E' > f\nbody\nE":                   "cat; body; E",
+	} {
+		var got []string
+		for _, step := range Steps(command) {
+			got = append(got, strings.Join(step.Raw, " "))
+		}
+		if joined := strings.Join(got, "; "); joined != want {
+			t.Errorf("Steps(%q) = %q, want %q", command, joined, want)
+		}
+	}
+}
