@@ -1,5 +1,6 @@
 #!/bin/sh
 # Shows the hook on synthetic data, in a temporary HOME that is removed on exit.
+# This script stands in for Claude Code: it runs the commands and calls the hook.
 # Nothing of yours is read or changed. Builds the checkout if Go is installed,
 # and otherwise uses the mousa on your PATH.
 #
@@ -42,20 +43,52 @@ for session in monday tuesday; do
 	} >"$project/$session.jsonl"
 done
 
-say() { printf '\n$ %s\n' "$*"; }
+# The tool in those sessions: a stub that really fails, and really passes with
+# the flag.
+cat >"$demo/bin/tidesync" <<EOF
+#!/bin/sh
+[ "\$*" = 'pull --rebuild-cache' ] && echo 'pulled 12 records' && exit
+echo '$error' >&2
+exit 1
+EOF
+chmod +x "$demo/bin/tidesync"
 
-# event NAME COMMAND FIELD sends one hook payload, as Claude Code would.
-event() {
-	printf '{"session_id":"today","cwd":"/work/demo","tool_name":"Bash","tool_input":{"command":"%s"},%s}' "$2" "$3" |
-		mousa hook --event "$1" --timeout 2s
+# With DEMO_PACE=1 the script pauses, for the recording in the README.
+pause() { [ -z "${DEMO_PACE:-}" ] || sleep "$1"; }
+note() { printf '\n\033[36m# %s\033[0m\n' "$*"; pause 1.6; }
+show() { printf '\033[1m$ %s\033[0m\n' "$*"; pause 0.8; }
+
+# agent COMMAND runs it and gives the result to the hook as Claude Code would.
+# Whatever the hook prints is what the agent is told. Mostly it prints nothing.
+agent() {
+	show "$1"
+	if output=$($1 2>&1); then
+		event=PostToolUse
+		result="\"tool_response\":{\"stdout\":\"$output\"}"
+	else
+		event=PostToolUseFailure
+		result="\"error\":\"Exit code 1\\n$output\""
+	fi
+	printf '%s\n' "$output"
+	pause 1.5
+	told=$(printf '{"session_id":"today","cwd":"/work/demo","tool_name":"Bash","tool_input":{"command":"%s"},%s}' "$1" "$result" |
+		mousa hook --event "$event" --timeout 2s |
+		sed 's/.*"additionalContext":"//; s/"}}$//')
+	[ -n "$told" ] || return 0
+	note 'The hook recognises the error and tells the agent:'
+	printf '\033[33m%s\033[0m\n' "$told" | fold -s -w 84
+	pause 6
 }
 
-say mousa init
+note 'Two old Claude Code sessions (made up) hit the same error and fixed it.'
+show 'mousa init'
 mousa init
-say mousa doctor
-mousa doctor
+pause 2.5
 
-printf '\n# The agent runs a command that works. The hook says nothing:\n'
-event PostToolUse 'git status' '"tool_response":{"stdout":""}'
-printf '\n# The agent hits the old error. The hook hands it the fix:\n'
-event PostToolUseFailure 'tidesync pull' "\"error\":\"Exit code 1\\n$error\""
+note 'A new session. The old error comes back.'
+agent 'tidesync pull'
+[ -n "$told" ] || { echo 'demo: the hook said nothing about the old error' >&2; exit 1; }
+note 'The agent uses the fix. This time the hook stays silent.'
+agent 'tidesync pull --rebuild-cache'
+[ -z "$told" ] || { echo 'demo: the hook spoke after a command that passed' >&2; exit 1; }
+pause 3
