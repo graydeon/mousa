@@ -1,5 +1,6 @@
-// Package cue turns one Claude Code hook payload into the few exact terms that
-// are worth looking up in memory. Only Decode reads and only RepoRoot looks at
+// Package cue turns one hook payload into the few exact terms that are worth
+// looking up in memory. The payload has the shape Claude Code sends; Decode
+// brings what Codex, Grok and Pi send into that shape. Only Decode reads and only RepoRoot looks at
 // the file system.
 package cue
 
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 )
 
 // Hook event names as Claude Code sends them. SessionStartCompact is the
@@ -53,7 +55,41 @@ func Decode(r io.Reader) (Event, error) {
 		_, err := io.Copy(io.Discard, r)
 		return event, errors.Join(errors.New("hook payload is too large"), err)
 	}
-	return event, json.Unmarshal(trimStrings(data.Bytes()), &event)
+	err := json.Unmarshal(trimStrings(data.Bytes()), &event)
+	event.normalize()
+	return event, err
+}
+
+// toolNames maps what other agents call a tool to the name Claude Code uses.
+var toolNames = map[string]string{
+	"run_terminal_command": "Bash", "Shell": "Bash", "bash": "Bash", "shell": "Bash", "exec_command": "Bash",
+	"read_file": "Read", "read": "Read",
+	"search_replace": "Edit", "hashline_edit": "Edit", "StrReplace": "Edit", "edit": "Edit",
+	"write": "Write",
+}
+
+// normalize renames the tool, and turns a Codex patch into an edit of its
+// first file: a patch is no shell command, though Codex sends it as one.
+func (event *Event) normalize() {
+	if name, ok := toolNames[event.ToolName]; ok {
+		event.ToolName = name
+	}
+	if event.ToolName != "apply_patch" {
+		return
+	}
+	var input struct {
+		Command string `json:"command"`
+	}
+	_ = json.Unmarshal(event.ToolInput, &input)
+	file := ""
+	for line := range strings.SplitSeq(input.Command, "\n") {
+		if _, name, ok := strings.Cut(line, " File: "); ok && strings.HasPrefix(line, "*** ") {
+			file = strings.TrimSpace(name)
+			break
+		}
+	}
+	event.ToolName = "Edit"
+	event.ToolInput, _ = json.Marshal(map[string]string{"file_path": file})
 }
 
 // trimStrings cuts the middle out of long JSON string literals without parsing

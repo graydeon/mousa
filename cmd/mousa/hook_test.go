@@ -272,3 +272,24 @@ func TestHookServedStore(t *testing.T) {
 		t.Errorf("context = %q", text)
 	}
 }
+
+// Codex sends the bare output of a command in PostToolUse, and Grok an object
+// with the exit code under its own tool name.
+func TestHookOtherAgents(t *testing.T) {
+	h := newHookRun(t)
+	h.remember("gotchas/0123456789ab", gotcha())
+	for session, response := range map[string]any{
+		"codex": hookFailure + "\n",
+		"grok":  map[string]any{"type": "Bash", "exit_code": 1, "output_for_prompt": hookFailure},
+	} {
+		tool := "Bash"
+		if session == "grok" {
+			tool = "run_terminal_command"
+		}
+		event, _ := json.Marshal(map[string]any{"session_id": session, "cwd": "/w/app", "hook_event_name": cue.PostToolUse,
+			"tool_name": tool, "tool_input": map[string]string{"command": "go build"}, "tool_response": response})
+		if text := injectedContext(t, cue.PostToolUse, h.hook(cue.PostToolUse, "10s", event)); !strings.Contains(text, "edit internal/frob.go") {
+			t.Errorf("%s: context = %q", session, text)
+		}
+	}
+}

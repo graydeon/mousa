@@ -215,8 +215,9 @@ commands:
                             store them as notes and install the hooks
   doctor [--claude-dir DIR]
                             check binary, store, hooks and hook latency
-  hooks install|uninstall [--claude-dir DIR]
-                            add or remove the Claude Code hooks in settings.json
+  hooks install|uninstall [--agent NAME] [--dir DIR]
+                            add or remove the hook in claude-code (default),
+                            codex, grok, hermes, omp or pi
   migrate                     upgrade a schema-11 or schema-12 store in place (offline)
   version                   print this binary's source commit (JSON)
   help                      print this text
@@ -250,7 +251,7 @@ commands:
                             run against a served store named by -endpoint,
                             MOUSA_ENDPOINT or the client configuration
   hook --event PostToolUse|PostToolUseFailure|SessionStartCompact
-                            read one Claude Code hook event from stdin and print
+                            read one hook event of an agent from stdin and print
                             a memory note only when it matches; else silent, exit 0;
                             --timeout 50ms, --collection recall, --budget-bytes 400
   agent add NAME --config FILE [--token-file PATH]

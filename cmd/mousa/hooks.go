@@ -20,8 +20,41 @@ import (
 // servedHookTimeout leaves room for a served query, which crosses a socket.
 const servedHookTimeout = "150ms"
 
+type wantedHook struct{ event, matcher, argument string }
+
+// hookAgent is where one agent keeps its hooks and which of them Mousa owns.
+// Codex and Grok read the hook file format of Claude Code. An agent without
+// hooks of that kind gets an extension file instead.
+type hookAgent struct {
+	// env names the variable that moves the configuration directory, and home
+	// is its default below the home directory.
+	env, home string
+	file      string
+	hooks     []wantedHook
+	// extension is the source of the extension file and manifest a second file
+	// beside it, as name and content.
+	extension string
+	manifest  [2]string
+	// note says what the agent still needs before it runs the hook.
+	note string
+}
+
+var hookAgents = map[string]hookAgent{
+	"claude-code": {env: "CLAUDE_CONFIG_DIR", home: ".claude", file: "settings.json", hooks: wantedHooks},
+	"codex": {env: "CODEX_HOME", home: ".codex", file: "hooks.json", hooks: []wantedHook{
+		{cue.PostToolUse, "Bash|apply_patch", cue.PostToolUse},
+	}, note: "Codex asks you to review a new hook before it runs it: open /hooks in Codex."},
+	"grok": {env: "GROK_HOME", home: ".grok", file: "hooks/mousa.json", hooks: wantedHooks[:2],
+		note: "Grok also runs the hooks of Claude Code. Install one of the two, not both."},
+	"pi":  {env: "PI_CODING_AGENT_DIR", home: ".pi/agent", file: "extensions/mousa.ts", extension: piExtension},
+	"omp": {env: "PI_CODING_AGENT_DIR", home: ".omp/agent", file: "extensions/mousa.ts", extension: piExtension},
+	"hermes": {env: "HERMES_HOME", home: ".hermes", file: "plugins/mousa-recall/__init__.py", extension: hermesPlugin,
+		manifest: [2]string{"plugin.yaml", "name: mousa-recall\nversion: \"1.0\"\ndescription: Adds the recorded fix when an error from Mousa's memory comes back\nprovides_hooks:\n  - transform_tool_result\n"},
+		note:     "Hermes loads it once you run: hermes plugins enable mousa-recall"},
+}
+
 // wantedHooks are the Claude Code entries Mousa owns, one per event.
-var wantedHooks = []struct{ event, matcher, argument string }{
+var wantedHooks = []wantedHook{
 	{cue.PostToolUseFailure, "", cue.PostToolUseFailure},
 	{cue.PostToolUse, "Bash|Edit|Write|Read", cue.PostToolUse},
 	{cue.SessionStart, "compact", cue.SessionStartCompact},
@@ -31,19 +64,38 @@ func hooksCommand(endpoint string, memoryFlags, args []string) error {
 	if len(args) == 0 || (args[0] != "install" && args[0] != "uninstall") {
 		return usageError{"hooks requires install or uninstall"}
 	}
+	install := args[0] == "install"
 	flags := newCommandFlags("hooks " + args[0])
-	claudeDir := flags.String("claude-dir", "", "Claude Code configuration directory")
+	name := flags.String("agent", "claude-code", "agent: claude-code, codex, grok, pi, omp or hermes")
+	dir := flags.String("dir", "", "configuration directory of the agent")
+	flags.StringVar(dir, "claude-dir", "", "the same as --dir")
 	if err := flags.Parse(args[1:]); err != nil {
 		return usageError{err.Error()}
 	}
 	if flags.NArg() != 0 {
 		return usageError{"hooks " + args[0] + " takes no arguments"}
 	}
-	dir, err := resolveClaudeDir(*claudeDir)
-	if err != nil {
-		return err
+	agent, ok := hookAgents[*name]
+	if !ok {
+		return usageError{"hooks knows the agents claude-code, codex, grok, pi, omp and hermes"}
 	}
-	changed, err := editHooks(dir, args[0] == "install", endpoint != "", memoryFlags)
+	if *dir == "" {
+		if *dir = os.Getenv(agent.env); *dir == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return errors.New("cannot resolve the home directory; pass --dir")
+			}
+			*dir = filepath.Join(home, agent.home)
+		}
+	}
+	path := filepath.Join(*dir, agent.file)
+	var changed bool
+	var err error
+	if agent.hooks == nil {
+		changed, err = editExtension(path, agent, install, endpoint != "", memoryFlags)
+	} else {
+		changed, err = editHooks(path, agent.hooks, install, endpoint != "", memoryFlags)
+	}
 	if err != nil {
 		return err
 	}
@@ -51,9 +103,149 @@ func hooksCommand(endpoint string, memoryFlags, args []string) error {
 	if changed {
 		state = args[0] + "ed"
 	}
-	fmt.Printf("hooks: %s in %s\n", state, redact.Text(filepath.Join(dir, "settings.json")))
+	fmt.Printf("hooks: %s in %s\n", state, redact.Text(path))
+	if install && agent.note != "" {
+		fmt.Println(agent.note)
+	}
 	return nil
 }
+
+// extensionMark follows the comment sign in the first line of an extension
+// file Mousa writes. A file without it belongs to someone else.
+const extensionMark = " Written by `mousa hooks install`. `mousa hooks uninstall` removes it.\n"
+
+// editExtension writes or removes the extension that calls the hook from an
+// agent without hook files, and reports whether it changed anything. The file
+// starts with the path of this binary and its flags; a JSON string and a JSON
+// list of strings read the same in TypeScript and Python.
+func editExtension(path string, agent hookAgent, install, served bool, memoryFlags []string) (bool, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return false, errors.New("cannot resolve the path of this binary")
+	}
+	name := filepath.Base(path)
+	comment, assign := "//", "const %s = %s;\n"
+	if strings.HasSuffix(name, ".py") {
+		comment, assign = "#", "%s = %s\n"
+	}
+	original, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, fmt.Errorf("read %s: %w", name, err)
+	}
+	if err == nil && !bytes.HasPrefix(original, []byte(comment+extensionMark)) {
+		return false, fmt.Errorf("%s was not written by Mousa and was not changed", redact.Text(path))
+	}
+	second := filepath.Join(filepath.Dir(path), agent.manifest[0])
+	if !install {
+		if err != nil {
+			return false, nil
+		}
+		if agent.manifest[0] != "" {
+			_ = os.Remove(second)
+			defer os.Remove(filepath.Dir(path)) // only when it is empty
+		}
+		return true, os.Remove(path)
+	}
+	arguments := append(slices.Clone(memoryFlags), "hook")
+	if served {
+		arguments = append(arguments, "--timeout", servedHookTimeout)
+	}
+	list, _ := json.Marshal(arguments)
+	wanted := []byte(comment + extensionMark + fmt.Sprintf(assign, "mousa", jsonString(executable)) + fmt.Sprintf(assign, "flags", list) + agent.extension)
+	manifest, _ := os.ReadFile(second)
+	if bytes.Equal(original, wanted) && string(manifest) == agent.manifest[1] {
+		return false, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return false, err
+	}
+	if agent.manifest[0] != "" {
+		if err := os.WriteFile(second, []byte(agent.manifest[1]), 0o600); err != nil {
+			return false, fmt.Errorf("write %s: %w", agent.manifest[0], err)
+		}
+	}
+	temporary := fmt.Sprintf("%s.mousa-tmp-%d", path, os.Getpid())
+	if err := writeNewFile(temporary, wanted, 0o600); err != nil {
+		return false, fmt.Errorf("write %s: %w", name, err)
+	}
+	if err := os.Rename(temporary, path); err != nil {
+		_ = os.Remove(temporary)
+		return false, fmt.Errorf("replace %s: %w", name, err)
+	}
+	return true, nil
+}
+
+// hermesPlugin does for Hermes what piExtension does for Pi. Hermes gives the
+// result of a tool as one string, for its own tools a JSON object.
+const hermesPlugin = `import json
+import os
+import subprocess
+
+_TOOLS = {"terminal": "Bash", "read_file": "Read", "patch": "Edit", "write_file": "Write"}
+
+
+def _note(tool_name=None, args=None, result=None, session_id=None, parent_session_id=None, **_):
+    try:
+        session = session_id or parent_session_id
+        if not session or tool_name not in _TOOLS or not isinstance(result, str):
+            return None
+        try:
+            fields = json.loads(result)
+        except ValueError:
+            fields = None
+        if not isinstance(fields, dict):
+            fields = None
+        text = str(fields.get("output") or fields.get("error") or "") if fields else result
+        failed = bool(fields and fields.get("exit_code")) and tool_name == "terminal"
+        payload = {
+            "session_id": str(session), "cwd": os.environ.get("TERMINAL_CWD") or os.getcwd(), "tool_name": _TOOLS[tool_name],
+            "tool_input": args if isinstance(args, dict) else {}, "tool_response": {"stdout": text}, "error": text if failed else "",
+        }
+        run = subprocess.run([mousa, *flags, "--event", "PostToolUseFailure" if failed else "PostToolUse"],
+                             input=json.dumps(payload), capture_output=True, text=True, timeout=2)
+        note = json.loads(run.stdout)["hookSpecificOutput"]["additionalContext"] if run.stdout.strip() else ""
+        if not note:
+            return None
+        if fields is None:
+            return result + "\n" + note
+        return json.dumps({**fields, "memory_note": note}, ensure_ascii=False)
+    except Exception:
+        return None  # The hook is best effort: the session must never notice it.
+
+
+def register(ctx):
+    ctx.register_hook("transform_tool_result", _note)
+`
+
+// piExtension sends each result of a tool to the hook in the shape Claude
+// Code uses, and adds what the hook prints to the result the model reads.
+const piExtension = `// @ts-nocheck
+import { spawnSync } from "node:child_process";
+
+const tools = { bash: "Bash", read: "Read", edit: "Edit", write: "Write" };
+
+export default function (pi) {
+  pi.on("tool_result", (event, ctx) => {
+    try {
+      const session = ctx?.sessionManager?.getSessionId?.();
+      if (!session || !tools[event.toolName]) return;
+      const content = Array.isArray(event.content) ? event.content : [];
+      const text = content.filter((c) => c?.type === "text").map((c) => c.text).join("\n");
+      const failed = event.isError === true;
+      const payload = {
+        session_id: session, cwd: ctx?.cwd || process.cwd(), tool_name: tools[event.toolName], tool_use_id: event.toolCallId,
+        tool_input: event.input, tool_response: { stdout: text }, error: failed ? text : "",
+      };
+      const run = spawnSync(mousa, [...flags, "--event", failed ? "PostToolUseFailure" : "PostToolUse"],
+        { input: JSON.stringify(payload), encoding: "utf8", timeout: 2000 });
+      const note = run.stdout ? JSON.parse(run.stdout)?.hookSpecificOutput?.additionalContext : "";
+      if (note) return { content: [...content, { type: "text", text: note }] };
+    } catch {
+      // The hook is best effort: the session must never notice it.
+    }
+  });
+}
+`
 
 func resolveClaudeDir(flagValue string) (string, error) {
 	if flagValue != "" {
@@ -69,35 +261,35 @@ func resolveClaudeDir(flagValue string) (string, error) {
 	return filepath.Join(home, ".claude"), nil
 }
 
-// editHooks installs or removes Mousa's entries in <dir>/settings.json and
-// reports whether it wrote. Everything it does not own keeps its bytes apart
-// from whitespace. A change is preceded by a backup beside the file.
-func editHooks(dir string, install, served bool, memoryFlags []string) (bool, error) {
+// editHooks installs or removes Mousa's entries in a hook file and reports
+// whether it wrote. Everything it does not own keeps its bytes apart from
+// whitespace. A change is preceded by a backup beside the file.
+func editHooks(path string, wanted []wantedHook, install, served bool, memoryFlags []string) (bool, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return false, errors.New("cannot resolve the path of this binary")
 	}
-	path := filepath.Join(dir, "settings.json")
+	name := filepath.Base(path)
 	target := path
 	mode := fs.FileMode(0o600)
 	original, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		if _, err := os.Lstat(path); err == nil {
-			return false, errors.New("settings.json is a link to a missing file")
+			return false, fmt.Errorf("%s is a link to a missing file", name)
 		}
 		if !install {
 			return false, nil
 		}
 	case err != nil:
-		return false, fmt.Errorf("read settings.json: %w", err)
+		return false, fmt.Errorf("read %s: %w", name, err)
 	default:
 		if target, err = filepath.EvalSymlinks(path); err != nil {
-			return false, fmt.Errorf("resolve settings.json: %w", err)
+			return false, fmt.Errorf("resolve %s: %w", name, err)
 		}
 		info, err := os.Stat(target)
 		if err != nil {
-			return false, fmt.Errorf("read settings.json: %w", err)
+			return false, fmt.Errorf("read %s: %w", name, err)
 		}
 		mode = info.Mode().Perm()
 	}
@@ -105,16 +297,16 @@ func editHooks(dir string, install, served bool, memoryFlags []string) (bool, er
 	if source == nil {
 		source = []byte("{}")
 	}
-	updated, changed, err := rewriteHooks(source, executable, install, served, memoryFlags)
+	updated, changed, err := rewriteHooks(source, executable, wanted, install, served, memoryFlags)
 	if err != nil {
-		return false, fmt.Errorf("settings.json was not changed: %w", err)
+		return false, fmt.Errorf("%s was not changed: %w", name, err)
 	}
 	if !changed {
 		return false, nil
 	}
 	if original == nil {
 		updated = append(updated, '\n')
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return false, err
 		}
 	} else {
@@ -123,16 +315,16 @@ func editHooks(dir string, install, served bool, memoryFlags []string) (bool, er
 		}
 		backup := path + ".mousa-backup-" + time.Now().UTC().Format("20060102T150405.000000000Z")
 		if err := writeNewFile(backup, original, mode); err != nil {
-			return false, fmt.Errorf("back up settings.json: %w", err)
+			return false, fmt.Errorf("back up %s: %w", name, err)
 		}
 	}
 	temporary := fmt.Sprintf("%s.mousa-tmp-%d", target, os.Getpid())
 	if err := writeNewFile(temporary, updated, mode); err != nil {
-		return false, fmt.Errorf("write settings.json: %w", err)
+		return false, fmt.Errorf("write %s: %w", name, err)
 	}
 	if err := os.Rename(temporary, target); err != nil {
 		_ = os.Remove(temporary)
-		return false, fmt.Errorf("replace settings.json: %w", err)
+		return false, fmt.Errorf("replace %s: %w", name, err)
 	}
 	return true, nil
 }
@@ -342,7 +534,7 @@ func hookEntry(executable, argument string, served bool, memoryFlags []string) j
 // rewriteHooks returns settings with Mousa's entries as requested. An event
 // that already holds exactly the wanted entry is not touched, and only
 // containers emptied here are removed.
-func rewriteHooks(data []byte, executable string, install, served bool, memoryFlags []string) ([]byte, bool, error) {
+func rewriteHooks(data []byte, executable string, wantedHooks []wantedHook, install, served bool, memoryFlags []string) ([]byte, bool, error) {
 	settings, err := parseObject(data)
 	if err != nil {
 		return nil, false, err

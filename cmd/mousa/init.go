@@ -81,7 +81,7 @@ func initCommand(ctx context.Context, storePath string, client *nativeClient, me
 	}
 	hooks := "skipped"
 	if !*noHooks {
-		changed, err := editHooks(dir, true, client != nil, memoryFlags)
+		changed, err := editHooks(filepath.Join(dir, "settings.json"), wantedHooks, true, client != nil, memoryFlags)
 		if err != nil {
 			return fmt.Errorf("install hooks (the patterns are stored): %w", err)
 		}

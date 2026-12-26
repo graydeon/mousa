@@ -38,12 +38,29 @@ stays hidden.
 hook and the hook latency, and exits 1 on any failure. Latency above 20 ms is a
 warning.
 
-## Claude Code hooks
+## Hooks
 
 ```sh
 mousa hooks install
 mousa hooks uninstall
 ```
+
+`--agent` names the agent, `claude-code` when absent. `--dir` names its
+configuration directory, else the variable below, else the default.
+
+| `--agent` | Directory | What install writes |
+| --- | --- | --- |
+| `claude-code` | `$CLAUDE_CONFIG_DIR`, `~/.claude` | Entries in `settings.json`, described below. |
+| `codex` | `$CODEX_HOME`, `~/.codex` | A `PostToolUse` entry for `Bash\|apply_patch` in `hooks.json`. Codex asks you to review a new hook in `/hooks` before it runs it. |
+| `grok` | `$GROK_HOME`, `~/.grok` | `hooks/mousa.json`. Grok Build also runs the hooks of Claude Code, so install one of the two, not both. |
+| `pi`, `omp` | `$PI_CODING_AGENT_DIR`, `~/.pi/agent`, `~/.omp/agent` | The extension `extensions/mousa.ts`, which adds the note to the result of the tool. |
+| `hermes` | `$HERMES_HOME`, `~/.hermes` | The plugin `plugins/mousa-recall`. Enable it with `hermes plugins enable mousa-recall`. |
+
+Uninstall removes only what install wrote. An extension or plugin file that
+Mousa did not write is refused. These agents get the notes at the three moments the
+README lists; restoring notes after a compaction is for Claude Code only.
+
+For Claude Code:
 
 Both edit `settings.json` in the Claude directory (`--claude-dir` as above).
 Install adds `PostToolUseFailure`, `PostToolUse` for `Bash|Edit|Write|Read`,
@@ -187,9 +204,10 @@ store answers `stats` too, at `GET /v1/stats`.
 mousa -store memory.sqlite stats | awk '$1 == 0 && $5 == "live"'
 ```
 
-## Recall inside Claude Code
+## Recall inside the agent
 
-`mousa hook` reads one Claude Code hook event from stdin. It prints a note
+`mousa hook` reads one hook event from stdin, in the form Claude Code, Codex or
+Grok Build sends it. The Pi, OMP and Hermes extensions build the same form. It prints a note
 from memory when the note matches what just went wrong, and otherwise stays
 silent. It always exits 0 and never calls a model.
 

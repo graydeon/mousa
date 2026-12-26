@@ -1,6 +1,7 @@
 package cue
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/netip"
 	"net/url"
@@ -42,9 +43,13 @@ func Extract(event Event) Cue {
 		Command  string `json:"command"`
 		FilePath string `json:"file_path"`
 		Notebook string `json:"notebook_path"`
+		Path     string `json:"path"` // Pi
 	}
 	// A tool with other argument types leaves the fields empty.
 	_ = json.Unmarshal(event.ToolInput, &input)
+	if input.FilePath == "" && input.Notebook == "" {
+		input.FilePath = input.Path
+	}
 	c.Command = input.Command[:min(len(input.Command), maxCommand)]
 	c.Primary = PrimaryCommand(c.Command)
 	c.Hosts, c.Units = entities(c.Command)
@@ -76,31 +81,48 @@ func Extract(event Event) Cue {
 	return c
 }
 
-// failure returns the error text of a failed call. PostToolUse reports one as a
-// string that starts with a nonzero exit code.
+// failure returns the error text of a failed call. Claude Code reports one as
+// PostToolUseFailure, or in PostToolUse as a string that starts with a nonzero
+// exit code. Grok sends an object with the exit code. Codex sends the bare
+// output of a command and no exit code, so there a line with the shape of an
+// error is the only sign.
 func failure(event Event) (string, bool) {
 	if event.Name == PostToolUseFailure {
 		return event.Error, true
 	}
-	if !strings.HasPrefix(string(event.ToolResponse), `"Exit code `) {
-		return "", false
+	response := string(event.ToolResponse)
+	if strings.HasPrefix(response, "{") {
+		var result struct {
+			ExitCode int    `json:"exit_code"`
+			Output   string `json:"output_for_prompt"`
+		}
+		if json.Unmarshal(event.ToolResponse, &result) != nil || result.ExitCode == 0 {
+			return "", false
+		}
+		return cmp.Or(result.Output, response), true
 	}
 	var text string
-	if json.Unmarshal(event.ToolResponse, &text) != nil {
+	if !strings.HasPrefix(response, `"`) || json.Unmarshal(event.ToolResponse, &text) != nil {
 		return "", false
 	}
-	first, _, _ := strings.Cut(strings.TrimPrefix(text, "Exit code "), "\n")
-	code, err := strconv.Atoi(strings.TrimSpace(first))
-	return text, err == nil && code != 0
+	if rest, ok := strings.CutPrefix(text, "Exit code "); ok {
+		first, _, _ := strings.Cut(rest, "\n")
+		code, err := strconv.Atoi(strings.TrimSpace(first))
+		return text, err == nil && code != 0
+	}
+	return text, event.ToolName == "Bash" && Signature(text) != ""
 }
 
 // printsError reports whether the output of a call has a line shaped like an error.
 func printsError(response json.RawMessage) bool {
-	var output struct{ Stdout, Stderr string }
+	var output struct {
+		Stdout, Stderr string
+		Prompt         string `json:"output_for_prompt"` // Grok
+	}
 	if json.Unmarshal(response, &output) != nil {
 		_ = json.Unmarshal(response, &output.Stdout)
 	}
-	return Signature(output.Stdout+"\n"+output.Stderr) != ""
+	return Signature(output.Stdout+"\n"+output.Stderr+"\n"+output.Prompt) != ""
 }
 
 func absolute(cwd, path string) string {

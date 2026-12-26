@@ -517,3 +517,50 @@ func TestInstalledHookFindsMinedError(t *testing.T) {
 		t.Errorf("after uninstall: %s", got)
 	}
 }
+
+func TestHooksInstallOtherAgents(t *testing.T) {
+	dir, _ := home(t)
+	const theirs = `{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"other-tool"}]}]}}` + "\n"
+	writeFile(t, dir, "codex/hooks.json", theirs)
+	out := mustCLI(t, "hooks", "install", "--agent", "codex", "--dir", filepath.Join(dir, "codex"))
+	codex := readFile(t, filepath.Join(dir, "codex/hooks.json"))
+	if !strings.Contains(codex, cliBinary+" hook --event PostToolUse") || !strings.Contains(codex, "other-tool") ||
+		!strings.Contains(codex, `"Bash|apply_patch"`) || strings.Contains(codex, "SessionStart") || !strings.Contains(out, "/hooks") {
+		t.Fatalf("codex: %s\n%s", out, codex)
+	}
+	mustCLI(t, "hooks", "uninstall", "--agent", "codex", "--dir", filepath.Join(dir, "codex"))
+	if got := readFile(t, filepath.Join(dir, "codex/hooks.json")); !reflect.DeepEqual(decoded(t, got), decoded(t, theirs)) {
+		t.Fatalf("codex uninstall:\n%s", got)
+	}
+
+	mustCLI(t, "hooks", "install", "--agent", "grok", "--dir", filepath.Join(dir, "grok"))
+	if grok := readFile(t, filepath.Join(dir, "grok/hooks/mousa.json")); !strings.Contains(grok, "PostToolUseFailure") || strings.Contains(grok, "SessionStart") {
+		t.Fatalf("grok:\n%s", grok)
+	}
+
+	extension := filepath.Join(dir, "pi/extensions/mousa.ts")
+	mustCLI(t, "hooks", "install", "--agent", "pi", "--dir", filepath.Join(dir, "pi"))
+	if got := readFile(t, extension); !strings.Contains(got, `const mousa = "`+cliBinary+`";`) || !strings.Contains(got, `["hook"]`) {
+		t.Fatalf("extension:\n%s", got)
+	}
+	if out := mustCLI(t, "hooks", "install", "--agent", "pi", "--dir", filepath.Join(dir, "pi")); !strings.Contains(out, "unchanged") {
+		t.Fatalf("second install: %s", out)
+	}
+	mustCLI(t, "hooks", "uninstall", "--agent", "pi", "--dir", filepath.Join(dir, "pi"))
+	if _, err := os.Stat(extension); err == nil {
+		t.Fatal("the extension was not removed")
+	}
+	plugin := filepath.Join(dir, "hermes/plugins/mousa-recall")
+	if out := mustCLI(t, "hooks", "install", "--agent", "hermes", "--dir", filepath.Join(dir, "hermes")); !strings.Contains(out, "hermes plugins enable") ||
+		!strings.HasPrefix(readFile(t, filepath.Join(plugin, "__init__.py")), "# Written by") || !strings.Contains(readFile(t, filepath.Join(plugin, "plugin.yaml")), "mousa-recall") {
+		t.Fatalf("hermes: %s", out)
+	}
+	mustCLI(t, "hooks", "uninstall", "--agent", "hermes", "--dir", filepath.Join(dir, "hermes"))
+	if _, err := os.Stat(plugin); err == nil {
+		t.Fatal("the plugin was not removed")
+	}
+	writeFile(t, dir, "pi/extensions/mousa.ts", "// mine\n")
+	if code, _, _ := mousaCLI(t, "hooks", "install", "--agent", "pi", "--dir", filepath.Join(dir, "pi")); code == 0 || readFile(t, extension) != "// mine\n" {
+		t.Fatalf("a file of the user was replaced, exit %d", code)
+	}
+}

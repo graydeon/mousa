@@ -94,6 +94,38 @@ func TestExtractOutcome(t *testing.T) {
 	}
 }
 
+// The payloads have the fields that Codex, Grok and the Pi extension send.
+func TestOtherAgents(t *testing.T) {
+	const signature = "main.go:<n>: undefined: frob"
+	for name, test := range map[string]struct {
+		payload   string
+		signature string
+		edited    string
+		passed    bool
+	}{
+		"codex failure": {payload: `{"tool_name":"Bash","tool_input":{"command":"go build"},"tool_response":"main.go:9: undefined: frob\n"}`, signature: signature},
+		"codex success": {payload: `{"tool_name":"Bash","tool_input":{"command":"go test ./..."},"tool_response":"ok app 0.1s\n"}`, passed: true},
+		"codex patch": {payload: `{"tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Update File: a/b.go\n@@\n-ssh db1\n"},"tool_response":"Success"}`,
+			edited: "/w/app/a/b.go"},
+		"grok failure": {payload: `{"tool_name":"run_terminal_command","tool_input":{"command":"go build"},"tool_response":{"type":"Bash","exit_code":1,"output_for_prompt":"main.go:9: undefined: frob"}}`,
+			signature: signature},
+		"grok success": {payload: `{"tool_name":"run_terminal_command","tool_input":{"command":"go test ./..."},"tool_response":{"type":"Bash","exit_code":0,"output_for_prompt":"error: ignored"}}`,
+			passed: true},
+		"grok edit": {payload: `{"tool_name":"search_replace","tool_input":{"file_path":"a/b.go"},"tool_response":{"type":"Edit"}}`, edited: "/w/app/a/b.go"},
+		"pi edit":   {payload: `{"tool_name":"edit","tool_input":{"path":"a/b.go"},"tool_response":{"stdout":"ok"}}`, edited: "/w/app/a/b.go"},
+	} {
+		event, err := Decode(strings.NewReader(test.payload))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		event.Name, event.CWD = PostToolUse, "/w/app"
+		c := Extract(event)
+		if c.Signature != test.signature || c.Edited != test.edited || c.Passed != test.passed || len(c.Hosts) != 0 {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+}
+
 func TestDecodeTrimsLongStrings(t *testing.T) {
 	// Every offset puts the cuts at another place of the escapes.
 	for offset := range 24 {

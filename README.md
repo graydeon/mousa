@@ -1,15 +1,16 @@
 # Mousa
 
-When an old error comes back in Claude Code, Mousa shows the agent the fix from
-last time. It finds those fixes in the session logs already on your disk, by
-fixed rules. No model, no API key, no account.
+When an old error comes back, Mousa shows your coding agent the fix from last
+time, in Claude Code, Codex, Grok Build, Hermes, OMP and Pi. The agent does not
+have to search: a hook puts the note next to the error. Fixed rules decide when.
+No model, no API key, no account.
 
 ![Mousa. Your agent fixed this error before. Beside it, a dithered picture of Mnemosyne, the Greek goddess of memory, develops out of noise.](docs/mousa.gif)
 
 It is for people who use coding agents every day and keep watching them solve
 the same problem again. To watch it work without installing anything into
-Claude Code, run `sh docs/demo.sh`: made-up sessions, the real program, and a
-script in place of Claude Code.
+an agent, run `sh docs/demo.sh`: made-up sessions, the real program, and a
+script in place of the agent.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/graydeon/mousa/main/install.sh | sh
@@ -18,14 +19,22 @@ curl -fsSL https://raw.githubusercontent.com/graydeon/mousa/main/install.sh | sh
 
 [The installer](install.sh) checks the checksum and puts one file in
 `~/.local/bin`. `init` reads your Claude Code logs, saves the fixes it finds in a
-local SQLite file and adds the hook to Claude Code. `mousa hooks uninstall`
-takes the hook out.
+local SQLite file and adds the hook to Claude Code. For another agent, add the
+hook by name:
+
+```sh
+mousa hooks install --agent codex    # or grok, hermes, omp, pi
+```
+
+Every agent reads the same memory, so a fix learned in one comes back in the
+others. `mousa hooks uninstall`, with the same `--agent`, takes the hook out.
 
 Before you install:
 
-- **The hook and `init` work with Claude Code only.** For Codex, Gemini CLI,
-  Grok Build, Devin, Hermes, OMP and Pi, Mousa makes the logs
-  [searchable](#search-old-sessions), and nothing more happens by itself.
+- **`init` finds fixes in Claude Code logs only.** In the other agents the
+  hook shows those fixes and the notes you [add](#add-a-note). Their logs, and
+  those of Gemini CLI and Devin, are [searchable](#search-old-sessions). Gemini
+  CLI and Devin have no hook yet.
 - **Expect few fixes at first.** 300 sessions of one developer gave five to ten.
   You can [add your own](#add-a-note).
 - **It is alpha.** Binaries exist for Linux (x86-64 and ARM) and Apple silicon
@@ -54,7 +63,7 @@ It looks into memory at three moments:
 - a file is edited a third time without a passing test in between;
 - a command names a host or systemd unit for the first time in a session.
 
-After a compaction it restores the notes it showed earlier. It stays silent when
+After a compaction in Claude Code it restores the notes it showed earlier. It stays silent when
 nothing matches well, when the note was already shown or its file already read,
 and for 20 tool calls after it last spoke. A note is at most 400 bytes, and what
 a compaction restores at most 1200. Notes on one topic that do not supersede
